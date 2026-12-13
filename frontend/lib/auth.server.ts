@@ -1,10 +1,8 @@
 import { cookies } from 'next/headers';
-import { decode } from 'next-auth/jwt';
 import { cache } from 'react';
+import { readBackendToken, type BackendTokenResult } from './backend-token';
 
-export type BackendTokenResult =
-  | { readonly ok: true; readonly token: string }
-  | { readonly ok: false; readonly reason: 'missing' | 'invalid' };
+export type { BackendTokenResult } from './backend-token';
 
 /**
  * Server-side only helper to get the backend JWT token.
@@ -21,26 +19,5 @@ export const getBackendToken = cache(async function getBackendToken(): Promise<B
   }
 
   const cookieStore = await cookies();
-  const candidates = [
-    '__Secure-authjs.session-token',
-    'authjs.session-token',
-    'next-auth.session-token',
-  ] as const;
-  const cookieName = candidates.find((name) => cookieStore.get(name)?.value);
-  if (!cookieName) {
-    return { ok: false, reason: 'missing' };
-  }
-
-  try {
-    const decoded = await decode({
-      token: cookieStore.get(cookieName)?.value,
-      secret: authSecret,
-      salt: cookieName,
-    });
-    return typeof decoded?.backendToken === 'string' && decoded.backendToken
-      ? { ok: true, token: decoded.backendToken }
-      : { ok: false, reason: 'invalid' };
-  } catch {
-    return { ok: false, reason: 'invalid' };
-  }
+  return readBackendToken((name) => cookieStore.get(name)?.value, authSecret);
 });

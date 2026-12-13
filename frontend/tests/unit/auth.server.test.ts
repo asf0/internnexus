@@ -33,7 +33,11 @@ describe('getBackendToken', () => {
     mocks.cookies.mockResolvedValueOnce({ get: vi.fn(() => undefined) });
     await expect(getBackendToken()).resolves.toEqual({ ok: false, reason: 'missing' });
 
-    mocks.cookies.mockResolvedValueOnce({ get: vi.fn(() => ({ value: 'bad' })) });
+    mocks.cookies.mockResolvedValueOnce({
+      get: vi.fn((name: string) =>
+        name === 'authjs.session-token' ? { value: 'bad' } : undefined
+      ),
+    });
     mocks.decode.mockRejectedValueOnce(new Error('invalid'));
     await expect(getBackendToken()).resolves.toEqual({ ok: false, reason: 'invalid' });
     expect(mocks.cookies).toHaveBeenCalledTimes(2);

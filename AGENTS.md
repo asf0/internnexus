@@ -222,10 +222,18 @@ Minimum security expectations:
 ### Maintenance Mode
 
 - Admin panel → **Maintenance** (`/admin/maintenance`) toggles a single-row DB flag
-  (`maintenance_state`). While on, the frontend proxy serves `/maintenance` with
-  `503` + `Retry-After`, the backend returns `503 MAINTENANCE` for everything
-  except `/health`, `/ready`, `/maintenance`, `/admin/*` and the sign-in routes,
-  and MCP tools refuse to run. `/admin` stays usable so it can be switched off.
+  (`maintenance_state`). While on, the frontend proxy (`frontend/proxy.ts`) is the
+  only HTTP gate: non-admins get `/maintenance` with `503` + `Retry-After` on
+  pages and a `503 MAINTENANCE` JSON body on `/api/*`; signed-in admins (checked
+  against the backend's `GET /admin/me`, cached 60 s per token, fail closed) see
+  the normal site with `Cache-Control: private, no-store` and a banner. `/admin`,
+  `/api/auth`, `/api/health` and `/api/internal` are never gated. MCP tools refuse
+  to run. The backend does not gate HTTP itself: in production it is reachable
+  only through the frontend (not on `edge`, no published ports), and most
+  server-side fetches are anonymous, so it could not tell admin renders apart.
+- Admin page views during maintenance still fill Next's shared fetch cache
+  (e.g. job details fetched with `revalidate`). Avoid browsing data pages
+  mid-migration, or revalidate affected pages once it is done.
 - The flag is cached per process for ~5 s (backend and frontend each), so a
   change takes effect within ~10 s. Reads fail open: if the flag can't be read,
   the site stays up.
