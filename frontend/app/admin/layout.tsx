@@ -2,6 +2,8 @@ import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { auth } from '@/auth';
 import { verifyAdminAccess } from '@/lib/admin-access.server';
+import { fetchAdminData } from '@/lib/admin-api';
+import { MaintenanceStatusSchema } from '@/lib/schemas';
 import AdminLayoutClient from './AdminLayoutClient';
 
 // Defense in depth alongside the robots.txt disallow: authenticated admin
@@ -18,6 +20,10 @@ export default async function AdminLayout({ children }: { readonly children: Rea
   }
 
   const access = await verifyAdminAccess();
+  // Read straight from the admin API (uncached) so the banner flips as soon
+  // as the toggle's router.refresh() re-renders this layout.
+  const maintenance =
+    access === 'admin' ? await fetchAdminData('/admin/maintenance', MaintenanceStatusSchema) : null;
 
   return (
     <AdminLayoutClient
@@ -29,6 +35,7 @@ export default async function AdminLayout({ children }: { readonly children: Rea
       }}
       isAdmin={access === 'admin'}
       loadFailed={access === 'error'}
+      maintenanceEnabled={maintenance?.enabled ?? false}
     >
       {children}
     </AdminLayoutClient>

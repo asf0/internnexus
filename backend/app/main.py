@@ -13,6 +13,7 @@ from slowapi.errors import RateLimitExceeded
 from app.api.auth import router as auth_router
 from app.api.admin import router as admin_router
 from app.api.jobs import router as jobs_router
+from app.api.maintenance import router as maintenance_router
 from app.api.matching import router as matching_router
 from app.api.users import router as users_router
 from app.infra.cache.cache_service import close_cache_service, get_redis
@@ -20,6 +21,7 @@ from app.infra.config import get_settings
 from app.infra.db import async_engine, dispose_engines
 from app.infra.http_client import close_http_client
 from app.middleware.logging import RequestLoggingMiddleware
+from app.middleware.maintenance import MaintenanceMiddleware
 from app.middleware.query_timing import setup_query_timing
 from app.middleware.security import SecurityHeadersMiddleware
 from app.middleware.upload_limit import UploadSizeLimitMiddleware
@@ -76,6 +78,9 @@ if "*" in origins:
     # allow_credentials=True with a wildcard origin would let any site read
     # authenticated responses.
     raise RuntimeError("CORS_ORIGINS must list explicit origins; '*' is not allowed")
+# Innermost: a maintenance 503 still gets security headers, request logging
+# and CORS from the middleware registered after it.
+app.add_middleware(MaintenanceMiddleware)
 app.add_middleware(UploadSizeLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
@@ -94,6 +99,7 @@ app.include_router(users_router)
 app.include_router(jobs_router, tags=["jobs"])
 app.include_router(matching_router, tags=["matching"])
 app.include_router(admin_router, tags=["admin"])
+app.include_router(maintenance_router)
 
 
 @app.get("/health")

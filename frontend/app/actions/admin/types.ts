@@ -112,3 +112,9 @@ export interface DayClickStats {
   clicks_by_hour: HourlyClicks[];
   top_jobs: TopJobByClicks[];
 }
+
+export interface AdminMaintenanceStatus {
+  readonly enabled: boolean;
+  readonly message?: string | null;
+  readonly updated_at?: string | null;
+}
