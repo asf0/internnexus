@@ -203,7 +203,8 @@ cd frontend && pnpm run lint && pnpm test
   linting, service suites, and browser tests. On pushes to `main` it also builds
   `linux/amd64` images (`ghcr.io/asf0/internnexus-{backend,frontend,pipeline}:<sha>`),
   pushes them to GHCR, and the `deploy` job runs the VPS forced command
-  `internnexus <sha>` (pull + `up -d --wait`, rollback on failure).
+  `internnexus <sha>` (pull + `up -d --wait --wait-timeout 1800`, rollback on failure; the
+  script is root-owned `/usr/local/bin/deploy-app`, not in this repo).
 - `deploy/compose.prod.yml` must keep: a healthcheck on every long-running
   service, no published ports, `migrate` as a one-shot that backend/mcp wait on
   with `service_completed_successfully`, and only frontend/mcp on `edge`.
