@@ -44,6 +44,7 @@ def _empty_results() -> dict[str, Any]:
         "embeddings_errors": 0,
         "jobs_marked_inactive": 0,
         "inactive_jobs_deleted": 0,
+        "ai_steps_skipped": [],
     }
 
 
