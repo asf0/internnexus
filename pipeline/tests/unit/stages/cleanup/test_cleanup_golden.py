@@ -471,6 +471,8 @@ def _build_normalizer_expected_calls(
     states_as_cities,
     invalid_city_patterns,
 ):
+    from pipeline.stages.cleanup.location.constants import MAJOR_CITY_STATE_NAMES as major_city_state_names
+
     # Expected SQL is the SQLAlchemy Core rendering of the statements built
     # in pipeline.stages.cleanup.normalizer._statements (str(update(...))).
     calls = []
@@ -543,7 +545,12 @@ def _build_normalizer_expected_calls(
     calls.append(
         {
             "sql": _CITY_LOWER_IN_SQL,
-            "params": {"city": None, "lower_1": [s.lower() for s in states_as_cities]},
+            # Major cities that share a state's name (New York, Washington,
+            # Delhi) are exempt, as in the parser.
+            "params": {
+                "city": None,
+                "lower_1": [s.lower() for s in states_as_cities if s.lower() not in major_city_state_names],
+            },
         }
     )
 

@@ -15,6 +15,7 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_CITIES,
     STATES_AS_CITIES,
     INVALID_CITY_PATTERN_STRINGS,
+    MAJOR_CITY_STATE_NAMES,
     STATE_MAPPINGS,
 )
 from pipeline.infra.models import Job
@@ -85,7 +86,9 @@ def _statements(since: datetime | None) -> list[Update]:
             scoped(update(Job).where(func.lower(Job.city).in_(lower_countries)).values(city=None))
         )
 
-    lower_states = [s.lower() for s in STATES_AS_CITIES]
+    # Same exception as the parser (``is_country_or_state_name``): New York,
+    # Washington, Delhi... are cities as well as states.
+    lower_states = [s.lower() for s in STATES_AS_CITIES if s.lower() not in MAJOR_CITY_STATE_NAMES]
     if lower_states:
         statements.append(
             scoped(update(Job).where(func.lower(Job.city).in_(lower_states)).values(city=None))

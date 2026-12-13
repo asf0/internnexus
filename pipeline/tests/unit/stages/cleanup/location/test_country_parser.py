@@ -6,6 +6,8 @@ import pytest
 
 from pipeline.stages.cleanup.location.country_parser import (
     _strip_region_codes,
+    canonical_country,
+    country_from_part,
     extract_country_from_text,
 )
 
@@ -48,3 +50,58 @@ def test_strip_region_codes_removes_only_final_suffix() -> None:
 
 def test_strip_region_codes_accepts_empty_text() -> None:
     assert _strip_region_codes("") == ""
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("us", "United States"),
+        ("DE", "Germany"),
+        ("Nederland", "Netherlands"),
+        ("Czech Republic", "Czechia"),
+        ("Hong Kong SAR", "Hong Kong"),
+        ("Georgia", "Georgia"),
+        ("XX", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_canonical_country(value, expected) -> None:
+    assert canonical_country(value) == expected
+
+
+def test_canonical_country_without_codes() -> None:
+    assert canonical_country("IN", allow_iso2=False) is None
+
+
+@pytest.mark.parametrize(
+    ("part", "city", "expected"),
+    [
+        ("IL", "Chicago", None),
+        ("IN", "Indianapolis", None),
+        ("IN", "Bangalore", "India"),
+        ("DE", "Berlin", "Germany"),
+        ("FR", "Paris", "France"),
+        ("UK", "London", "United Kingdom"),
+        ("Bulgaria", "Sofia", "Bulgaria"),
+    ],
+)
+def test_country_from_part(part: str, city: str, expected: str | None) -> None:
+    assert country_from_part(part, city) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Lebanon, NH", None),
+        ("Panama City, FL", None),
+        ("Albuquerque, New Mexico", None),
+        ("Sydney, New South Wales, Australia", "Australia"),
+        ("Atlanta, Georgia", None),
+        ("US Remote", "United States"),
+        ("Join us remotely", None),
+        ("Equatorial Guinea", "Equatorial Guinea"),
+    ],
+)
+def test_extract_country_guards(text: str, expected: str | None) -> None:
+    assert extract_country_from_text(text) == expected

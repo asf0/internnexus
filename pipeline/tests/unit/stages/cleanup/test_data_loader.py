@@ -20,7 +20,7 @@ class TestLoadCommittedData:
         assert isinstance(loader_mod._OVERRIDES, dict)
 
     def test_patterns_count_and_types(self):
-        assert len(loader_mod._PATTERNS) == 7
+        assert len(loader_mod._PATTERNS) == 17
         for p in loader_mod._PATTERNS:
             assert isinstance(p, str)
             re.compile(p)
@@ -47,6 +47,16 @@ class TestConstantsMatchPrevious:
             r"^virtual$",
             r"^telecommute$",
             r"^anywhere$",
+            r"^remote job$",
+            r"^home ?office$",
+            r"^werken op afstand$",
+            r"^thuiswerken$",
+            r"^poste à distance$",
+            r"^télétravail$",
+            r"^teletrabajo$",
+            r"^remoto$",
+            r"^fully remote$",
+            r"^100% remote$",
         ]
         assert parser_mod.PLAIN_REMOTE_PATTERNS == expected
 

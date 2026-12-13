@@ -52,11 +52,6 @@ def _dict(name: str) -> dict[str, Any]:
     return dict(_required(name))
 
 
-def _compiled_pattern_pairs(name: str) -> list[tuple[Pattern[str], str]]:
-    data = _required(name)
-    return [(re.compile(pair["pattern"], re.IGNORECASE), pair["country"]) for pair in data]
-
-
 COUNTRIES: Final[frozenset[str]] = _frozenset("countries")
 COUNTRY_ALIASES: Final[dict[str, str]] = _dict("country_aliases")
 COUNTRIES_AS_CITIES: Final[frozenset[str]] = _frozenset("countries_as_cities")
@@ -78,11 +73,13 @@ INVALID_STATES: Final[frozenset[str]] = _frozenset("invalid_states")
 CITIES_AS_STATES: Final[dict[str, str]] = _dict("cities_as_states")
 COUNTRIES_AS_STATES: Final[dict[str, str]] = _dict("countries_as_states")
 STATE_MAPPINGS: Final[dict[str, str | None]] = _dict("state_mappings")
-COUNTRY_PATTERN_PAIRS: Final[list[tuple[Pattern[str], str]]] = _compiled_pattern_pairs("country_pattern_pairs")
-COUNTRY_ABBR_PATTERN_PAIRS: Final[list[tuple[Pattern[str], str]]] = _compiled_pattern_pairs(
-    "country_abbr_pattern_pairs"
-)
 COUNTRY_ABBREV_FULL_MATCH: Final[dict[str, str]] = _dict("country_abbrev_full_match")
+#: Territories and countries missing from ``countries`` that ATS data uses.
+EXTRA_COUNTRIES: Final[frozenset[str]] = _frozenset("extra_countries")
+#: ISO 3166-1 alpha-2 code (upper case) -> canonical country name.
+ISO2_COUNTRIES: Final[dict[str, str]] = _dict("iso2_countries")
+#: Lower-case local-language names and variants -> canonical country name.
+COUNTRY_NAME_ALIASES: Final[dict[str, str]] = _dict("country_name_aliases")
 US_STATES_FULL: Final[frozenset[str]] = _frozenset("us_states_full")
 FRENCH_REGIONS: Final[frozenset[str]] = _frozenset("french_regions")
 ITALIAN_REGIONS: Final[frozenset[str]] = _frozenset("italian_regions")

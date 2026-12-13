@@ -198,9 +198,9 @@
     {
       "input": "Bangalore, KA",
       "expected": {
-        "full": "Bangalore, India",
+        "full": "Bangalore, Karnataka, India",
         "city": "Bangalore",
-        "state": null,
+        "state": "Karnataka",
         "country": "India",
         "all_cities": "Bangalore",
         "is_remote": false,
@@ -234,10 +234,10 @@
     {
       "input": "Chicago, IL",
       "expected": {
-        "full": "Chicago, Illinois, Israel",
+        "full": "Chicago, Illinois, United States",
         "city": "Chicago",
         "state": "Illinois",
-        "country": "Israel",
+        "country": "United States",
         "all_cities": "Chicago",
         "is_remote": false,
         "is_multi_location": false
@@ -342,10 +342,10 @@
     {
       "input": "123 Main St, Springfield, IL",
       "expected": {
-        "full": "Springfield, Illinois, Israel",
+        "full": "Springfield, Illinois, United States",
         "city": "Springfield",
         "state": "Illinois",
-        "country": "Israel",
+        "country": "United States",
         "all_cities": "Springfield",
         "is_remote": false,
         "is_multi_location": false
@@ -366,10 +366,10 @@
     {
       "input": "1000 Broadway, Denver, CO",
       "expected": {
-        "full": "Denver, Colorado, Colombia",
+        "full": "Denver, Colorado, United States",
         "city": "Denver",
         "state": "Colorado",
-        "country": "Colombia",
+        "country": "United States",
         "all_cities": "Denver",
         "is_remote": false,
         "is_multi_location": false
@@ -438,11 +438,11 @@
     {
       "input": "Hybrid | London",
       "expected": {
-        "full": "Hybrid | London",
-        "city": null,
+        "full": "London, United Kingdom",
+        "city": "London",
         "state": null,
-        "country": null,
-        "all_cities": null,
+        "country": "United Kingdom",
+        "all_cities": "London",
         "is_remote": false,
         "is_multi_location": false
       }
@@ -486,11 +486,11 @@
     {
       "input": "Remote; London",
       "expected": {
-        "full": "Remote; London",
-        "city": null,
+        "full": "London, United Kingdom",
+        "city": "London",
         "state": null,
-        "country": null,
-        "all_cities": null,
+        "country": "United Kingdom",
+        "all_cities": "London",
         "is_remote": false,
         "is_multi_location": false
       }
@@ -510,10 +510,10 @@
     {
       "input": "Austin, TX; Denver, CO",
       "expected": {
-        "full": "Austin, Texas, Colombia",
+        "full": "Austin, Texas, United States",
         "city": "Austin",
         "state": "Texas",
-        "country": "Colombia",
+        "country": "United States",
         "all_cities": "Austin",
         "is_remote": false,
         "is_multi_location": false
@@ -522,10 +522,10 @@
     {
       "input": "London, UK; Paris, France",
       "expected": {
-        "full": "London, France",
+        "full": "London, United Kingdom",
         "city": "London",
         "state": null,
-        "country": "France",
+        "country": "United Kingdom",
         "all_cities": "London",
         "is_remote": false,
         "is_multi_location": false
@@ -534,10 +534,10 @@
     {
       "input": "Berlin, Germany; Tokyo, Japan; Sydney, Australia",
       "expected": {
-        "full": "Berlin, Australia",
+        "full": "Berlin, Germany",
         "city": "Berlin",
         "state": null,
-        "country": "Australia",
+        "country": "Germany",
         "all_cities": "Berlin",
         "is_remote": false,
         "is_multi_location": false
@@ -642,10 +642,10 @@
     {
       "input": "To Be Determined",
       "expected": {
-        "full": "To Be Determined, Belgium",
+        "full": "To Be Determined",
         "city": "To Be Determined",
         "state": null,
-        "country": "Belgium",
+        "country": null,
         "all_cities": "To Be Determined",
         "is_remote": false,
         "is_multi_location": false

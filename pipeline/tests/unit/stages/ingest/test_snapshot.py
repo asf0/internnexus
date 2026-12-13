@@ -52,14 +52,23 @@ def test_job_hash_changes_for_each_persisted_source_field(field, changed_value) 
 def test_job_hash_excludes_downstream_derived_fields() -> None:
     original = _job()
     enriched = _job(
-        city="Denver",
-        state="CO",
-        country="US",
         job_category="Software Engineering",
         description_embedding=[0.1, 0.2, 0.3],
     )
 
     assert job_content_hash(original) == job_content_hash(enriched)
+
+
+def test_job_hash_includes_structured_source_location() -> None:
+    # An ATS-sent location is source data: a change to it must reach the row.
+    # A job without one keeps the payload (and hash) it had before.
+    plain = _job()
+    located = _job(city="Denver", state="Colorado", country="United States")
+    moved = _job(city="Boulder", state="Colorado", country="United States")
+
+    assert "source_location" not in canonical_job_payload(plain)
+    assert job_content_hash(plain) != job_content_hash(located)
+    assert job_content_hash(located) != job_content_hash(moved)
 
 
 def test_job_hash_uses_cleaned_persisted_text() -> None:

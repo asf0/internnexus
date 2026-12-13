@@ -110,7 +110,23 @@ def clean_city_name(city: str | None) -> str | None:
     if _is_invalid_city_name(city):
         return None
     city = _ZIP_PATTERN.sub("", _CITY_SUFFIX_PATTERN.sub("", _TRAILING_STATE_PATTERN.sub("", city))).strip()
+    city = _strip_redundant_city_word(city)
     return None if not city or _is_invalid_city_name(city) else city
+
+
+def _strip_redundant_city_word(city: str) -> str:
+    """"New York City" -> "New York", but keep "Kansas City" and "Mexico City".
+
+    " City" is dropped only when what remains is itself a known city, so the
+    same place is not split across two spellings.
+    """
+    if not city.lower().endswith(" city"):
+        return city
+    base = city[: -len(" city")].strip()
+    base_lower = base.lower()
+    if base_lower in US_CITIES or base_lower in INTERNATIONAL_CITIES:
+        return base
+    return city
 
 
 def is_country_or_state_name(city: str) -> bool:

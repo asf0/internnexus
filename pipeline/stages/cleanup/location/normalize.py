@@ -7,6 +7,7 @@ modules.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pipeline.stages.cleanup.location._patterns import (
@@ -26,7 +27,11 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRY_UNITED_STATES,
     SINGLE_PART_COUNTRY_NAMES,
 )
-from pipeline.stages.cleanup.location.country_parser import extract_country_from_text
+from pipeline.stages.cleanup.location.country_parser import (
+    canonical_country,
+    country_from_part,
+    extract_country_from_text,
+)
 from pipeline.stages.cleanup.location.state_parser import (
     expand_state_abbreviation,
     extract_state,
@@ -80,19 +85,46 @@ def _detect_remote(location_clean: str, location_lower: str) -> dict[str, Any] |
     return None
 
 
+#: Comma parts that describe the work arrangement rather than a place.
+#: These set ``is_remote`` (hybrid included, as before); on-site words do not.
+_REMOTE_PART_WORDS = frozenset({"remote", "hybrid", "virtual", "work from home", "wfh"})
+_ARRANGEMENT_PART_WORDS = _REMOTE_PART_WORDS | frozenset(
+    {"hybrid", "on site", "on-site", "onsite", "in office", "in-office", "office"}
+)
+#: "(Hybrid)", "(Remote)", "(On-site)" anywhere, and a leading "Hybrid - ".
+_ARRANGEMENT_DECORATION = re.compile(
+    r"\s*\((?:remote|hybrid|on[\s-]?site|in[\s-]office|office)[^)]*\)"
+    r"|^(?:hybrid|on[\s-]?site|in[\s-]office)\s*[-–:]\s*",
+    re.IGNORECASE,
+)
+
+
+def _first_location(location: str) -> str:
+    """The first place of a multi-location string ("A, NY; B, CA" -> "A, NY").
+
+    Segments that only name the work arrangement ("Hybrid | London") are
+    skipped; if every segment does, the first one is returned.
+    """
+    segments = [segment.strip() for segment in _MULTI_LOC_DELIMITERS.split(location) if segment.strip()]
+    for segment in segments:
+        if segment.lower() not in _ARRANGEMENT_PART_WORDS:
+            return segment
+    return segments[0] if segments else location.strip()
+
+
 def _split_and_clean_parts(location_clean: str) -> tuple[list[str], bool]:
-    """Split by comma, strip trailing remote/hybrid indicator, and collapse multi-location."""
+    """Split by comma and drop parts naming the work arrangement, not a place."""
+    location_clean = _ARRANGEMENT_DECORATION.sub("", location_clean).strip()
     parts = [p.strip() for p in location_clean.split(",")]
     parts = [p for p in parts if p]
 
     is_remote_job = False
-    if parts and parts[-1].lower() in {"remote", "hybrid", "virtual", "work from home", "wfh"}:
+    while parts and parts[-1].lower() in _ARRANGEMENT_PART_WORDS:
+        is_remote_job = is_remote_job or parts[-1].lower() in _REMOTE_PART_WORDS
         parts = parts[:-1]
-        is_remote_job = True
-
-    if len(parts) == 1 and (";" in parts[0] or "|" in parts[0]):
-        first_loc = parts[0].split(";")[0].split("|")[0].strip()
-        parts = [first_loc]
+    while parts and parts[0].lower() in _ARRANGEMENT_PART_WORDS:
+        is_remote_job = is_remote_job or parts[0].lower() in _REMOTE_PART_WORDS
+        parts = parts[1:]
 
     return parts, is_remote_job
 
@@ -148,11 +180,24 @@ def _split_city_state(text: str) -> tuple[str, str] | None:
 
 def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str | None, str | None, str | None]:
     """Parse a two-part location into city/state/country."""
-    second_country = extract_country_from_text(second)
-    first_state = extract_state(first, second_country)
-    second_state = extract_state(second, second_country)
-    if first_state and second_state and first_state != second_state:
-        return None, None, COUNTRY_UNITED_STATES
+    second_country = country_from_part(second, first)
+    city_country = infer_country_from_city(first)
+    # A known city is a city even when a state shares its name (Berlin,
+    # Mexico City, Washington): use its country to read the state code
+    # ("Chennai, TN" is Tamil Nadu, not Tennessee).
+    state_hint = second_country or city_country
+    first_state = None if city_country else extract_state(first, state_hint)
+    # A part that is the country itself ("Mexico", "DE") is not a state.
+    second_is_country = second_country is not None and _names_country(second, second_country)
+    second_state = None if second_is_country else extract_state(second, state_hint)
+    if (
+        first_state
+        and second_state
+        and first_state != second_state
+        and infer_country_from_state(first_state) == infer_country_from_state(second_state)
+    ):
+        # Two states of one country ("California, Texas"): no single city.
+        return None, None, infer_country_from_state(first_state) or COUNTRY_UNITED_STATES
 
     if is_street_address(first):
         city = extract_city_from_street_address(first)
@@ -162,7 +207,7 @@ def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str 
 
     city = first if not is_fake_city(first) else None
     if second_state:
-        return city, second_state, country
+        return city, second_state, country or infer_country_from_state(second_state) or city_country
 
     if second_country and len(second.strip()) <= 20:
         if first_state and infer_country_from_state(first_state) == second_country:
@@ -172,11 +217,18 @@ def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str 
     return city, None, country
 
 
+def _names_country(part: str, country: str) -> bool:
+    """Whether ``part`` is just a name or code for ``country``."""
+    cleaned = re.sub(r"\s*\([^)]*\)", "", part).strip()
+    return canonical_country(cleaned) == country or canonical_country(cleaned, allow_iso2=False) == country
+
+
 def _parse_three_or_more(parts: list[str], country: str | None) -> tuple[str | None, str | None, str | None]:
     """Parse a three-or-more-part location into city/state/country."""
-    detected_country = extract_country_from_text(parts[-1])
+    street = is_street_address(parts[0])
+    detected_country = country_from_part(parts[-1], parts[1] if street else parts[0])
 
-    if is_street_address(parts[0]):
+    if street:
         city = parts[1] if not is_fake_city(parts[1]) else None
         state = extract_state(parts[2], detected_country) if len(parts) > 2 else None
         return city, state, detected_country or country
@@ -189,7 +241,7 @@ def _parse_three_or_more(parts: list[str], country: str | None) -> tuple[str | N
         state = potential_state
 
     if not state and len(parts) > 2:
-        potential_country = extract_country_from_text(parts[2])
+        potential_country = country_from_part(parts[2], city)
         if potential_country:
             country = potential_country
 
@@ -209,7 +261,7 @@ def _infer_and_validate_country(
     if not country and city:
         inferred_from_city = infer_country_from_city(city)
 
-    if city and _is_country_or_state_city(city):
+    if city and _is_country_or_state_city(city) and not (state and _is_state_named_city(city, state)):
         country = inferred_from_city or country
         city = None
 
@@ -217,6 +269,19 @@ def _infer_and_validate_country(
         country = infer_country_from_city(city)
 
     return country, city
+
+
+def _is_state_named_city(city: str, state: str) -> bool:
+    """A real city named after another state or a country, given its own state.
+
+    "Washington, DC", "Victoria, BC" and "Lebanon, NH" name a city: the
+    explicit state is a different place from the one the city is named after.
+    """
+    city_clean = city.strip()
+    if city_clean.lower() == state.lower() or not is_country_or_state_name(city_clean):
+        return False
+    named_country = canonical_country(city_clean, allow_iso2=False)
+    return named_country is None or named_country != infer_country_from_state(state)
 
 
 def _is_country_or_state_city(city: str) -> bool:
@@ -241,7 +306,11 @@ def normalize_location(location: str | None) -> dict[str, Any]:
     if remote_flags is not None:
         return {**empty_result, **remote_flags}
 
-    country = extract_country_from_text(location_clean)
+    # Only the first place of a multi-location string is stored, so its
+    # country must come from that place too ("NY; San Francisco, CA" is not
+    # Canada).
+    location_clean = _first_location(location_clean)
+    country = extract_country_from_text(_ARRANGEMENT_DECORATION.sub("", location_clean))
     parts, is_remote_job = _split_and_clean_parts(location_clean)
 
     if not parts:
@@ -263,7 +332,10 @@ def normalize_location(location: str | None) -> dict[str, Any]:
         state = normalize_state_name(state)
 
     if city:
+        raw_city = city
         city = clean_city_name(city)
+        if city is None and state and _is_state_named_city(raw_city, state):
+            city = raw_city.strip()
         if city and city.lower() not in location_lower:
             city = None
 

@@ -137,3 +137,48 @@ async def test_bootstrap_persists_confirmed_404_unverified(monkeypatch) -> None:
     await board_processing.process_ingest_board(object(), _retired(), **_process_kwargs(bootstrap=True))
 
     assert seen == {"verified": False}
+
+
+def _located(**fields) -> JobSchema:
+    return _posting(1).model_copy(update={"source": "smartrecruiters", **fields})
+
+
+def test_source_location_is_normalized() -> None:
+    job = board_processing.with_source_location(_located(city="bangalore", state=None, country="in"))
+
+    assert (job.city, job.state, job.country) == ("Bangalore", None, "India")
+
+
+def test_unusable_source_location_is_cleared_for_cleanup() -> None:
+    # Lever sends only a country; keeping it would stop cleanup from parsing
+    # the city out of the free-text location.
+    job = board_processing.with_source_location(_located(country="US"))
+
+    assert (job.city, job.state, job.country) == (None, None, None)
+
+
+def test_job_without_source_location_is_returned_unchanged() -> None:
+    job = _posting(1)
+
+    assert board_processing.with_source_location(job) is job
+
+
+@pytest.mark.asyncio
+async def test_reconciled_snapshot_carries_normalized_source_location(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, snapshot, *, batch_size, verified):
+        seen["jobs"] = list(snapshot.jobs_by_fingerprint.values())
+        return BoardReconcileStats()
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+    board = BoardFetchResult("smartrecruiters", "acme", [_located(city="NEW YORK", state="NY", country="us")])
+
+    await board_processing.process_ingest_board(object(), board, **_process_kwargs(bootstrap=False))
+
+    [job] = seen["jobs"]
+    assert (job.city, job.state, job.country) == ("New York", "New York", "United States")
