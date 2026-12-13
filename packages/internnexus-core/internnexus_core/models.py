@@ -141,6 +141,13 @@ class JobBoardSnapshot(Base):
     changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # Last time this board was fetched successfully *and* its result was
+    # trusted (not a confirmed 404, not a preserved suspicious drop). A board
+    # not verified for ``sync.board_stale_days`` (dead, failing, or dropped
+    # from the roster) is retired by the pipeline's orphan sweep.
+    last_verified_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class PipelineSyncState(Base):

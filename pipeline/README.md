@@ -19,15 +19,50 @@ ingest ──> delete_inactive ──> cleanup ──> classify ──> embed
 | Step | What it does | Code |
 |---|---|---|
 | `ingest` | Fetch postings, record sightings, upsert changed jobs | `stages/ingest/` |
-| `delete_inactive` | Retire jobs absent from a complete sync — **guarded** | `runtime/orchestrator/sync_safety.py` |
+| `delete_inactive` | Finish the snapshot bootstrap, then sweep jobs no live board lists — **guarded** | `runtime/orchestrator/sync_safety.py`, `repositories/orphan_sweep.py` |
 | `cleanup` | Normalize city / state / country | `stages/cleanup/` |
 | `classify` | LLM category classification | `stages/classification/` |
 | `embed` | Vector embeddings for job matching | `stages/embeddings/` |
 
-`delete_inactive` is the only destructive step. It refuses to run when a source
-failed to fetch completely, when sighting counts drop sharply against the
-previous run, or when the seen-to-stale ratio looks implausible. Read
-`sync_safety.py` before touching anything in that path.
+`delete_inactive` is the only step that retires jobs in bulk. Read
+`sync_safety.py` and `repositories/orphan_sweep.py` before touching it.
+
+How a job stops being active:
+
+1. **Per board (ingest, snapshot mode).** `reconcile_board` deactivates a
+   posting after it is missing from two consecutive successful fetches of its
+   board (`pending:` tag on the first miss).
+2. **Bootstrap.** Until `pipeline_sync_state.snapshots_bootstrapped` is set,
+   ingest only records snapshots. The bootstrap is handed over to per-board
+   reconciliation after the first run in which every source produced jobs, at
+   least `sync.bootstrap_min_board_coverage` (80%) of boards fetched, and no
+   volume check failed, even if some boards failed (with ~10k boards some
+   always do). On that path the old global sightings mark-stale is skipped,
+   because it would also retire jobs on boards that merely failed. If the
+   hand-over is blocked, the run logs why (`bootstrap_blockers`).
+3. **Orphan sweep (after every run, once bootstrapped).** A board is retired
+   when it has not been verified for `sync.board_stale_days` (default 14)
+   **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
+   dead, keeps failing, or was dropped from the roster. Runs are manual, so age
+   alone is not enough.
+   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30), so
+   with fewer than three completed runs in that window no board is ever
+   retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
+   and trusted, so not a confirmed 404 and not a preserved suspicious drop.
+   Every active, non-manual job that no remaining board manifest lists is then
+   deactivated. If that would exceed `sync.max_sweep_ratio` (default 5%) of
+   active jobs, nothing is written unless the run is started with
+   `--allow-large-sweep`, which applies to one sweep only.
+
+When the sweep refuses or runs dry, it logs orphan counts by source and the
+top companies, so they can be checked against the roster first. A board that
+truly shrinks past `ingest.suspicious_drop_ratio` keeps its old snapshot and is
+never re-verified, so after the staleness window it is retired once. Its
+remaining postings come back on the next run.
+
+A deactivated job is reactivated by the normal upsert when it reappears.
+Inactive jobs are never deleted by the pipeline; retention is a separate,
+explicit decision.
 
 ## Layout
 
@@ -118,6 +153,13 @@ uv run internnexus-pipeline --step ingest   # one step
 uv run internnexus-pipeline --resume        # resume a failed run
 uv run internnexus-pipeline -c              # continuous
 ```
+
+Health checks gate a run only on the database. The AI endpoint and the ATS
+APIs are reported as `WARN`. When the AI endpoint (`OPENAI_BASE_URL`, or
+`OPENAI_CLASSIFICATION_URL` for classify) is unreachable, `classify` and
+`embed` are skipped, not failed: the run still ingests and reconciles, and
+the next run with a reachable endpoint picks up the unclassified and
+unembedded jobs, which stay queued.
 
 Adding a subpackage means adding it to `[tool.setuptools] packages` in
 `pyproject.toml`. Miss it and the code still works locally but is absent from the

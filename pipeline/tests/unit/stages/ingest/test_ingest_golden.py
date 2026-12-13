@@ -291,6 +291,8 @@ async def test_ingest_golden_scenario(
         _source: str,
         _slug: str,
         _snapshot: Any,
+        *,
+        verified: bool = True,
     ) -> None:
         return None
 

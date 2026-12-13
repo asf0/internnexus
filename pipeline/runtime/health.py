@@ -18,10 +18,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class HealthCheckResult:
+    """Outcome of one check.
+
+    ``critical`` checks gate the whole run. Non-critical ones only warn: the
+    AI endpoint gates classify/embed at step time (``ai_endpoint_reachable``),
+    and ingest already tolerates per-board API failures, so neither should
+    stop ingest and the job lifecycle from running.
+    """
+
     name: str
     healthy: bool
     message: str
     details: dict[str, Any] | None = None
+    critical: bool = True
 
 
 async def check_database(session: AsyncSession | None = None) -> HealthCheckResult:
@@ -84,6 +93,7 @@ async def check_embedding_service() -> HealthCheckResult:
         return HealthCheckResult(
             name="Embedding Service",
             healthy=True,
+            critical=False,
             message=f"Embedding endpoint returned {len(embedding)} dimensions",
             details={"url": embeddings_url, "dimensions": len(embedding)},
         )
@@ -91,6 +101,7 @@ async def check_embedding_service() -> HealthCheckResult:
         return HealthCheckResult(
             name="Embedding Service",
             healthy=False,
+            critical=False,
             message=f"Embedding endpoint check failed: {exc}",
             details={"url": embeddings_url},
         )
@@ -133,6 +144,7 @@ async def check_job_apis() -> HealthCheckResult:
     return HealthCheckResult(
         name="Job APIs",
         healthy=not failed,
+        critical=False,
         message="All APIs reachable" if not failed else f"Failed: {', '.join(failed)}",
         details=details,
     )
@@ -148,17 +160,61 @@ async def run_health_checks() -> list[HealthCheckResult]:
     )
 
 
-def print_health_report(results: list[HealthCheckResult]) -> bool:
-    all_healthy = True
+def print_health_report(results: list[HealthCheckResult], *, strict: bool = False) -> bool:
+    """Log every result; return whether all critical checks passed.
+
+    With ``strict`` (the ``--check`` command) every check must pass, so a
+    dead AI endpoint still shows up in the exit code.
+    """
+    critical_healthy = True
     for r in results:
-        status = "OK" if r.healthy else "FAIL"
-        logger.info(f"  [{status}] {r.name}: {r.message}")
-        if not r.healthy:
-            all_healthy = False
+        if r.healthy:
+            logger.info(f"  [OK] {r.name}: {r.message}")
+        elif r.critical:
+            logger.error(f"  [FAIL] {r.name}: {r.message}")
+            critical_healthy = False
+        else:
+            logger.warning(f"  [WARN] {r.name}: {r.message} (non-critical; dependent steps may be skipped)")
 
-    return all_healthy
+    if strict:
+        return all(r.healthy for r in results)
+    return critical_healthy
 
 
-async def run_and_report_health() -> bool:
-    """Run all checks and log the report, returning overall health."""
-    return print_health_report(await run_health_checks())
+def _models_url(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    return f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+
+
+async def ai_endpoint_reachable(base_url: str, timeout: float | None = None) -> bool:
+    """Whether an OpenAI-compatible endpoint can be connected to at all.
+
+    Only a failure to *connect* (refused, DNS, connect timeout, bad URL) means
+    unreachable, which is the case while the AI box is offline or behind a
+    missing VPN. Any HTTP response, even an error status, and a slow answer
+    after connecting count as reachable: the step's own error handling deals
+    with a misbehaving or busy server.
+    """
+    url = _models_url(base_url)
+    if timeout is None:
+        timeout = float(get_config().health_check.timeout)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            await client.get(url)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.ProxyError,
+        httpx.UnsupportedProtocol,
+        httpx.InvalidURL,
+    ) as exc:
+        logger.warning("AI endpoint %s unreachable: %s", url, exc)
+        return False
+    except httpx.HTTPError as exc:
+        logger.info("AI endpoint %s connected but did not answer cleanly (%s); treating as reachable", url, exc)
+    return True
+
+
+async def run_and_report_health(*, strict: bool = False) -> bool:
+    """Run all checks and log the report; see :func:`print_health_report`."""
+    return print_health_report(await run_health_checks(), strict=strict)

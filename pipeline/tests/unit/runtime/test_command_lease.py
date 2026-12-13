@@ -107,3 +107,30 @@ async def test_run_pipeline_command_finishes_with_lease_identity(monkeypatch):
     await services.run_pipeline_command(runner, command, SimpleNamespace(info=lambda *a, **k: None))
 
     assert seen["claimed_at"] == started
+
+
+@pytest.mark.asyncio
+async def test_skipped_ai_step_command_is_marked_failed_without_raising(monkeypatch):
+    """A skipped AI step is recorded as failed but must not trip the continuous loop's error backoff."""
+    failed = {}
+
+    async def _failed(command_id, exc, run_id=None, claimed_at=None):
+        failed["exc"] = exc
+
+    async def _completed(*_a, **_k):
+        raise AssertionError("a skipped step must not be marked completed")
+
+    async def _run_selected_step(_runner, _args):
+        raise services.AIStepSkippedError("step 'classify' skipped: AI endpoint unreachable")
+
+    monkeypatch.setattr(services, "mark_command_failed", _failed)
+    monkeypatch.setattr(services, "mark_command_completed", _completed)
+    monkeypatch.setattr(services, "run_selected_step", _run_selected_step)
+    monkeypatch.setattr(commands, "get_config", lambda: SimpleNamespace(pipeline=SimpleNamespace(command_lease_seconds=3000)))
+    command = SimpleNamespace(
+        id=uuid4(), step="classify", dry_run=False, process_all=False, test_mode=False, limit=None, started_at=None
+    )
+
+    await services.run_pipeline_command(SimpleNamespace(resume_run_id=None), command, SimpleNamespace(info=lambda *a, **k: None))
+
+    assert isinstance(failed["exc"], services.AIStepSkippedError)

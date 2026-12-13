@@ -27,7 +27,8 @@ def _fake_config() -> SimpleNamespace:
 
 
 def test_main_check_exits_non_zero_when_unhealthy(monkeypatch):
-    async def _run_and_report_health():
+    async def _run_and_report_health(*, strict: bool = False):
+        assert strict is True
         return False
 
     monkeypatch.setattr(run_pipeline, "get_config", _fake_config)
@@ -52,6 +53,7 @@ def test_main_cleanup_step_passes_limit(monkeypatch):
             resume_run_id=None,
             test_mode: bool = False,
             limit: int | None = None,
+            allow_large_sweep: bool = False,
         ):
             calls["runner_limit"] = limit
 
@@ -333,3 +335,38 @@ async def test_health_checks_probe_embedding_and_all_configured_sources(monkeypa
         "simplify_intern",
         "simplify_new_grad",
     }
+
+
+async def test_run_is_not_blocked_by_non_critical_health_failures(monkeypatch):
+    """A dead AI endpoint or ATS API must not stop ingest and the lifecycle from running."""
+
+    async def _results():
+        return [
+            health.HealthCheckResult("Database", True, "ok"),
+            health.HealthCheckResult("Embedding Service", False, "down", critical=False),
+            health.HealthCheckResult("Job APIs", False, "down", critical=False),
+        ]
+
+    monkeypatch.setattr(health, "run_health_checks", _results)
+    runner = SimpleNamespace(config=SimpleNamespace(health_check=SimpleNamespace(enabled=True)))
+    from pipeline.runtime.orchestrator.steps import StepsMixin
+
+    runner.run_health_checks = lambda: StepsMixin.run_health_checks(runner)  # type: ignore[arg-type]
+    args = SimpleNamespace(skip_check=False, dry_run=False, test=False)
+
+    await run_pipeline._exit_if_unhealthy(runner, args)  # must not raise SystemExit
+
+
+async def test_run_is_blocked_when_database_check_fails(monkeypatch):
+    async def _results():
+        return [health.HealthCheckResult("Database", False, "down")]
+
+    monkeypatch.setattr(health, "run_health_checks", _results)
+    runner = SimpleNamespace(config=SimpleNamespace(health_check=SimpleNamespace(enabled=True)))
+    from pipeline.runtime.orchestrator.steps import StepsMixin
+
+    runner.run_health_checks = lambda: StepsMixin.run_health_checks(runner)  # type: ignore[arg-type]
+    args = SimpleNamespace(skip_check=False, dry_run=False, test=False)
+
+    with pytest.raises(SystemExit):
+        await run_pipeline._exit_if_unhealthy(runner, args)

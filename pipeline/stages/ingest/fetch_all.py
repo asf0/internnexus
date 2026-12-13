@@ -146,9 +146,10 @@ async def fetch_and_ingest_streamed(
         _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
     logger.info(
-        "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated",
+        "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated (by reason: %s)",
         totals.total_fetched,
         totals.total_changed,
+        dict(totals.change_reasons.most_common()),
     )
     return IngestResult(
         sync_id=sync_id,
@@ -164,6 +165,7 @@ async def fetch_and_ingest_streamed(
         boards_changed=totals.boards_changed,
         boards_unchanged=totals.boards_unchanged,
         boards_incomplete=totals.boards_incomplete,
+        change_reasons=dict(totals.change_reasons),
     )
 
 

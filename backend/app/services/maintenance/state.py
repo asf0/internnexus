@@ -1,8 +1,13 @@
 """Read and write the single-row maintenance flag.
 
-Every request checks the flag through ``get_cached_status``, which caches the
-row in-process for a few seconds so it costs no per-request query. A change
-therefore reaches other workers and services (MCP) within the TTL.
+Readers (the public ``/maintenance`` endpoint the frontend proxy polls, and
+every MCP tool call) go through ``get_cached_status``, which caches the row
+in-process for a few seconds so it costs no per-request query. A change
+therefore reaches other workers and services within the TTL.
+
+Website and ``/api`` traffic is gated by the frontend proxy, which lets admins
+through; the backend is not publicly reachable in production, so it does not
+gate HTTP requests itself.
 
 Reads **fail open**: if the database cannot be read (or takes longer than
 ``READ_TIMEOUT_SECONDS``), maintenance is treated as off. A broken status check

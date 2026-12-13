@@ -7,7 +7,8 @@ against suspicious mass drops, and accumulate run totals.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +34,7 @@ class IngestTotals:
     boards_changed: int = 0
     boards_unchanged: int = 0
     boards_incomplete: int = 0
+    change_reasons: Counter[str] = field(default_factory=Counter)
 
 
 def is_suspicious_board_drop(
@@ -55,7 +57,14 @@ def is_suspicious_board_drop(
 
 
 async def _ingest_bootstrap_board(
-    db: AsyncSession, board: BoardFetchResult, snapshot, *, sync_id: UUID, upsert_batch_size: int, totals: IngestTotals
+    db: AsyncSession,
+    board: BoardFetchResult,
+    snapshot,
+    *,
+    sync_id: UUID,
+    upsert_batch_size: int,
+    totals: IngestTotals,
+    verified: bool = True,
 ) -> None:
     if board.jobs:
         upsert_stats = await upsert_jobs(
@@ -66,11 +75,13 @@ async def _ingest_bootstrap_board(
             batch_size=upsert_batch_size,
         )
         totals.total_changed += upsert_stats.changed
+        totals.change_reasons.update(upsert_stats.change_reasons)
     await persist_bootstrap_snapshot(
         db,
         board.source,
         board.slug,
         snapshot,
+        verified=verified,
     )
     totals.boards_changed += 1
 
@@ -119,8 +130,12 @@ async def _reconcile_ingest_board(
         board.slug,
         snapshot,
         batch_size=upsert_batch_size,
+        # A confirmed 404 is drained through the two-strike reconcile, but
+        # it is not evidence that the board is alive.
+        verified=not confirmed_retired,
     )
     totals.total_changed += reconcile_stats.changed
+    totals.change_reasons.update(reconcile_stats.change_reasons)
     totals.total_deactivated += reconcile_stats.deactivated
     if reconcile_stats.snapshot_changed:
         totals.boards_changed += 1
@@ -151,7 +166,13 @@ async def process_ingest_board(
 
     if bootstrap:
         await _ingest_bootstrap_board(
-            db, board, snapshot, sync_id=sync_id, upsert_batch_size=upsert_batch_size, totals=totals
+            db,
+            board,
+            snapshot,
+            sync_id=sync_id,
+            upsert_batch_size=upsert_batch_size,
+            totals=totals,
+            verified=not confirmed_retired,
         )
     else:
         await _reconcile_ingest_board(

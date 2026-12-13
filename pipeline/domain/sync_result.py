@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -30,6 +30,23 @@ class SourceFetchStats:
         return self.fatal_errors == 0
 
 
+def _parse_change_reasons(value: Any) -> dict[str, int]:
+    """Best-effort parse of the diagnostic ``change_reasons`` field.
+
+    It must never invalidate the rest of a persisted ingest result (which a
+    resume depends on), so bad shapes and entries are dropped.
+    """
+    if not isinstance(value, dict):
+        return {}
+    parsed: dict[str, int] = {}
+    for reason, count in value.items():
+        try:
+            parsed[str(reason)] = int(count)
+        except (TypeError, ValueError):
+            continue
+    return parsed
+
+
 @dataclass(frozen=True)
 class IngestResult:
     """Persistable synchronization context produced by a complete ingest pass."""
@@ -47,6 +64,8 @@ class IngestResult:
     boards_changed: int = 0
     boards_unchanged: int = 0
     boards_incomplete: int = 0
+    # Why rows were written this run (see repositories.job_upsert.CHANGE_REASONS).
+    change_reasons: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, sync_id: UUID) -> IngestResult:
@@ -73,6 +92,7 @@ class IngestResult:
             "boards_changed": self.boards_changed,
             "boards_unchanged": self.boards_unchanged,
             "boards_incomplete": self.boards_incomplete,
+            "change_reasons": dict(self.change_reasons),
         }
 
     @classmethod
@@ -102,6 +122,7 @@ class IngestResult:
                 boards_changed=int(value.get("boards_changed", 0)),
                 boards_unchanged=int(value.get("boards_unchanged", 0)),
                 boards_incomplete=int(value.get("boards_incomplete", 0)),
+                change_reasons=_parse_change_reasons(value.get("change_reasons")),
             )
         except (TypeError, ValueError):
             return None

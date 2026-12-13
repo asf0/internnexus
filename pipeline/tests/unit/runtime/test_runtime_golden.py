@@ -29,6 +29,19 @@ from pipeline.runtime.step_order import get_resume_step
 from pipeline.runtime.state import PipelineStateManager, clear_incomplete_runs
 
 
+@pytest.fixture(autouse=True)
+def _no_orphan_sweep(monkeypatch):
+    """Runner tests stub the sweep; it is covered by its own tests."""
+    from pipeline.repositories.orphan_sweep import SweepResult
+    from pipeline.runtime.orchestrator import PipelineRunner as _Runner
+
+    async def _sweep(self, _state):
+        return SweepResult(skipped_reason="stubbed")
+
+    monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
+
+
+
 # -- Helpers --
 
 

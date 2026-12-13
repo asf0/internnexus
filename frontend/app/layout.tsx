@@ -2,7 +2,7 @@ import './globals.css';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import Script from 'next/script';
-import { Providers } from '@/components/common';
+import { MaintenancePreviewBanner, Providers } from '@/components/common';
 import { BASE_URL } from '@/lib/config';
 import { SITE_DESCRIPTION, SITE_NAME, siteOpenGraphImage } from '@/lib/seo';
 
@@ -70,7 +70,10 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
           src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${ADSENSE_CLIENT}`}
           crossOrigin="anonymous"
         />
-        <Providers>{children}</Providers>
+        <Providers>
+          <MaintenancePreviewBanner />
+          {children}
+        </Providers>
       </body>
     </html>
   );

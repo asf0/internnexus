@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-from pipeline.infra.paths import CONFIG_PATH, WORKSPACE_ROOT
+from pipeline.infra.paths import CONFIG_PATH, runtime_data_dir
 
 
 class PipelineConfig(BaseModel):
@@ -55,6 +55,22 @@ class SyncConfig(BaseModel):
     runs_retention_days: int = Field(default=30, ge=1)
     runs_cleanup_batch_size: int = Field(default=10_000, ge=1)
     sync_batch_size: int = Field(default=5000, ge=1)
+    # Orphan sweep (repositories/orphan_sweep.py). A board not verified for
+    # board_stale_days is retired; jobs on no live board are deactivated,
+    # unless that would exceed max_sweep_ratio of active jobs (then only
+    # with --allow-large-sweep).
+    # A board counts as stale only when it is both unverified for
+    # board_stale_days *and* missed the last board_stale_runs completed runs:
+    # pipeline runs are manual, so wall-clock age alone would retire every
+    # board that fails the first run after a long gap.
+    sweep_enabled: bool = True
+    board_stale_days: int = Field(default=14, ge=2)
+    board_stale_runs: int = Field(default=3, ge=1)
+    max_sweep_ratio: float = Field(default=0.05, gt=0, le=1)
+    sweep_batch_size: int = Field(default=5000, ge=1)
+    # Share of fetched boards that must have succeeded before the snapshot
+    # bootstrap is handed over to per-board reconciliation.
+    bootstrap_min_board_coverage: float = Field(default=0.8, gt=0, le=1)
 
 
 class EmbeddingsConfig(BaseModel):
@@ -87,10 +103,20 @@ class HealthCheckConfig(BaseModel):
     timeout: int = 10
 
 
-class LoggingConfig(BaseModel):
-    """Filesystem logging paths, resolved relative to the Ensign directory."""
+def _default_logs_dir() -> Path:
+    return (runtime_data_dir() / "logs").resolve()
 
-    logs_dir: Path = WORKSPACE_ROOT / "logs"
+
+class LoggingConfig(BaseModel):
+    """Filesystem logging paths, resolved relative to the runtime data directory.
+
+    The runtime data directory honours ``$DATA_DIR`` (``/app/data`` in the
+    container, a persistent volume), so the logs survive ``run --rm``. The
+    former base, the directory above the repository, is ``/`` inside the
+    image and was not writable.
+    """
+
+    logs_dir: Path = Field(default_factory=_default_logs_dir)
 
     @field_validator("logs_dir", mode="before")
     @classmethod
@@ -98,7 +124,7 @@ class LoggingConfig(BaseModel):
         path = Path(value).expanduser()
         if path.is_absolute():
             return path.resolve()
-        return (WORKSPACE_ROOT / path).resolve()
+        return (runtime_data_dir() / path).resolve()
 
 
 class Config(BaseModel):

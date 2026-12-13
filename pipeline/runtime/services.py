@@ -96,6 +96,24 @@ async def resolve_resume_run_id(*, resume_requested: bool, get_incomplete_run, l
 _SYNC_STEPS = {"ingest", "delete_inactive"}
 
 
+class AIStepSkippedError(RuntimeError):
+    """An explicitly requested AI step could not run: its endpoint is unreachable."""
+
+
+def _raise_if_skipped(runner, step: str) -> None:
+    # Inside a full run a skipped AI step is fine (ingest and the lifecycle
+    # still ran). An explicitly requested step that did nothing must not
+    # report success, or an admin command would show "completed".
+    if step in (getattr(runner, "results", None) or {}).get("ai_steps_skipped", []):
+        raise AIStepSkippedError(f"step '{step}' skipped: AI endpoint unreachable")
+
+
+def _forget_skip(runner, step: str) -> None:
+    results = getattr(runner, "results", None)
+    if isinstance(results, dict) and step in results.get("ai_steps_skipped", []):
+        results["ai_steps_skipped"].remove(step)
+
+
 async def run_selected_step(runner, args) -> None:
     if args.step in _SYNC_STEPS:
         async with job_sync_lock():
@@ -103,6 +121,7 @@ async def run_selected_step(runner, args) -> None:
                 ingest = await runner.step_ingest(None)
                 if args.delete_inactive:
                     await runner.finalize_sync(None, ingest)
+                    await runner.sweep_orphans(None)
                 elif not runner.dry_run and not ingest.snapshot_mode:
                     await runner.cleanup_sync_sightings(ingest.sync_id)
             else:
@@ -110,15 +129,19 @@ async def run_selected_step(runner, args) -> None:
     elif args.step == "cleanup":
         await runner.step_cleanup(None, test_mode=args.test, limit=args.limit)
     elif args.step == "classify":
+        _forget_skip(runner, "classify")
         try:
             await runner.step_classify(None, limit=args.limit)
         finally:
             await cleanup_step_resources("classify")
+        _raise_if_skipped(runner, "classify")
     elif args.step == "embed":
+        _forget_skip(runner, "embed")
         try:
             await runner.step_embed(None)
         finally:
             await cleanup_step_resources("embed")
+        _raise_if_skipped(runner, "embed")
 
 
 async def run_pipeline_command(runner, command, logger) -> None:
@@ -147,6 +170,11 @@ async def run_pipeline_command(runner, command, logger) -> None:
                 outcome = await runner.run()
                 run_id = getattr(runner, "resume_run_id", None)
         await mark_command_completed(command.id, outcome, run_id, claimed_at=lease.started_at)
+    except AIStepSkippedError as exc:
+        # Recorded as failed for the admin, but it is not a pipeline crash:
+        # don't propagate into the continuous loop's error backoff.
+        logger.info("Pipeline command %s not run: %s", command.id, exc)
+        await mark_command_failed(command.id, exc, None, claimed_at=lease.started_at)
     except Exception as exc:  # noqa: BLE001  # record command failure, then re-raise
         await mark_command_failed(
             command.id, exc, getattr(runner, "resume_run_id", None), claimed_at=lease.started_at

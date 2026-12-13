@@ -51,6 +51,7 @@ from pipeline.runtime import (
 )
 from pipeline.runtime.orchestrator import PipelineRunner as _RuntimePipelineRunner
 from pipeline.runtime.services import (
+    AIStepSkippedError,
     resolve_resume_run_id,
     run_continuous_loop,
     run_selected_step,
@@ -76,6 +77,7 @@ def _build_runner(args, resume_run_id) -> _RuntimePipelineRunner:
         resume_run_id=resume_run_id,
         test_mode=args.test,
         limit=args.limit,
+        allow_large_sweep=getattr(args, "allow_large_sweep", False),
     )
 
 
@@ -88,7 +90,7 @@ async def _exit_if_unhealthy(runner: _RuntimePipelineRunner, args) -> None:
 
 async def _run_once(args) -> None:
     if args.check:
-        if not await run_and_report_health():
+        if not await run_and_report_health(strict=True):
             sys.exit(1)
         return
 
@@ -102,7 +104,11 @@ async def _run_once(args) -> None:
     await _exit_if_unhealthy(runner, args)
 
     if args.step:
-        await run_selected_step(runner, args)
+        try:
+            await run_selected_step(runner, args)
+        except AIStepSkippedError as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
         return
 
     if args.fresh:
