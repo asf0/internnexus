@@ -20,7 +20,8 @@ Agent operating guide for InternNexus. This file is optimized for autonomous cod
   `cli/` → `runtime/` (orchestration) → `stages/` (the five pipeline steps) →
   `repositories/` + `domain/` + `infra/`. See `pipeline/README.md` for the data
   flow and a "where do I add X?" table; read it before making structural changes.
-- `.github/workflows/`: GitHub Actions CI and GHCR image publishing (`ci.yml`).
+- `.github/workflows/`: GitHub Actions CI, GHCR image publishing and VPS deploy (`ci.yml`).
+- `deploy/compose.prod.yml`: production Compose stack (copied to `/srv/internnexus/compose.yml` on the VPS).
 - Root and service `pyproject.toml` files: developer tooling and authoritative service configuration.
 - `AGENTS.md`: repository-local operating guidance; agent capabilities are supplied by the execution environment.
 
@@ -111,10 +112,11 @@ docker compose down
 - Pipeline test layout: `pipeline/tests/{unit,integration}/`
 - Frontend test layout: `frontend/tests/{unit,e2e}/`.
 - `.github/workflows/ci.yml` runs import-chain validation, linting, typing, tests,
-  browser checks, audits, and publishes `linux/amd64` images to GHCR on `main`.
-- Deployment, pipeline, and retention automation are not in the repo right now;
-  they were removed with the Gitea migration and will return as GitHub Actions
-  workflows once the production runner is available.
+  browser checks, audits, and on pushes to `main` publishes `linux/amd64` images
+  to GHCR and deploys them to the VPS.
+- Pipeline and retention automation are not in the repo right now; production
+  runs them manually on the VPS from `/srv/internnexus`:
+  `docker compose --env-file .env --env-file .deploy.env run --rm pipeline`.
 
 Recommended targeted checks:
 
@@ -187,15 +189,19 @@ cd frontend && pnpm run lint && pnpm test
 - `.github/workflows/ci.yml`
 - `pipeline/stages/ingest/fetch_all.py`
 - `docker-compose.yml`
+- `deploy/compose.prod.yml`
 
 ## CI/CD Awareness
 
 - `.github/workflows/ci.yml` tests Python import safety, entrypoints, typing,
-  linting, service suites, and browser tests. On `main` it also builds
-  `linux/amd64` backend/pipeline/frontend images and pushes them to GHCR.
-- Deployment, pipeline, and retention workflows were removed with the Gitea
-  migration. Production operations are manual until the GitHub self-hosted
-  runner and replacement workflows are added.
+  linting, service suites, and browser tests. On pushes to `main` it also builds
+  `linux/amd64` images (`ghcr.io/asf0/internnexus-{backend,frontend,pipeline}:<sha>`),
+  pushes them to GHCR, and the `deploy` job runs the VPS forced command
+  `internnexus <sha>` (pull + `up -d --wait`, rollback on failure).
+- `deploy/compose.prod.yml` must keep: a healthcheck on every long-running
+  service, no published ports, `migrate` as a one-shot that backend/mcp wait on
+  with `service_completed_successfully`, and only frontend/mcp on `edge`.
+- Pipeline and retention runs are manual on the VPS.
 - Admin `PipelineCommand` rows are claimed by the next manual pipeline run.
 - Keep secret usage in workflow files via `${{ secrets.* }}` and `${{ vars.* }}` only.
 
