@@ -38,7 +38,6 @@ class SummaryMixin(_Base):
         logger.info(f"  Embeddings generated: {self.results['embeddings_success']}")
         logger.info(f"  Embedding errors: {self.results['embeddings_errors']}")
         logger.info(f"  Jobs marked inactive: {self.results['jobs_marked_inactive']}")
-        logger.info(f"  Inactive jobs deleted: {self.results['inactive_jobs_deleted']}")
         logger.info(f"  Boards retired (stale): {self.results.get('boards_retired', 0)}")
         logger.info(f"  Orphaned jobs deactivated: {self.results.get('orphans_swept', 0)}")
         if self.results.get("sweep_skipped_reason"):

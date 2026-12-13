@@ -7,25 +7,34 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.board_snapshot import BoardSnapshot, canonical_json
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.repositories.job_text_sql import rowcount as _rowcount
-from pipeline.infra.models import Job, JobBoardSnapshot, JobSource, PipelineSyncState
+from pipeline.infra.models import Job, JobBoardMembership, JobBoardSnapshot, JobSource, PipelineSyncState
 from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.pipeline_config import get_config
 
 SYNC_STATE_ID = 1
 
-# Manifest entries for a fingerprint missing from the latest fetch are tagged
-# with this prefix (never a valid hex sha256 digest) instead of being
-# deactivated immediately, so a single scrape gap doesn't read as a closure.
-# Deactivation only happens once a fingerprint is *still* missing on the next
-# reconcile, i.e. it's already tagged pending.
+# A fingerprint missing from the latest fetch is kept as a *pending* member
+# instead of being deactivated immediately, so a single scrape gap doesn't read
+# as a closure. Deactivation only happens once it is *still* missing on the
+# next reconcile, i.e. it's already pending.
+#
+# In memory a board's membership is a manifest, ``{fingerprint: content_hash}``,
+# with this prefix (never a valid hex sha256 digest) on a pending entry's hash.
+# ``board_hash`` is the digest of that canonical map, exactly as when it was
+# stored as JSONB, so existing hashes stay valid. In the database it is one
+# ``job_board_memberships`` row per entry with ``pending`` as a boolean.
 _PENDING_PREFIX = "pending:"
+
+# Rows per membership INSERT/DELETE: 5 bind parameters each, far below
+# PostgreSQL's 32767-parameter limit.
+_MEMBERSHIP_BATCH = 2000
 
 # An unchanged board's verification timestamp is refreshed at most this often,
 # so the zero-write unchanged path stays zero-write for repeated runs within a
@@ -59,6 +68,7 @@ def _snapshot_upsert(
         source=source,
         company_slug=company_slug,
         board_hash=snapshot.board_hash,
+        # Rollback compatibility only; see JobBoardSnapshot.manifest.
         manifest=snapshot.manifest,
         job_count=snapshot.job_count,
         changed_at=now,
@@ -87,7 +97,7 @@ def _needs_verify_refresh(current: JobBoardSnapshot, now: datetime) -> bool:
 
 
 async def _refresh_verified(session: AsyncSession, source: JobSource, company_slug: str, now: datetime) -> None:
-    """Narrow single-column UPDATE: the manifest's TOAST pointer is reused."""
+    """Narrow single-column UPDATE of an unchanged board's verification time."""
     try:
         await session.execute(
             update(JobBoardSnapshot)
@@ -150,6 +160,77 @@ async def load_snapshot(
     return result.scalar_one_or_none()
 
 
+def _board_members(source: JobSource, company_slug: str):
+    return (JobBoardMembership.source == source) & (JobBoardMembership.company_slug == company_slug)
+
+
+async def load_manifest(session: AsyncSession, source: JobSource | str, company_slug: str) -> dict[str, str]:
+    """Return the board's stored membership as a manifest (see `_PENDING_PREFIX`)."""
+    result = await session.execute(
+        select(
+            JobBoardMembership.fingerprint,
+            JobBoardMembership.content_hash,
+            JobBoardMembership.pending,
+        ).where(_board_members(JobSource(source), company_slug))
+    )
+    return {
+        fingerprint: (_PENDING_PREFIX + content_hash) if pending else content_hash
+        for fingerprint, content_hash, pending in result.all()
+    }
+
+
+async def _write_memberships(
+    session: AsyncSession,
+    source: JobSource,
+    company_slug: str,
+    old_manifest: dict[str, str],
+    new_manifest: dict[str, str],
+) -> None:
+    """Write only the membership rows that differ between two manifests.
+
+    The board's snapshot row must already exist (foreign key). Runs inside the
+    caller's transaction; the caller commits.
+    """
+    removed = sorted(old_manifest.keys() - new_manifest.keys())
+    for start in range(0, len(removed), _MEMBERSHIP_BATCH):
+        await session.execute(
+            delete(JobBoardMembership).where(
+                _board_members(source, company_slug),
+                JobBoardMembership.fingerprint.in_(removed[start : start + _MEMBERSHIP_BATCH]),
+            )
+        )
+
+    rows = []
+    for fingerprint, value in new_manifest.items():
+        if old_manifest.get(fingerprint) == value:
+            continue
+        pending = value.startswith(_PENDING_PREFIX)
+        rows.append(
+            {
+                "source": source,
+                "company_slug": company_slug,
+                "fingerprint": fingerprint,
+                "content_hash": value[len(_PENDING_PREFIX) :] if pending else value,
+                "pending": pending,
+            }
+        )
+    for start in range(0, len(rows), _MEMBERSHIP_BATCH):
+        statement = insert(JobBoardMembership).values(rows[start : start + _MEMBERSHIP_BATCH])
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[
+                    JobBoardMembership.source,
+                    JobBoardMembership.company_slug,
+                    JobBoardMembership.fingerprint,
+                ],
+                set_={
+                    "content_hash": statement.excluded.content_hash,
+                    "pending": statement.excluded.pending,
+                },
+            )
+        )
+
+
 async def persist_bootstrap_snapshot(
     session: AsyncSession,
     source: JobSource | str,
@@ -159,8 +240,11 @@ async def persist_bootstrap_snapshot(
     verified: bool = True,
 ) -> None:
     """Persist one resumable bootstrap snapshot without reconciling jobs."""
+    normalized_source = JobSource(source)
     try:
-        await session.execute(_snapshot_upsert(JobSource(source), company_slug, snapshot, verified=verified))
+        old_manifest = await load_manifest(session, normalized_source, company_slug)
+        await session.execute(_snapshot_upsert(normalized_source, company_slug, snapshot, verified=verified))
+        await _write_memberships(session, normalized_source, company_slug, old_manifest, snapshot.manifest)
         await session.commit()
     except Exception:
         await session.rollback()
@@ -172,9 +256,9 @@ def _not_present_on_another_board(
     company_slug: str,
 ):
     return ~exists(
-        select(JobBoardSnapshot.source).where(
-            JobBoardSnapshot.manifest.op("?")(Job.fingerprint),
-            ~((JobBoardSnapshot.source == source) & (JobBoardSnapshot.company_slug == company_slug)),
+        select(JobBoardMembership.fingerprint).where(
+            JobBoardMembership.fingerprint == Job.fingerprint,
+            ~_board_members(source, company_slug),
         )
     )
 
@@ -212,7 +296,7 @@ async def reconcile_board(
         batch_size = get_config().ingest.upsert_batch_size
     batch_size = max(1, batch_size)
 
-    old_manifest = current.manifest if current is not None else {}
+    old_manifest = await load_manifest(session, normalized_source, company_slug) if current is not None else {}
     changed_fingerprints = [
         fingerprint
         for fingerprint, content_hash in snapshot.manifest.items()
@@ -279,9 +363,8 @@ async def reconcile_board(
                 jobs_by_fingerprint=snapshot.jobs_by_fingerprint,
             )
 
-        await session.execute(
-            _snapshot_upsert(normalized_source, company_slug, persisted_snapshot, verified=verified)
-        )
+        await session.execute(_snapshot_upsert(normalized_source, company_slug, persisted_snapshot, verified=verified))
+        await _write_memberships(session, normalized_source, company_slug, old_manifest, persisted_snapshot.manifest)
         await session.commit()
     except Exception:
         await session.rollback()

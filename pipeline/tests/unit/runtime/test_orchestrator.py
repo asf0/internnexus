@@ -107,6 +107,7 @@ def _ingest_result(total: int = 0, *, complete: bool = True) -> IngestResult:
 async def _no_sync_lock():
     yield
 
+
 async def _unsafe_assessment(*_args, **_kwargs) -> SyncSafetyAssessment:
     return SyncSafetyAssessment(
         safe=False,
@@ -513,7 +514,7 @@ async def test_run_marks_failed_with_current_step(monkeypatch):
         return _ingest_result()
 
     async def _finalize(*_args, **_kwargs):
-        return 0, 0
+        return 0
 
     async def _classify_fail(*_args, **_kwargs):
         raise RuntimeError("boom")
@@ -542,9 +543,7 @@ async def test_run_auto_resumes_from_incomplete_db_run(monkeypatch):
     executed_steps = []
     run_id_args = []
 
-    _FakeState = make_fake_state(
-        default_run_id="new-run", on_init=run_id_args.append, resume_walker=True
-    )
+    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append, resume_walker=True)
 
     async def _get_incomplete_run():
         return SimpleNamespace(id="run-123", step_completed="cleanup", started_at="now")
@@ -611,7 +610,7 @@ async def test_run_resumes_post_ingest_with_persisted_sync_context(monkeypatch):
 
     async def _finalize(_state, ingest):
         finalized.append(ingest)
-        return 5, 5
+        return 5
 
     async def _zero(*_args, **_kwargs):
         return 0
@@ -638,7 +637,6 @@ async def test_run_resumes_post_ingest_with_persisted_sync_context(monkeypatch):
     assert results["sync_id"] == str(sync_id)
     assert results["jobs_fetched"] == 270_000
     assert results["jobs_marked_inactive"] == 5
-    assert results["inactive_jobs_deleted"] == 5
 
 
 @pytest.mark.asyncio
@@ -647,9 +645,7 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
     executed_runs = []
     current_steps = []
 
-    _FakeState = make_fake_state(
-        default_run_id="new-run", on_init=run_id_args.append, resume_walker=True
-    )
+    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append, resume_walker=True)
 
     incomplete_runs = [
         SimpleNamespace(id="run-123", step_completed="cleanup", started_at="now"),
@@ -684,7 +680,7 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
 
     async def _finalize(*_args, **_kwargs):
         current_steps.extend(["mark_stale_jobs", "delete_inactive"])
-        return 0, 0
+        return 0
 
     runner.finalize_sync = _finalize
 
@@ -751,7 +747,6 @@ async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypat
     results = await runner.run()
 
     assert called_mark_stale is False
-    assert results["inactive_jobs_deleted"] == 0
     assert "delete_inactive" in completed_steps
 
 
@@ -799,7 +794,7 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
 
     async def _finalize(*_args, **_kwargs):
         executed_steps.append("finalize_sync")
-        return 1, 1
+        return 1
 
     def _record(name: str, result):
         async def _inner(*_args, **_kwargs):
@@ -835,7 +830,6 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
         "embed",
     ]
     assert results["jobs_fetched"] == 30_000
-    assert results["inactive_jobs_deleted"] == 1
 
 
 @pytest.mark.asyncio
@@ -863,7 +857,7 @@ async def test_cli_runner_uses_dependency_injection_without_monkeypatch():
         return _ingest_result()
 
     async def _finalize(*_args, **_kwargs):
-        return 0, 0
+        return 0
 
     runner = PipelineRunner(
         state_manager_class=_FakeState,
@@ -983,7 +977,7 @@ async def test_run_sweeps_orphans_after_finalizing_the_sync(monkeypatch):
 
     async def _finalize(_state, _ingest):
         order.append("finalize")
-        return 0, 0
+        return 0
 
     async def _sweep(_state):
         order.append("sweep")
@@ -1121,7 +1115,7 @@ async def test_run_completes_with_ai_steps_skipped(monkeypatch):
         return ingest
 
     async def _finalize(_state, _ingest):
-        return 0, 0
+        return 0
 
     async def _cleanup(*_a, **_k):
         return 0
@@ -1173,7 +1167,9 @@ async def test_explicit_ai_step_succeeds_after_an_earlier_skip(monkeypatch):
             return 3, 0
 
     runner = _Runner()
-    await services.run_selected_step(runner, SimpleNamespace(step="embed", limit=None, test=False, delete_inactive=False))
+    await services.run_selected_step(
+        runner, SimpleNamespace(step="embed", limit=None, test=False, delete_inactive=False)
+    )
     assert runner.results["ai_steps_skipped"] == []
 
 

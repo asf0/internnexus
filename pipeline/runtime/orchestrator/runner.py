@@ -43,7 +43,6 @@ def _empty_results() -> dict[str, Any]:
         "embeddings_success": 0,
         "embeddings_errors": 0,
         "jobs_marked_inactive": 0,
-        "inactive_jobs_deleted": 0,
         "boards_retired": 0,
         "orphans_swept": 0,
         "sweep_skipped_reason": None,
@@ -118,7 +117,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                 start_from_step = resume_step
                 try:
                     resume_metadata = json.loads(getattr(incomplete_run, "results", None) or "{}")
-                except (TypeError, json.JSONDecodeError):
+                except TypeError, json.JSONDecodeError:
                     resume_metadata = {}
                 ingest_result = IngestResult.from_metadata(resume_metadata)
                 if ingest_result is not None:
@@ -181,9 +180,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                                 {"sync_skipped_reasons": [reason]},
                             )
                     else:
-                        marked, deleted = await self.finalize_sync(state, ingest_result)
-                        self.results["jobs_marked_inactive"] = marked
-                        self.results["inactive_jobs_deleted"] = deleted
+                        self.results["jobs_marked_inactive"] = await self.finalize_sync(state, ingest_result)
                         await self.sweep_orphans(state)
 
             if _should_run("cleanup", start_from_step):

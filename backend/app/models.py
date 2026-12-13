@@ -24,6 +24,7 @@ from app.infra.db import Base
 from internnexus_core.jobs import JobSource, JobType, WorkMode  # noqa: F401
 from internnexus_core.models import (
     Job,
+    JobBoardMembership,
     JobBoardSnapshot,
     PipelineCommand,
     PipelineCommandStatus,
@@ -46,6 +47,7 @@ __all__ = [
     "AppliedJob",
     "Base",
     "Job",
+    "JobBoardMembership",
     "JobBoardSnapshot",
     "JobClick",
     "MaintenanceState",
@@ -307,9 +309,7 @@ class MaintenanceState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False, default=1)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey(USERS_ID_FK, ondelete=SET_NULL), nullable=True
     )

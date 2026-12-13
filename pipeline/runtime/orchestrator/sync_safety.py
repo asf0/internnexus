@@ -223,8 +223,11 @@ class SyncSafetyMixin(_Base):
         self,
         state: PipelineStateManager | None,
         ingest: IngestResult,
-    ) -> tuple[int, int]:
-        """Finalize legacy bootstrap or acknowledge board-scoped reconciliation."""
+    ) -> int:
+        """Finalize legacy bootstrap or acknowledge board-scoped reconciliation.
+
+        Returns the number of jobs marked inactive. Jobs are never deleted.
+        """
         run_session = getattr(state, "session", None)
         if ingest.snapshot_mode:
             if state:
@@ -232,7 +235,7 @@ class SyncSafetyMixin(_Base):
                     "delete_inactive",
                     {"jobs_marked_inactive": ingest.jobs_deactivated},
                 )
-            return ingest.jobs_deactivated, 0
+            return ingest.jobs_deactivated
 
         assessment = await self.assess_sync(ingest, session=run_session)
         handover_blockers = (
@@ -275,7 +278,7 @@ class SyncSafetyMixin(_Base):
                         "source_counts": assessment.source_counts,
                     },
                 )
-            return 0, 0
+            return 0
 
         if not assessment.safe:
             reasons = list(assessment.reasons)
@@ -295,7 +298,7 @@ class SyncSafetyMixin(_Base):
                     },
                 )
             await self.cleanup_sync_sightings(ingest.sync_id, session=run_session)
-            return 0, 0
+            return 0
 
         marked = await self.step_mark_stale_jobs(state, ingest.sync_id)
         await self.cleanup_sync_sightings(ingest.sync_id, session=run_session)
@@ -307,9 +310,9 @@ class SyncSafetyMixin(_Base):
         if state:
             await state.mark_step_complete(
                 "delete_inactive",
-                {"jobs_marked_inactive": marked, "inactive_jobs_deleted": 0},
+                {"jobs_marked_inactive": marked},
             )
-        return marked, 0
+        return marked
 
     async def sweep_orphans(self, state: PipelineStateManager | None) -> SweepResult:
         """Retire stale boards and deactivate jobs no live board lists.

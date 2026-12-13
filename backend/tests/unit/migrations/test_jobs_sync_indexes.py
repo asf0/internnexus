@@ -46,16 +46,12 @@ def test_migration_has_both_indexes():
 
 def test_index_predicates_match_current_sync_ops_queries():
     """Historical predicates still match the retained sighting-based queries."""
-    from pipeline.repositories.sync_ops import (
-        _DELETE_INACTIVE_SQL,
-        _MARK_STALE_SQL,
-    )
+    from pipeline.repositories.sync_ops import _MARK_STALE_SQL
 
     migration_source = _MIGRATION_PATH.read_text()
 
-    for sql in [_MARK_STALE_SQL, _DELETE_INACTIVE_SQL]:
-        assert "is_active IS TRUE" in sql or "is_active IS FALSE" in sql
-        assert "source <> 'manual'" in sql
+    assert "is_active IS TRUE" in _MARK_STALE_SQL
+    assert "source <> 'manual'" in _MARK_STALE_SQL
 
     assert "is_active IS TRUE" in migration_source
     assert "is_active IS FALSE" in migration_source

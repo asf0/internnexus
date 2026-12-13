@@ -31,7 +31,7 @@ How a job stops being active:
 
 1. **Per board (ingest, snapshot mode).** `reconcile_board` deactivates a
    posting after it is missing from two consecutive successful fetches of its
-   board (`pending:` tag on the first miss).
+   board (kept as a `pending` member on the first miss).
 2. **Bootstrap.** Until `pipeline_sync_state.snapshots_bootstrapped` is set,
    ingest only records snapshots. The bootstrap is handed over to per-board
    reconciliation after the first run in which every source produced jobs, at
@@ -49,10 +49,28 @@ How a job stops being active:
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
    and trusted, so not a confirmed 404 and not a preserved suspicious drop.
-   Every active, non-manual job that no remaining board manifest lists is then
+   Every active, non-manual job that no remaining board lists (in
+   `job_board_memberships`, one row per board and job) is then
    deactivated. If that would exceed `sync.max_sweep_ratio` (default 5%) of
    active jobs, nothing is written unless the run is started with
    `--allow-large-sweep`, which applies to one sweep only.
+
+Board membership lives in `job_board_memberships`. Until a later release
+drops it, `job_board_snapshots.manifest` is still written (never read) so the
+previous image works after a deploy rollback. If a rollback happens **and** the
+old image runs the pipeline, memberships fall behind the manifests; before the
+next run on the new image, rebuild them from the manifests in one transaction:
+
+```sql
+BEGIN;
+DELETE FROM job_board_memberships;
+INSERT INTO job_board_memberships (source, company_slug, fingerprint, content_hash, pending)
+SELECT s.source, s.company_slug, e.key,
+       CASE WHEN starts_with(e.value, 'pending:') THEN substr(e.value, 9) ELSE e.value END,
+       starts_with(e.value, 'pending:')
+FROM job_board_snapshots s, jsonb_each_text(s.manifest) e;
+COMMIT;
+```
 
 When the sweep refuses or runs dry, it logs orphan counts by source and the
 top companies, so they can be checked against the roster first. A board that
@@ -160,6 +178,14 @@ APIs are reported as `WARN`. When the AI endpoint (`OPENAI_BASE_URL`, or
 `embed` are skipped, not failed: the run still ingests and reconciles, and
 the next run with a reachable endpoint picks up the unclassified and
 unembedded jobs, which stay queued.
+
+A job the LLM answers with something unmappable has `jobs.classification_failures`
+incremented; after `classify.max_attempts` (3) such runs it is parked and no
+longer sent, and each classify run logs how many are parked. Transport errors and
+jobs the model left out of a batch reply do not count. The count resets when the
+title or description changes. After fixing a mapping or model problem, re-queue
+every parked job with
+`UPDATE jobs SET classification_failures = 0 WHERE job_category IS NULL AND classification_failures > 0;`
 
 Adding a subpackage means adding it to `[tool.setuptools] packages` in
 `pyproject.toml`. Miss it and the code still works locally but is absent from the

@@ -17,6 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
+# Failures that say nothing about the job itself: the request produced no
+# answer, or the model left the job out of an otherwise valid batch reply
+# (such jobs are not retried individually). They do not count towards
+# ``max_attempts``, so an LLM outage cannot retire every pending job.
+_TRANSIENT_REASONS = frozenset({"http_or_timeout_error", "unexpected_error", "empty_response", "missing_batch_result"})
+
 
 @dataclass(frozen=True, slots=True)
 class ClassifyStepResult:
@@ -33,10 +39,14 @@ class ClassifyStepResult:
     processed_count: int
 
 
-def _batch_query(batch_limit: int, cursor_posted_at: datetime | None, cursor_id: object | None):
+def _pending(max_attempts: int):
+    return and_(Job.job_category.is_(None), Job.classification_failures < max_attempts)
+
+
+def _batch_query(batch_limit: int, cursor_posted_at: datetime | None, cursor_id: object | None, max_attempts: int):
     query = (
         select(Job.id, Job.title, Job.description_text, Job.posted_at)
-        .where(Job.job_category.is_(None))
+        .where(_pending(max_attempts))
         .order_by(Job.posted_at.desc().nulls_last(), Job.id.desc())
         .limit(batch_limit)
     )
@@ -63,6 +73,7 @@ async def _apply_batch_classifications(
     batch_errors = 0
     failed_entries: list[tuple[object | None, str]] = []
     assignments: list[tuple[UUID, str]] = []
+    rejected_ids: list[object] = []
     for row, (category, reason) in zip(rows, categories_with_reason):
         if category:
             assignments.append((type_cast(UUID, row.id), category))
@@ -70,6 +81,8 @@ async def _apply_batch_classifications(
         else:
             if row.id is not None:
                 failed_entries.append((row.id, reason))
+                if reason not in _TRANSIENT_REASONS:
+                    rejected_ids.append(row.id)
             batch_errors += 1
 
     if assignments:
@@ -88,6 +101,15 @@ async def _apply_batch_classifications(
             .where(Job.id == batch.c.id)
             .where(Job.job_category.is_distinct_from(batch.c.category))
             .values(job_category=cast(batch.c.category, String))
+            .execution_options(synchronize_session=False)
+        )
+
+    if rejected_ids:
+        await db.execute(
+            update(Job)
+            .where(Job.id.in_(rejected_ids))
+            .where(Job.job_category.is_(None))
+            .values(classification_failures=Job.classification_failures + 1)
             .execution_options(synchronize_session=False)
         )
 
@@ -139,12 +161,31 @@ async def run_classify_step(
     db: AsyncSession,
     classifier: JobClassifier,
     commit_batch_size: int,
+    max_attempts: int = 3,
     limit: int | None = None,
 ) -> ClassifyStepResult:
-    """Fetch uncategorized jobs, classify them in batches, and persist updates."""
-    total_query = select(func.count()).select_from(Job).where(Job.job_category.is_(None))
+    """Fetch uncategorized jobs, classify them in batches, and persist updates.
+
+    A job the LLM has already rejected ``max_attempts`` times for its current
+    title and description is skipped (see ``Job.classification_failures``).
+    """
+    total_query = select(func.count()).select_from(Job).where(_pending(max_attempts))
     total_result = await db.execute(total_query)
     total_available = int(total_result.scalar() or 0)
+    parked = (
+        await db.execute(
+            select(func.count())
+            .select_from(Job)
+            .where(Job.job_category.is_(None), Job.classification_failures >= max_attempts)
+        )
+    ).scalar()
+    if isinstance(parked, int) and parked:
+        logger.warning(
+            "Skipping %d uncategorized job(s) the LLM rejected %d times; they retry when their "
+            "title or description changes, or after a reset (see pipeline/README.md)",
+            parked,
+            max_attempts,
+        )
     total_jobs = min(limit, total_available) if limit else total_available
 
     if total_jobs == 0:
@@ -161,7 +202,7 @@ async def run_classify_step(
 
     while processed < total_jobs:
         batch_limit = min(commit_batch_size, total_jobs - processed)
-        batch_result = await db.execute(_batch_query(batch_limit, cursor_posted_at, cursor_id))
+        batch_result = await db.execute(_batch_query(batch_limit, cursor_posted_at, cursor_id, max_attempts))
         rows = batch_result.all()
         if not rows:
             logger.warning(

@@ -4,6 +4,7 @@ from internnexus_core.jobs import JobSource, JobType, WorkMode
 from internnexus_core.models import (
     Base,
     Job,
+    JobBoardMembership,
     JobBoardSnapshot,
     PipelineCommand,
     PipelineCommandStatus,
@@ -16,6 +17,7 @@ from internnexus_core.models import (
 __all__ = [
     "Base",
     "Job",
+    "JobBoardMembership",
     "JobBoardSnapshot",
     "JobSource",
     "JobType",

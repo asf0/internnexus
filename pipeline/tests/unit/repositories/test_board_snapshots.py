@@ -23,6 +23,29 @@ def _job(url: str, title: str = "Software Engineer Intern") -> JobSchema:
     )
 
 
+def _manifest_of(current):
+    """Stand-in for load_manifest: the test's ``current.manifest`` is the stored membership."""
+
+    async def _load_manifest(*_args, **_kwargs):
+        return dict(current.manifest)
+
+    return _load_manifest
+
+
+def _membership_rows(statement) -> dict[str, tuple[str, bool]]:
+    params = statement.compile(dialect=postgresql.dialect()).params
+    rows: dict[str, tuple[str, bool]] = {}
+    index = 0
+    while f"fingerprint_m{index}" in params:
+        rows[params[f"fingerprint_m{index}"]] = (params[f"content_hash_m{index}"], params[f"pending_m{index}"])
+        index += 1
+    return rows
+
+
+def _sql(statement) -> str:
+    return str(statement.compile(dialect=postgresql.dialect()))
+
+
 class _Result:
     def __init__(self, *, rows=None, rowcount=0):
         self._rows = rows or []
@@ -69,6 +92,7 @@ async def test_unchanged_board_performs_no_writes_or_commit(monkeypatch) -> None
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
 
     stats = await board_snapshots.reconcile_board(
@@ -103,6 +127,7 @@ async def test_first_miss_is_carried_forward_as_pending_not_deactivated(monkeypa
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
 
     stats = await board_snapshots.reconcile_board(
@@ -117,9 +142,12 @@ async def test_first_miss_is_carried_forward_as_pending_not_deactivated(monkeypa
     assert stats.changed == 1
     assert stats.deactivated == 0
     assert stats.snapshot_changed is True
-    assert len(session.statements) == 2
-    snapshot_params = session.statements[-1].compile().params
-    assert snapshot_params["manifest"][removed_fingerprint] == "pending:removed-hash"
+    # job upsert, snapshot upsert, one membership upsert; nothing deleted.
+    assert len(session.statements) == 3
+    assert _sql(session.statements[1]).startswith("INSERT INTO job_board_snapshots")
+    members = _membership_rows(session.statements[2])
+    assert members[removed_fingerprint] == ("removed-hash", True)
+    assert members[fingerprint_for(changed)] == (snapshot.manifest[fingerprint_for(changed)], False)
     assert session.commits == 1
     assert session.rollbacks == 0
 
@@ -142,6 +170,7 @@ async def test_second_consecutive_miss_deactivates_and_drops_from_manifest(monke
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
 
     stats = await board_snapshots.reconcile_board(
@@ -155,10 +184,16 @@ async def test_second_consecutive_miss_deactivates_and_drops_from_manifest(monke
     assert stats.changed == 1
     assert stats.deactivated == 1
     assert stats.snapshot_changed is True
-    assert len(session.statements) == 3
-    assert "job_board_snapshots.manifest" in str(session.statements[1])
-    snapshot_params = session.statements[-1].compile().params
-    assert removed_fingerprint not in snapshot_params["manifest"]
+    # job upsert, deactivation, snapshot upsert, membership delete, membership upsert.
+    assert len(session.statements) == 5
+    # The other-board guard is an indexed membership lookup, not a JSONB scan.
+    assert "job_board_memberships.fingerprint = jobs.fingerprint" in _sql(session.statements[1])
+    delete_sql = _sql(session.statements[3])
+    assert delete_sql.startswith("DELETE FROM job_board_memberships")
+    assert removed_fingerprint in session.statements[3].compile().params["fingerprint_1"]
+    members = _membership_rows(session.statements[4])
+    assert removed_fingerprint not in members
+    assert members[fingerprint_for(changed)] == (snapshot.manifest[fingerprint_for(changed)], False)
     assert session.commits == 1
     assert session.rollbacks == 0
 
@@ -177,6 +212,7 @@ async def test_deactivation_excludes_manual_jobs(monkeypatch) -> None:
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
     await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot, batch_size=100)
 
@@ -184,7 +220,6 @@ async def test_deactivation_excludes_manual_jobs(monkeypatch) -> None:
     assert "jobs.source !=" in deactivate_sql
     params = session.statements[1].compile(dialect=postgresql.dialect()).params
     assert board_snapshots.JobSource.manual in params.values()
-
 
 
 def _unchanged_current(snapshot, *, verified_ago: timedelta):
@@ -204,6 +239,7 @@ async def test_unchanged_board_refreshes_stale_verification_with_one_narrow_upda
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
 
     stats = await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot)
@@ -212,7 +248,7 @@ async def test_unchanged_board_refreshes_stale_verification_with_one_narrow_upda
     assert len(session.statements) == 1
     sql = str(session.statements[0].compile(dialect=postgresql.dialect()))
     assert sql.startswith("UPDATE job_board_snapshots SET last_verified_at=")
-    assert "manifest" not in sql
+    assert "job_board_memberships" not in sql
     assert session.commits == 1
 
 
@@ -226,6 +262,7 @@ async def test_unverified_unchanged_board_is_not_refreshed(monkeypatch) -> None:
         return current
 
     monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
     session = _Session()
 
     await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot, verified=False)
@@ -243,12 +280,44 @@ def test_snapshot_upsert_only_refreshes_verification_when_verified() -> None:
         )
     )
     unverified = str(
-        board_snapshots._snapshot_upsert(
-            board_snapshots.JobSource.greenhouse, "x", snapshot, verified=False
-        ).compile(dialect=postgresql.dialect())
+        board_snapshots._snapshot_upsert(board_snapshots.JobSource.greenhouse, "x", snapshot, verified=False).compile(
+            dialect=postgresql.dialect()
+        )
     )
 
     assert "last_verified_at = excluded.last_verified_at" in verified
     assert "last_verified_at = excluded.last_verified_at" not in unverified
     # A brand-new row always starts verified.
     assert "last_verified_at" in unverified.split("ON CONFLICT")[0]
+
+
+@pytest.mark.asyncio
+async def test_membership_writes_touch_only_rows_that_differ() -> None:
+    session = _Session()
+    old = {"kept": "h1", "rehashed": "h2", "goes-pending": "h3", "returns": "pending:h4", "dropped": "pending:h5"}
+    new = {"kept": "h1", "rehashed": "h2b", "goes-pending": "pending:h3", "returns": "h4b", "added": "h6"}
+
+    await board_snapshots._write_memberships(session, board_snapshots.JobSource.greenhouse, "example", old, new)
+
+    assert len(session.statements) == 2
+    assert session.statements[0].compile().params["fingerprint_1"] == ["dropped"]
+    assert _membership_rows(session.statements[1]) == {
+        "rehashed": ("h2b", False),
+        "goes-pending": ("h3", True),
+        "returns": ("h4b", False),
+        "added": ("h6", False),
+    }
+    assert "ON CONFLICT (source, company_slug, fingerprint) DO UPDATE" in _sql(session.statements[1])
+    assert session.commits == 0  # the caller's transaction commits
+
+
+@pytest.mark.asyncio
+async def test_unchanged_membership_writes_nothing() -> None:
+    session = _Session()
+    manifest = {"a": "h1", "b": "pending:h2"}
+
+    await board_snapshots._write_memberships(
+        session, board_snapshots.JobSource.greenhouse, "example", manifest, dict(manifest)
+    )
+
+    assert session.statements == []

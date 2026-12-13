@@ -90,6 +90,9 @@ class ApiConfig(BaseModel):
 
 class ClassifyConfig(BaseModel):
     commit_batch_size: int = Field(default=200, ge=1)
+    # Runs in which the LLM may reject a job's current title/description
+    # before classify stops sending it. Transport errors do not count.
+    max_attempts: int = Field(default=3, ge=1, le=32766)  # column is SMALLINT
 
 
 class RetryConfig(BaseModel):

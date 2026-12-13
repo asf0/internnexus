@@ -13,7 +13,6 @@ from pipeline.repositories.sync_ops import (
     JOB_SYNC_LOCK_KEY,
     SYNC_BATCH_SIZE,
     _batched_sync_op,
-    batched_delete_inactive,
     batched_mark_stale_jobs_inactive,
 )
 from pipeline.infra.pipeline_config import SyncConfig
@@ -172,21 +171,6 @@ class TestBatchedMarkStaleInactive:
         await batched_mark_stale_jobs_inactive(session, uuid4())
 
 
-class TestBatchedDeleteInactive:
-    @pytest.mark.asyncio
-    async def test_delegates_with_correct_sql(self):
-        session = _FakeSession([30])
-        sync_id = uuid4()
-        total = await batched_delete_inactive(session, sync_id)
-        assert total == 30
-        sql = session.executed_sql[0]
-        assert "is_active IS FALSE" in sql
-        assert "pipeline_job_sightings" in sql
-        assert "sightings.sync_id = :sync_id" in sql
-        assert "DELETE FROM jobs" in sql
-        assert "FOR UPDATE SKIP LOCKED" in sql
-
-
 class TestConstants:
     def test_batch_size_is_5000(self):
         assert SYNC_BATCH_SIZE == 5000
@@ -195,10 +179,7 @@ class TestConstants:
         assert JOB_SYNC_LOCK_KEY == 0x494E5445524E0001
 
     def test_sql_templates_use_skip_locked_and_order_by(self):
-        for sql in [
-            sync_ops._MARK_STALE_SQL,
-            sync_ops._DELETE_INACTIVE_SQL,
-        ]:
+        for sql in [sync_ops._MARK_STALE_SQL]:
             assert "FOR UPDATE SKIP LOCKED" in sql
             assert "ORDER BY" in sql
             assert "source <> 'manual'" in sql

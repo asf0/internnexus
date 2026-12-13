@@ -39,6 +39,7 @@ embeddings:
 
 classify:
     commit_batch_size: 200
+    max_attempts: 3
 
 retry:
     db_max_attempts: 3

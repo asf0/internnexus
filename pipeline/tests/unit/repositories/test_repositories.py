@@ -122,7 +122,6 @@ class TestJobRepositoryProtocol:
         required_methods = [
             "fetch_jobs_batch_keyset",
             "update_job_locations",
-            "delete_inactive_jobs",
             "get_total_count",
         ]
 
@@ -170,7 +169,6 @@ class TestSQLAlchemyRepositoryImport:
         required_methods = [
             "fetch_jobs_batch_keyset",
             "update_job_locations",
-            "delete_inactive_jobs",
             "get_total_count",
         ]
 
@@ -186,28 +184,6 @@ class TestSQLAlchemyRepositoryImport:
 
         assert "self" in params
         assert "session" in params
-
-    @pytest.mark.asyncio
-    async def test_delete_inactive_jobs_uses_standalone_default_batch_size(self, monkeypatch):
-        from pipeline.repositories import sqlalchemy_repo
-
-        sync_id = uuid4()
-        session = object()
-        batched_delete = AsyncMock(return_value=7)
-        monkeypatch.setattr(sqlalchemy_repo, "batched_delete_inactive", batched_delete)
-
-        repo = sqlalchemy_repo.SQLAlchemyJobRepository(session)
-        result = await repo.delete_inactive_jobs(sync_id)
-
-        assert result == 7
-        batched_delete.assert_awaited_once_with(
-            session,
-            sync_id,
-            batch_size=sqlalchemy_repo.SYNC_BATCH_SIZE,
-            max_attempts=None,
-            base_delay=None,
-            max_delay=None,
-        )
 
 
 class TestRepositoryProtocolCompliance:
