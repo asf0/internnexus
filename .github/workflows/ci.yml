@@ -1,17 +1,20 @@
 name: CI
 
-# Primary CI. On pushes to main, the `images` job builds linux/amd64 images
-# and pushes them to GHCR tagged with the commit SHA and `latest`.
+# Primary CI. Tests run on pull requests to main/develop and on pushes to main.
+# On a push to main only, once
+# every check passes, the `images` job pushes linux/amd64 images to GHCR
+# (ghcr.io/<owner>/<repo>-{backend,frontend,pipeline}, tagged with the full
+# commit SHA and `latest`) and the `deploy` job rolls that SHA out to the VPS
+# (deploy/compose.prod.yml lives there as /srv/internnexus/compose.yml).
 #
-# Deploy, pipeline, and retention automation were removed with the Gitea
-# migration. They will return as GitHub Actions workflows once the production
-# host has a self-hosted runner; until then, production operations are manual.
+# Pull requests, including from forks, never log in to GHCR, push images, or
+# see deploy secrets: those steps are gated on `push` to main.
 #
-# Required repository variable for production image builds:
-#   NEXT_PUBLIC_BASE_URL  e.g. https://jobfinder.asf0.dev
-# Optional repository variables:
-#   BACKEND_URL                            default http://backend:8000
-#   NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH     default true
+# Deploy secrets/variables (environment `production`):
+#   DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (secrets), DEPLOY_HOST (variable)
+# Optional repository variables for the frontend image (baked in at build):
+#   NEXT_PUBLIC_BASE_URL                   default https://jobfinder.asf0.dev
+#   NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH     default false (Google sign-in only)
 
 on:
     push:
@@ -24,7 +27,7 @@ permissions:
     contents: read
 
 concurrency:
-    group: ci-${{ github.workflow }}-${{ github.ref }}
+    group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -281,6 +284,21 @@ jobs:
             - name: Validate Compose model
               run: docker compose config --quiet
 
+            - name: Validate production Compose model
+              env:
+                  TAG: ci
+                  CORS_ORIGINS: https://jobfinder.example.test
+                  JOB_CACHE_REVALIDATION_SECRET: ci-only
+                  MCP_PUBLIC_URL: https://jobfinder.example.test
+              run: |
+                  docker compose -f deploy/compose.prod.yml config --quiet
+                  docker compose -f deploy/compose.prod.yml --profile pipeline config --quiet
+                  # Public traffic must only arrive through the shared tunnel network.
+                  if docker compose -f deploy/compose.prod.yml --profile pipeline config | grep -q 'published:'; then
+                    echo "::error::deploy/compose.prod.yml must not publish host ports"
+                    exit 1
+                  fi
+
     images:
         name: Container Images
         needs: [backend, pipeline, core, frontend, compose]
@@ -290,25 +308,21 @@ jobs:
             contents: read
             packages: write
         env:
+            # ghcr.io/asf0/internnexus -> ghcr.io/asf0/internnexus-backend, ...
             IMAGE_PREFIX: ghcr.io/${{ github.repository }}
-            BACKEND_URL: ${{ vars.BACKEND_URL || 'http://backend:8000' }}
-            NEXT_PUBLIC_BASE_URL: ${{ vars.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000' }}
-            NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH: ${{ vars.NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH || 'true' }}
+            PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            # Baked into the frontend image (Next.js rewrites + client bundle).
+            # The backend is reached by its Compose service name in production.
+            BACKEND_URL: http://backend:8000
+            NEXT_PUBLIC_BASE_URL: ${{ vars.NEXT_PUBLIC_BASE_URL || 'https://jobfinder.asf0.dev' }}
+            NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH: ${{ vars.NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH || 'false' }}
         steps:
             - uses: actions/checkout@v7
-
-            - name: Require production frontend URL
-              if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-              run: |
-                  test -n "${{ vars.NEXT_PUBLIC_BASE_URL }}" || {
-                    echo "::error::Set the NEXT_PUBLIC_BASE_URL repository variable before publishing images."
-                    exit 1
-                  }
 
             - uses: docker/setup-buildx-action@v4
 
             - name: Log in to GHCR
-              if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+              if: env.PUBLISH == 'true'
               uses: docker/login-action@v4
               with:
                   registry: ghcr.io
@@ -321,11 +335,11 @@ jobs:
                   context: .
                   file: backend/Dockerfile
                   platforms: linux/amd64
-                  push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+                  push: ${{ env.PUBLISH == 'true' }}
                   load: ${{ github.event_name == 'pull_request' }}
                   tags: |
-                      ${{ env.IMAGE_PREFIX }}/backend:${{ github.sha }}
-                      ${{ env.IMAGE_PREFIX }}/backend:latest
+                      ${{ env.IMAGE_PREFIX }}-backend:${{ github.sha }}
+                      ${{ env.IMAGE_PREFIX }}-backend:latest
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
@@ -350,7 +364,7 @@ jobs:
                   docker run --rm \
                     -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_HOST -e POSTGRES_PORT \
                     -e EMBEDDING_MODEL -e OPENAI_BASE_URL -e AUTH_SECRET \
-                    --entrypoint internnexus-mcp "${IMAGE_PREFIX}/backend:${GITHUB_SHA}" --help
+                    --entrypoint internnexus-mcp "${IMAGE_PREFIX}-backend:${GITHUB_SHA}" --help
 
             - name: Build pipeline image
               uses: docker/build-push-action@v7
@@ -358,10 +372,10 @@ jobs:
                   context: .
                   file: pipeline/Dockerfile
                   platforms: linux/amd64
-                  push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+                  push: ${{ env.PUBLISH == 'true' }}
                   tags: |
-                      ${{ env.IMAGE_PREFIX }}/pipeline:${{ github.sha }}
-                      ${{ env.IMAGE_PREFIX }}/pipeline:latest
+                      ${{ env.IMAGE_PREFIX }}-pipeline:${{ github.sha }}
+                      ${{ env.IMAGE_PREFIX }}-pipeline:latest
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
@@ -376,10 +390,10 @@ jobs:
                   context: ./frontend
                   file: ./frontend/Dockerfile
                   platforms: linux/amd64
-                  push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+                  push: ${{ env.PUBLISH == 'true' }}
                   tags: |
-                      ${{ env.IMAGE_PREFIX }}/frontend:${{ github.sha }}
-                      ${{ env.IMAGE_PREFIX }}/frontend:latest
+                      ${{ env.IMAGE_PREFIX }}-frontend:${{ github.sha }}
+                      ${{ env.IMAGE_PREFIX }}-frontend:latest
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
@@ -398,7 +412,57 @@ jobs:
                     echo ""
                     echo "| Service | Reference |"
                     echo "|---|---|"
-                    echo "| backend | \`${IMAGE_PREFIX}/backend:${GITHUB_SHA}\` |"
-                    echo "| pipeline | \`${IMAGE_PREFIX}/pipeline:${GITHUB_SHA}\` |"
-                    echo "| frontend | \`${IMAGE_PREFIX}/frontend:${GITHUB_SHA}\` |"
+                    echo "| backend | \`${IMAGE_PREFIX}-backend:${GITHUB_SHA}\` |"
+                    echo "| pipeline | \`${IMAGE_PREFIX}-pipeline:${GITHUB_SHA}\` |"
+                    echo "| frontend | \`${IMAGE_PREFIX}-frontend:${GITHUB_SHA}\` |"
                   } >> "$GITHUB_STEP_SUMMARY"
+
+    deploy:
+        name: Deploy to production
+        needs: images
+        # Pushes to main only: never pull requests (forks get no secrets), never manual runs.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        environment: production
+        concurrency:
+            group: deploy-production
+            cancel-in-progress: false
+        permissions:
+            contents: read
+            packages: read
+        steps:
+            # A re-run of an older main run must not roll production back to its
+            # commit: only deploy while this commit is still the head of main.
+            - name: Check commit is still the head of main
+              id: head
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+                  if [ "$head_sha" = "$GITHUB_SHA" ]; then
+                    echo "current=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "current=false" >> "$GITHUB_OUTPUT"
+                    echo "::notice::Skipping deploy: ${GITHUB_SHA} is no longer the head of main (${head_sha})."
+                  fi
+
+            - name: Deploy to VPS
+              if: steps.head.outputs.current == 'true'
+              env:
+                  SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+                  KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+                  # Public repo: Actions logs are world-readable and variables are not
+                  # masked. A DEPLOY_HOST secret, if present, wins and is masked.
+                  DEPLOY_HOST: ${{ secrets.DEPLOY_HOST || vars.DEPLOY_HOST }}
+                  REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  install -m 700 -d ~/.ssh
+                  printf "%s\n" "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+                  printf "%s\n" "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+                  # The short-lived token goes over stdin so the server can pull the images; it is never stored.
+                  # The server's forced command pulls ${GITHUB_SHA} for every image, runs `up --wait`, and
+                  # rolls back to the previous tag on failure.
+                  printf "%s" "$REGISTRY_TOKEN" | ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes \
+                    -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+                    "deploy@${DEPLOY_HOST}" "internnexus ${GITHUB_SHA}"

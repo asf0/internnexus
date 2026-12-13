@@ -1,0 +1,360 @@
+# Production stack on the VPS (lives at /srv/internnexus/compose.yml).
+#
+# The deploy script runs, in /srv/internnexus:
+#   docker compose --env-file .env --env-file .deploy.env pull
+#   docker compose --env-file .env --env-file .deploy.env up -d --remove-orphans --wait
+# TAG (the commit sha, from .deploy.env) selects every image built from this repo.
+# Secrets and config come from .env and are interpolated below; nothing is baked in.
+#
+# Networks:
+#   edge     external, internal-only network shared with the Cloudflare tunnel.
+#            Only the public-facing services join it.
+#   data     private (no internet): Postgres and pgbouncer, plus their clients.
+#   default  normal bridge for services that need outbound internet
+#            (OAuth providers, embedding/classification APIs, ATS APIs) and
+#            for frontend -> backend traffic.
+# No host ports are published.
+name: internnexus
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: ${LOG_MAX_FILES:-3}
+
+# Shared by every service built from this repo.
+x-app: &app
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+
+x-db-env: &db-env
+  POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+  POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+
+x-ai-env: &ai-env
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:?OPENAI_BASE_URL is required}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:?EMBEDDING_MODEL is required}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+  EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-180}
+
+# backend and mcp talk to Postgres through pgbouncer (transaction pooling).
+# migrate (DDL) and pipeline (session-level advisory lock) must connect to db
+# directly; see pipeline/runtime/sync_lock.py.
+x-pooled-db-env: &pooled-db-env
+  <<: [*db-env, *ai-env]
+  POSTGRES_HOST: pgbouncer
+  POSTGRES_PORT: "6432"
+
+services:
+  db:
+    image: pgvector/pgvector:pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql:uid=999,gid=999,mode=2775
+    # The official entrypoint starts as root, fixes data-dir ownership, then
+    # drops to the postgres user: these are the capabilities that needs.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    networks: [data]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      # pg18 layout: the cluster lives in ./data/postgres/18/docker.
+      - ./data/postgres:/var/lib/postgresql
+    command:
+      - postgres
+      - -c
+      - log_lock_waits=on
+      - -c
+      - deadlock_timeout=200ms
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-2GB}
+      - -c
+      - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - wal_buffers=-1
+      - -c
+      - wal_compression=lz4
+      - -c
+      - max_wal_size=${POSTGRES_MAX_WAL_SIZE:-4GB}
+      - -c
+      - min_wal_size=${POSTGRES_MIN_WAL_SIZE:-512MB}
+      - -c
+      - checkpoint_timeout=30min
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - synchronous_commit=${POSTGRES_SYNCHRONOUS_COMMIT:-off}
+      - -c
+      - jit=off
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - track_io_timing=on
+      - -c
+      - track_wal_io_timing=on
+    healthcheck:
+      # TCP, not the socket: on first boot the entrypoint's temporary server
+      # answers on the socket only, before the real server is listening.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+    # Let Postgres finish a fast shutdown (checkpoint) instead of being killed.
+    stop_grace_period: 2m
+    # pgvector HNSW builds with parallel workers need more than Docker's 64 MB.
+    shm_size: ${DB_SHM_SIZE:-512mb}
+    mem_limit: 2g
+    cpus: ${DB_CPU_LIMIT:-2.0}
+    logging: *logging
+
+  pgbouncer:
+    image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
+    restart: unless-stopped
+    read_only: true
+    # The entrypoint writes pgbouncer.ini/userlist.txt from DATABASE_URL at start.
+    tmpfs:
+      - /tmp
+      - /etc/pgbouncer:uid=70,gid=70,mode=0750
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [data]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      AUTH_TYPE: scram-sha-256
+      LISTEN_PORT: "6432"
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "100"
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-10}
+      SERVER_IDLE_TIMEOUT: "300"
+      MAX_PREPARED_STATEMENTS: "200"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 2s
+    mem_limit: 64m
+    cpus: ${PGBOUNCER_CPU_LIMIT:-0.5}
+    logging: *logging
+
+  # One-shot: applies Alembic migrations, then exits 0. backend and mcp wait
+  # for it with service_completed_successfully, so `up --wait` succeeds once it
+  # has finished; a failed migration fails the deploy (and triggers rollback).
+  migrate:
+    <<: *app
+    image: ghcr.io/asf0/internnexus-backend:${TAG:?TAG is required}
+    restart: "no"
+    networks: [data]
+    environment:
+      <<: [*db-env, *ai-env]
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+    # On rollback the previous image runs here against a schema that is
+    # already newer than its own head; Alembic then fails with "Can't locate
+    # revision". Treat exactly that as success (migrations are expand/contract,
+    # so older code runs on the newer schema); any other failure still fails.
+    command:
+      - sh
+      - -c
+      - |
+        if out=$$(alembic -c backend/alembic.ini upgrade head 2>&1); then
+          printf '%s\n' "$$out"
+        else
+          status=$$?
+          printf '%s\n' "$$out" >&2
+          if printf '%s' "$$out" | grep -q "Can't locate revision"; then
+            echo "Database schema is newer than this image (rollback); leaving it as is." >&2
+            exit 0
+          fi
+          exit "$$status"
+        fi
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 512m
+    cpus: ${BACKEND_CPU_LIMIT:-1.0}
+
+  backend:
+    <<: *app
+    image: ghcr.io/asf0/internnexus-backend:${TAG:?TAG is required}
+    # Not public: the frontend proxies /api/* to it over the default network.
+    networks: [default, data]
+    environment:
+      <<: *pooled-db-env
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      RESUME_ENCRYPTION_KEY: ${RESUME_ENCRYPTION_KEY:?RESUME_ENCRYPTION_KEY is required}
+      IP_HASH_SECRET: ${IP_HASH_SECRET:-}
+      GH_CLIENT_ID: ${GH_CLIENT_ID:-}
+      GH_CLIENT_SECRET: ${GH_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
+      # Google sign-in only: email register/login/password routes stay off
+      # unless explicitly enabled (matches the frontend image's baked default).
+      PASSWORD_AUTH_ENABLED: ${NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH:-false}
+      # Requests reach the backend only from containers on its own networks
+      # (the frontend's /api proxy), so any private source may forward the
+      # Cloudflare client IP. Docker can hand out 172.x or 192.168.x subnets.
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      REDIS_URL: ${REDIS_URL:-}
+      FRONTEND_INTERNAL_URL: http://frontend:3000
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
+      BENCHMARK_COUNTERS_ENABLED: ${BENCHMARK_COUNTERS_ENABLED:-false}
+      BENCHMARK_COUNTERS_SECRET: ${BENCHMARK_COUNTERS_SECRET:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    mem_limit: 512m
+    cpus: ${BACKEND_CPU_LIMIT:-1.0}
+
+  mcp:
+    <<: *app
+    image: ghcr.io/asf0/internnexus-backend:${TAG:?TAG is required}
+    command: ["internnexus-mcp", "--transport", "streamable-http"]
+    networks:
+      edge:
+        aliases: [jobs-mcp]
+      data:
+      default:
+    environment:
+      <<: *pooled-db-env
+      DB_POOL_SIZE: ${MCP_DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${MCP_DB_MAX_OVERFLOW:-5}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      REDIS_URL: ${REDIS_URL:-}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8001"
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:?MCP_PUBLIC_URL is required}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      pgbouncer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    mem_limit: 384m
+    cpus: ${MCP_CPU_LIMIT:-0.75}
+
+  frontend:
+    <<: *app
+    image: ghcr.io/asf0/internnexus-frontend:${TAG:?TAG is required}
+    # Not read_only: Next.js persists regenerated ISR pages (sitemaps, robots,
+    # revalidated job pages) under .next/server as well as .next/cache. The
+    # image runs as the unprivileged node user, which owns only /app.
+    read_only: false
+    networks:
+      edge:
+        aliases: [jobs-frontend]
+      default:
+    environment:
+      HOSTNAME: 0.0.0.0
+      # Size V8's heap from the container limit, not host RAM.
+      NODE_OPTIONS: --max-old-space-size=384
+      # BACKEND_URL and NEXT_PUBLIC_* are also baked in at image build time
+      # (Next.js rewrites and client bundles); keep these in step with ci.yml.
+      BACKEND_URL: http://backend:8000
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:?MCP_PUBLIC_URL is required}
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      AUTH_URL: ${AUTH_URL:-}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-}
+      GH_CLIENT_ID: ${GH_CLIENT_ID:-}
+      GH_CLIENT_SECRET: ${GH_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    mem_limit: 512m
+    cpus: ${FRONTEND_CPU_LIMIT:-1.0}
+
+  # Job ingestion. Not started by `up` (profile); run on demand with
+  #   docker compose --env-file .env --env-file .deploy.env run --rm pipeline
+  pipeline:
+    <<: *app
+    profiles: [pipeline]
+    image: ghcr.io/asf0/internnexus-pipeline:${TAG:?TAG is required}
+    restart: "no"
+    command: ["internnexus-pipeline"]
+    networks: [default, data]
+    environment:
+      <<: [*db-env, *ai-env]
+      DB_POOL_SIZE: ${PIPELINE_DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${PIPELINE_DB_MAX_OVERFLOW:-2}
+      OPENAI_CLASSIFICATION_URL: ${OPENAI_CLASSIFICATION_URL:-}
+      CLASSIFICATION_MODEL: ${CLASSIFICATION_MODEL:-}
+      CLASSIFICATION_BATCH_SIZE: ${CLASSIFICATION_BATCH_SIZE:-10}
+      CLASSIFICATION_MAX_CONCURRENT: ${CLASSIFICATION_MAX_CONCURRENT:-4}
+      GREENHOUSE_API_URL: ${GREENHOUSE_API_URL:-}
+      LEVER_API_URL: ${LEVER_API_URL:-}
+      ASHBY_API_URL: ${ASHBY_API_URL:-}
+      SIMPLIFY_JOBS_INTERN_URL: ${SIMPLIFY_JOBS_INTERN_URL:-}
+      SIMPLIFY_JOBS_NEW_GRAD_URL: ${SIMPLIFY_JOBS_NEW_GRAD_URL:-}
+      # Persistent run state, incl. the curated ATS slug roster
+      # (discovery/discovered_companies.json). Must be writable by uid 1000.
+      DATA_DIR: /app/data
+      DISCOVERY_OUTPUT_DIR: /app/data/discovery
+      FRONTEND_INTERNAL_URL: http://frontend:3000
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
+    volumes:
+      - ./data/pipeline:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 1g
+    cpus: ${PIPELINE_CPU_LIMIT:-2.0}
+
+networks:
+  edge:
+    external: true
+  data:
+    internal: true
+  default: {}

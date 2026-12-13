@@ -200,11 +200,15 @@ uv run internnexus-pipeline --step cleanup --all
 
 ### When production runs ingest
 
-There is no automated schedule right now. The former Gitea `pipeline.yml`
-workflow was removed with the Gitea migration; it will return as a GitHub
-Actions `workflow_dispatch` workflow when the production host has a
-self-hosted runner. Until then, start production ingestion manually on the
-Docker host. Admin `PipelineCommand` rows are claimed by the next run.
+There is no automated schedule right now. Start production ingestion on the
+VPS from `/srv/internnexus` (the `pipeline` service is behind a Compose
+profile, so deploys never start it):
+
+```bash
+docker compose --env-file .env --env-file .deploy.env run --rm pipeline
+```
+
+Admin `PipelineCommand` rows are claimed by the next run.
 
 Keep the cadence in mind: `pipeline_runs` and job-sighting retention is pruned
 inline by the pipeline's own cleanup step. The former weekly retention job
@@ -262,23 +266,29 @@ cd frontend && pnpm run lint && pnpm test
 
 GitHub Actions (`.github/workflows/ci.yml`) is the primary CI. It runs the
 backend, pipeline, core, and frontend suites, browser tests, audits, and
-Compose validation. On pushes to `main`, the `Container Images` job also builds
-`linux/amd64` images and pushes them to GHCR:
+Compose validation. On pushes to `main` only, once every check passes, the
+`Container Images` job builds `linux/amd64` images and pushes them to GHCR:
 
-- `ghcr.io/asf0/internnexus/backend`
-- `ghcr.io/asf0/internnexus/pipeline`
-- `ghcr.io/asf0/internnexus/frontend`
+- `ghcr.io/asf0/internnexus-backend` (also runs `migrate` and `mcp`)
+- `ghcr.io/asf0/internnexus-frontend`
+- `ghcr.io/asf0/internnexus-pipeline`
 
-Images are tagged with the commit SHA and `latest`. Pull requests build the
-same images without pushing. Set the `NEXT_PUBLIC_BASE_URL` repository variable
-to the production URL before the first `main` image publish; it is baked into
-the frontend bundle at build time. `BACKEND_URL` and
-`NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH` are optional repository variables.
+Images are tagged with the full commit SHA and `latest`. Pull requests build the
+same images without pushing and never see deploy secrets. The frontend bakes in
+`NEXT_PUBLIC_BASE_URL` (default `https://jobfinder.asf0.dev`) and
+`NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH` (default `false`); both can be overridden
+with repository variables.
 
-Deploy, pipeline, and retention automation were removed with the Gitea
-workflows. They will return as GitHub Actions workflows once the production
-Docker host has a self-hosted runner; until then, production operations are
-manual. The removed workflows remain available in git history.
+### Deployment
+
+After the images are pushed, the `deploy` job (environment `production`,
+concurrency group `deploy-production`) runs `internnexus <sha>` over SSH on the
+VPS. A forced command there pulls that SHA for every image in
+`/srv/internnexus/compose.yml` (a copy of [`deploy/compose.prod.yml`](deploy/compose.prod.yml)),
+runs `docker compose up -d --remove-orphans --wait`, and rolls back to the
+previous SHA on failure. Secrets live only in `/srv/internnexus/.env` on the
+server. Public traffic reaches the stack only through the shared Cloudflare
+Tunnel on the external `edge` network; no host ports are published.
 
 ---
 
@@ -299,7 +309,7 @@ REDIS_URL=
 AUTH_SECRET=your-super-secret-key-min-32-chars
 
 # AI Provider
-OPENAI_BASE_URL=http://192.168.0.4:8080/v1
+OPENAI_BASE_URL=http://your-embedding-host:8080/v1
 EMBEDDING_MODEL=qwen3-embedding-4b
 ```
 
@@ -314,43 +324,36 @@ estimate, not an allocation. Apply these values to the protected host
 latency, cache-hit ratio, and `docker stats` before raising them.
 
 The services remain intentionally separate: PgBouncer has negligible steady-state
-memory cost and bounds database connections; MCP and Cloudflared retain isolated
-health checks and independent restart behavior; migrations and pipeline runs are
-one-shot containers rather than persistent memory consumers.
-Production database migrations must use expand/contract changes: rollback is
-health-gated and sequential, restoring backend, MCP, frontend, then ingress
-without running an older Alembic revision against the newer schema.
+memory cost and bounds database connections; MCP keeps an isolated health check
+and independent restart behavior; migrations and pipeline runs are one-shot
+containers rather than persistent memory consumers.
+Production database migrations must use expand/contract changes: a rollback
+redeploys the previous images against the newer schema. The `migrate` service
+treats "database is newer than this image" as success, so it never downgrades.
 
-### Production configuration (`/opt/internjobs/production.env`)
+### Production configuration (`/srv/internnexus/.env`)
 
-Production secrets and configuration live in a single file on the Docker
-host: `/opt/internjobs/production.env` (root-owned, `chmod 0600`, inside a
-`chmod 0700` directory). The former deploy workflow read this file and appended
-the image tags it computed; that workflow was removed with the Gitea
-migration, so production changes are currently applied manually on the Docker
-host using this file as the Compose environment. Nothing secret is stored in
-GitHub or this repository.
+Production secrets and configuration live in a single file on the VPS:
+`/srv/internnexus/.env`, used as the Compose environment by the deploy script
+(the image tag comes from `.deploy.env`, which the script writes). Nothing
+secret is stored in GitHub or this repository.
 
-- **Editing configuration**: `sudo $EDITOR /opt/internjobs/production.env`,
-  then recreate the affected Compose services on the Docker host. Values follow
-  Compose dotenv rules; wrap values containing `#`, spaces, or `$` in single
-  quotes. The GitHub deploy workflow will restore automated rollouts later.
-- **Required keys** (the stack fails without them): `POSTGRES_DB`,
-  `POSTGRES_USER`, `POSTGRES_PASSWORD`, `AUTH_SECRET`,
-  `CLOUDFLARED_TOKEN`, `MCP_PUBLIC_URL`, `NEXT_PUBLIC_BASE_URL`, and
-  `RESUME_ENCRYPTION_KEY`. The full key inventory is `.env.example`.
+- **Editing configuration**: edit `/srv/internnexus/.env`, then recreate the
+  affected services. Values follow Compose dotenv rules; wrap values containing
+  `#`, spaces, or `$` in single quotes.
+- **Required keys** (`docker compose config` fails without them): `POSTGRES_DB`,
+  `POSTGRES_USER`, `POSTGRES_PASSWORD`, `AUTH_SECRET`, `RESUME_ENCRYPTION_KEY`,
+  `OPENAI_BASE_URL`, `EMBEDDING_MODEL`, `CORS_ORIGINS`, `MCP_PUBLIC_URL`, and
+  `JOB_CACHE_REVALIDATION_SECRET`. The full key inventory is `.env.example`.
 - **`PIPELINE_MAINTENANCE_MODE=true`** stops the pipeline during a rollout
   (formerly a CI variable).
 - **Resume encryption**: generate `RESUME_ENCRYPTION_KEY` with the command in
   `.env.example`. Back up PostgreSQL, run `internnexus-rotate-resumes` as a dry
   run, then repeat with `--apply`. Verify dedicated-key decryption before a
   later release removes the temporary legacy-read fallback.
-- **`/opt/internjobs/deployed-tags.env`** was maintained by the former deploy
-  workflow: it records the image tags currently in production and drives change
-  detection and rollback. It is no longer updated while deployment is manual;
-  keep it if you want the future GitHub deploy to detect changes and preserve
-  rollback tags. If it is deleted, the next automated deploy rebuilds
-  everything and cannot roll back images.
+- **`/srv/internnexus/.deploy.env`** holds `TAG=<commit sha>` for the running
+  release and is written by the deploy script, which also keeps the previous
+  tag for rollback. Do not edit it by hand.
 
 See `.env.example` for additional configuration options.
 
