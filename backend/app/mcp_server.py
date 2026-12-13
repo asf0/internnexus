@@ -36,6 +36,7 @@ from app.schemas.jobs import JobListResponse, JobSummaryResponse
 from app.repositories.job import JobRepository
 from app.services.jobs.search import JobSearchParams, JobSearchService
 from app.services.mcp.api_key import MCPApiKeyService
+from app.services.maintenance import MaintenanceModeError, get_cached_status
 from app.services.mcp.analytics import record_mcp_invocation
 from app.services.users.user_job import JobNotFoundError, UserJobService
 
@@ -318,6 +319,11 @@ def tracked_tool(tool_name: str):
 
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
+            # Checked before auth and analytics: both touch the database,
+            # which may be mid-migration.
+            maintenance = await get_cached_status()
+            if maintenance.enabled:
+                raise MaintenanceModeError(maintenance.message)
             started = time.perf_counter()
             context: MCPAuthContext | None = None
             token = None

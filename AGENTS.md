@@ -219,6 +219,21 @@ Minimum security expectations:
 - OAuth provider credentials and resume encryption keys must never be logged or committed.
 - Avoid exposing backend tokens to client-side code paths.
 
+### Maintenance Mode
+
+- Admin panel → **Maintenance** (`/admin/maintenance`) toggles a single-row DB flag
+  (`maintenance_state`). While on, the frontend proxy serves `/maintenance` with
+  `503` + `Retry-After`, the backend returns `503 MAINTENANCE` for everything
+  except `/health`, `/ready`, `/maintenance`, `/admin/*` and the sign-in routes,
+  and MCP tools refuse to run. `/admin` stays usable so it can be switched off.
+- The flag is cached per process for ~5 s (backend and frontend each), so a
+  change takes effect within ~10 s. Reads fail open: if the flag can't be read,
+  the site stays up.
+- CLI fallback (e.g. when the admin panel is broken mid-migration), on the VPS from
+  `/srv/internnexus`:
+  `docker compose --env-file .env --env-file .deploy.env run --rm backend python -m app.maintenance on --message "..."`
+  (also `off`, `status`). Every toggle is written to `admin_audit_logs`.
+
 ### Maintenance & Data Retention
 
 - **`RESUME_ENCRYPTION_KEY` is required in production.** New resume ciphertexts use

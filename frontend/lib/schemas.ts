@@ -409,6 +409,12 @@ export const ClicksListResponseSchema = z.object({
   total_pages: z.number(),
 });
 
+export const MaintenanceStatusSchema = z.object({
+  enabled: z.boolean(),
+  message: z.string().nullable().optional(),
+  updated_at: z.string().nullable().optional(),
+});
+
 export const PipelineStatsSchema = z.object({
   total_runs: z.number(),
   completed: z.number(),

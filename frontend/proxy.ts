@@ -1,7 +1,13 @@
 import { auth } from '@/auth';
 import { NextResponse } from 'next/server';
+import {
+  adminSignInPath,
+  getMaintenanceStatus,
+  isMaintenanceExemptPath,
+} from '@/lib/maintenance.server';
 
 const isDev = process.env.NODE_ENV !== 'production';
+const MAINTENANCE_RETRY_AFTER_SECONDS = '300';
 const backendUrl = process.env.BACKEND_URL || 'http://localhost:8000';
 
 function generateNonce(): string {
@@ -59,7 +65,7 @@ function applySecurityHeaders(response: NextResponse, nonce: string): NextRespon
  * Auth-based middleware for admin route protection.
  * This runs via next-auth's auth wrapper.
  */
-export const middleware = auth((req) => {
+export const middleware = auth(async (req) => {
   const { nextUrl } = req;
   const isLoggedIn = !!req.auth;
   const nonce = generateNonce();
@@ -70,10 +76,33 @@ export const middleware = auth((req) => {
   if (nextUrl.pathname.startsWith('/admin')) {
     if (!isLoggedIn) {
       const callbackPath = `${nextUrl.pathname}${nextUrl.search}`;
+      // The usual sign-in modal lives on the home page, which maintenance mode
+      // replaces; NextAuth's built-in page (outside this matcher) still works.
+      const maintenance = await getMaintenanceStatus();
+      if (maintenance.enabled) {
+        return applySecurityHeaders(
+          NextResponse.redirect(new URL(adminSignInPath(callbackPath), nextUrl.origin)),
+          nonce
+        );
+      }
       const loginUrl = new URL('/', nextUrl.origin);
       loginUrl.searchParams.set('auth', 'required');
       loginUrl.searchParams.set('callbackUrl', callbackPath);
       return applySecurityHeaders(NextResponse.redirect(loginUrl), nonce);
+    }
+  }
+
+  // Maintenance mode: serve the maintenance page with a 503 so crawlers keep
+  // the indexed pages. /admin stays reachable so it can be switched off.
+  if (!isMaintenanceExemptPath(nextUrl.pathname)) {
+    const maintenance = await getMaintenanceStatus();
+    if (maintenance.enabled) {
+      const response = NextResponse.rewrite(new URL('/maintenance', nextUrl.origin), {
+        status: 503,
+        request: { headers: requestHeaders },
+      });
+      response.headers.set('Retry-After', MAINTENANCE_RETRY_AFTER_SECONDS);
+      return applySecurityHeaders(response, nonce);
     }
   }
 

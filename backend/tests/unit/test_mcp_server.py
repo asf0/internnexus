@@ -172,3 +172,28 @@ async def test_rate_limit_falls_back_to_memory_when_redis_fails(monkeypatch: pyt
     await mcp_server._enforce_rate_limit(user_id, limit=1)
     with pytest.raises(RuntimeError, match="rate limit"):
         await mcp_server._enforce_rate_limit(user_id, limit=1)
+
+
+@pytest.mark.asyncio
+async def test_tools_refuse_during_maintenance_without_touching_the_database(monkeypatch):
+    from app.schemas.maintenance import MaintenanceStatus
+    from app.services.maintenance import MaintenanceModeError
+
+    current_context = AsyncMock()
+    record_invocation = AsyncMock()
+    monkeypatch.setattr(
+        mcp_server,
+        "get_cached_status",
+        AsyncMock(return_value=MaintenanceStatus(enabled=True, message="Migrating")),
+    )
+    monkeypatch.setattr(mcp_server, "_current_context", current_context)
+    monkeypatch.setattr(mcp_server, "record_mcp_invocation", record_invocation)
+
+    @tracked_tool("some_tool")
+    async def some_tool():
+        return {"items": []}
+
+    with pytest.raises(MaintenanceModeError, match="Migrating"):
+        await some_tool()
+    current_context.assert_not_awaited()
+    record_invocation.assert_not_awaited()

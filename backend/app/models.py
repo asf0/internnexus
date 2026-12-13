@@ -7,6 +7,7 @@ import uuid
 from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -47,6 +48,7 @@ __all__ = [
     "Job",
     "JobBoardSnapshot",
     "JobClick",
+    "MaintenanceState",
     "MCPApiKey",
     "MCPInvocation",
     "JobSource",
@@ -293,6 +295,23 @@ class AdminAuditLog(Base):
     metadata_: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
+    )
+
+
+class MaintenanceState(Base):
+    """Single-row site maintenance flag (row id is always 1)."""
+
+    __tablename__ = "maintenance_state"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_maintenance_state_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey(USERS_ID_FK, ondelete=SET_NULL), nullable=True
     )
 
 

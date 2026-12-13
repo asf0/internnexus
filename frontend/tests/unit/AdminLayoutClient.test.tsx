@@ -36,6 +36,31 @@ describe('AdminLayoutClient', () => {
     expect(screen.queryByLabelText('Collapse sidebar')).toBeNull();
   });
 
+  it('shows the maintenance banner and menu entry when maintenance is on', () => {
+    render(
+      <AdminLayoutClient
+        user={{ id: 'user-1', name: 'Ada Admin', email: 'ada@example.com', image: null }}
+        isAdmin={true}
+        maintenanceEnabled={true}
+      >
+        <main>Admin body</main>
+      </AdminLayoutClient>
+    );
+
+    expect(screen.getByText('Maintenance mode is on.')).toBeDefined();
+    expect(screen.getAllByText('Maintenance').length).toBeGreaterThan(0);
+  });
+
+  it('hides the maintenance banner when maintenance is off', () => {
+    render(
+      <AdminLayoutClient user={{ id: 'user-1', email: 'ada@example.com' }} isAdmin={true}>
+        <main>Admin body</main>
+      </AdminLayoutClient>
+    );
+
+    expect(screen.queryByText('Maintenance mode is on.')).toBeNull();
+  });
+
   it('renders access denied for non-admin users', () => {
     render(
       <AdminLayoutClient user={{ id: 'user-1', email: 'user@example.com' }} isAdmin={false}>
