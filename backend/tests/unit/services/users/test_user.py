@@ -152,6 +152,39 @@ class TestUserService:
         assert result.skills is None
 
     @pytest.mark.asyncio
+    async def test_update_profile_omitted_lists_are_untouched(
+        self, user_service, mock_user_repo, mock_user
+    ):
+        mock_user_repo.refresh = AsyncMock(return_value=mock_user)
+        mock_user.skills = json.dumps(["Python"])
+        mock_user.preferred_locations = json.dumps(["NYC"])
+
+        result = await user_service.update_profile(mock_user, {"bio": "x"})
+
+        assert result.skills == json.dumps(["Python"])
+        assert result.preferred_locations == json.dumps(["NYC"])
+
+    @pytest.mark.asyncio
+    async def test_delete_account_removes_user_owned_rows(
+        self, user_service, mock_session, mock_user
+    ):
+        await user_service.delete_account(mock_user)
+
+        deleted_tables = {
+            call.args[0].table.name for call in mock_session.execute.await_args_list
+        }
+        assert {
+            "accounts",
+            "sessions",
+            "user_resumes",
+            "saved_jobs",
+            "applied_jobs",
+            "user_notifications",
+            "mcp_api_keys",
+            "password_history",
+        } <= deleted_tables
+
+    @pytest.mark.asyncio
     async def test_update_profile_clears_explicit_none_values(
         self, user_service, mock_user_repo, mock_user
     ):

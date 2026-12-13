@@ -88,17 +88,34 @@ def test_trusted_proxy_with_allowlist_rejects_untrusted_source(monkeypatch):
     assert rate_limiter.get_real_client_ip(request) == "192.168.1.10"
 
 
-def test_x_forwarded_for_uses_first_valid_ip(monkeypatch):
+def _xff_ip(monkeypatch, trusted: str, xff: str, remote_ip: str = "10.0.0.5"):
     monkeypatch.setattr(
         rate_limiter,
         "get_settings",
-        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips=""),
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips=trusted),
     )
     monkeypatch.setattr(rate_limiter, "get_remote_address", lambda request: request.client.host)
+    request = _request(remote_ip=remote_ip, headers={"X-Forwarded-For": xff})
+    return rate_limiter.get_real_client_ip(request)
 
-    request = _request(
-        remote_ip="10.0.0.5",
-        headers={"X-Forwarded-For": "unknown, 203.0.113.44, 198.51.100.77"},
+
+def test_x_forwarded_for_ignores_spoofed_leftmost_entry(monkeypatch):
+    # Attacker sends "1.2.3.4"; our proxy appends the real client 198.51.100.77.
+    assert _xff_ip(monkeypatch, "", "1.2.3.4, 198.51.100.77") == "198.51.100.77"
+
+
+def test_x_forwarded_for_skips_trusted_proxies_from_the_right(monkeypatch):
+    got = _xff_ip(
+        monkeypatch,
+        "10.0.0.0/8",
+        "9.9.9.9, 203.0.113.44, 10.1.1.1, 10.2.2.2",
     )
+    assert got == "203.0.113.44"
 
-    assert rate_limiter.get_real_client_ip(request) == "203.0.113.44"
+
+def test_x_forwarded_for_all_trusted_falls_back_to_source(monkeypatch):
+    assert _xff_ip(monkeypatch, "10.0.0.0/8", "10.1.1.1, 10.2.2.2") == "10.0.0.5"
+
+
+def test_x_forwarded_for_malformed_rightmost_falls_back_to_source(monkeypatch):
+    assert _xff_ip(monkeypatch, "", "203.0.113.44, unknown") == "10.0.0.5"

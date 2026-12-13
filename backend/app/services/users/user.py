@@ -12,7 +12,17 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.db import get_db
-from app.models import Account, User
+from app.models import (
+    Account,
+    AppliedJob,
+    MCPApiKey,
+    PasswordHistory,
+    Session,
+    SavedJob,
+    User,
+    UserNotification,
+    UserResume,
+)
 from app.repositories.account import AccountRepository
 from app.repositories.user import UserRepository
 
@@ -115,10 +125,12 @@ class UserService:
         if "portfolio_url" in data:
             user.portfolio_url = data["portfolio_url"]
 
-        skills = data.get("skills", [])
-        preferred_locations = data.get("preferred_locations", [])
-        user.skills = json.dumps(skills) if skills else None
-        user.preferred_locations = json.dumps(preferred_locations) if preferred_locations else None
+        if "skills" in data:
+            skills = data["skills"]
+            user.skills = json.dumps(skills) if skills else None
+        if "preferred_locations" in data:
+            preferred_locations = data["preferred_locations"]
+            user.preferred_locations = json.dumps(preferred_locations) if preferred_locations else None
 
         await self.session.commit()
         await self.user_repo.refresh(user)
@@ -143,8 +155,21 @@ class UserService:
         user.portfolio_url = None
         user.hashed_password = None
         user.password_changed_at = None
+        user.skills = None
+        user.preferred_locations = None
 
-        await self.session.execute(delete(Account).where(Account.user_id == user.id))
+        # Remove every user-owned row; only the scrubbed user row is kept.
+        for model in (
+            Account,
+            Session,
+            UserResume,
+            SavedJob,
+            AppliedJob,
+            UserNotification,
+            MCPApiKey,
+            PasswordHistory,
+        ):
+            await self.session.execute(delete(model).where(model.user_id == user.id))
         await self.session.commit()
 
 

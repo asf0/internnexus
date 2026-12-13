@@ -53,6 +53,7 @@ class AuthErrorMessages:
 
     INVALID_CREDENTIALS = "Invalid email or password."
     EMAIL_ALREADY_REGISTERED = "An account with this email already exists. Please sign in instead."
+    REGISTRATION_FAILED = "Could not register with this email."
     EMAIL_REGISTERED_WITH_OAUTH = (
         "This email is already registered with {providers}. "
         "Please sign in with that provider or set a password for your account."

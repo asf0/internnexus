@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.services.users.auth_service import AuthService
-from app.services.errors import ConflictError
+from app.services.errors import AuthErrorMessages, ConflictError
 from app.models import User
 
 
@@ -94,8 +94,9 @@ class TestAuthService:
                 email="test@example.com", password="SecurePass123!", name="Test User"
             )
 
-        assert exc_info.value.action == "SET_PASSWORD"
-        assert "google" in exc_info.value.message
+        assert exc_info.value.action is None
+        assert "google" not in exc_info.value.message.lower()
+        assert exc_info.value.message == AuthErrorMessages.REGISTRATION_FAILED
 
     @pytest.mark.asyncio
     async def test_register_user_email_exists_without_oauth(
@@ -114,7 +115,8 @@ class TestAuthService:
                 email="test@example.com", password="SecurePass123!", name="Test User"
             )
 
-        assert exc_info.value.action == "SIGN_IN"
+        assert exc_info.value.action is None
+        assert exc_info.value.message == AuthErrorMessages.REGISTRATION_FAILED
 
     @pytest.mark.asyncio
     async def test_login_user_success(self, auth_service, mock_user_repo):
@@ -187,7 +189,82 @@ class TestAuthService:
             await auth_service.login_user(email="test@example.com", password="anypassword")
 
         assert exc_info.value.status_code == 401
-        assert exc_info.value.detail["action"] == "USE_OAUTH"
+        assert exc_info.value.detail["message"] == AuthErrorMessages.INVALID_CREDENTIALS
+        assert "action" not in exc_info.value.detail
+        assert "providers" not in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user_kind", ["unknown", "oauth_only"])
+    async def test_login_runs_dummy_verify_without_password(
+        self, auth_service, mock_user_repo, user_kind
+    ):
+        if user_kind == "unknown":
+            mock_user_repo.get_by_email.return_value = None
+        else:
+            mock_user = MagicMock(spec=User)
+            mock_user.hashed_password = None
+            mock_user_repo.get_by_email.return_value = mock_user
+
+        with patch("app.services.users.auth_service.verify_password") as mock_verify:
+            mock_verify.return_value = True  # even a "match" must not log in
+            with pytest.raises(HTTPException) as exc_info:
+                await auth_service.login_user(email="x@example.com", password="whatever")
+
+        mock_verify.assert_called_once()
+        assert exc_info.value.detail["message"] == AuthErrorMessages.INVALID_CREDENTIALS
+
+    @pytest.mark.asyncio
+    async def test_oauth_claims_unverified_password_account(
+        self, auth_service, mock_user_repo, mock_account_repo
+    ):
+        user = MagicMock(spec=User)
+        user.id = uuid4()
+        user.email = "victim@example.com"
+        user.email_verified = False
+        user.hashed_password = "attacker-chosen-hash"
+        user.password_changed_at = None
+        user.name = None
+        user.image = None
+        mock_user_repo.get_by_email.return_value = user
+        mock_account_repo.get_by_provider.return_value = None
+        auth_service.revoke_all_sessions = AsyncMock()
+
+        with patch("app.services.users.auth_service.create_access_token", return_value="tok"):
+            result, token = await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub1", email="victim@example.com"
+            )
+
+        assert user.hashed_password is None
+        assert user.email_verified is True
+        assert user.password_changed_at is not None
+        auth_service.revoke_all_sessions.assert_awaited_once_with(user.id)
+        deleted = {c.args[0].table.name for c in auth_service.session.execute.await_args_list}
+        assert "mcp_api_keys" in deleted
+        mock_account_repo.create_oauth_account.assert_awaited_once()
+        assert token == "tok"
+
+    @pytest.mark.asyncio
+    async def test_oauth_keeps_password_of_verified_account(
+        self, auth_service, mock_user_repo, mock_account_repo
+    ):
+        user = MagicMock(spec=User)
+        user.id = uuid4()
+        user.email = "ok@example.com"
+        user.email_verified = True
+        user.hashed_password = "real-hash"
+        user.name = "N"
+        user.image = "i"
+        mock_user_repo.get_by_email.return_value = user
+        mock_account_repo.get_by_provider.return_value = MagicMock()
+        auth_service.revoke_all_sessions = AsyncMock()
+
+        with patch("app.services.users.auth_service.create_access_token", return_value="tok"):
+            await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub1", email="ok@example.com"
+            )
+
+        assert user.hashed_password == "real-hash"
+        auth_service.revoke_all_sessions.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_set_password_success(self, auth_service, mock_account_repo):

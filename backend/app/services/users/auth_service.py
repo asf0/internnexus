@@ -12,10 +12,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.jwt import create_access_token, get_password_hash, verify_password
 from app.infra.config import get_settings
 from app.infra.db import get_db
-from app.models import Session, User
+from app.models import Account, MCPApiKey, PasswordHistory, Session, User
 from app.repositories.account import AccountRepository, PasswordHistoryRepository
 from app.repositories.user import UserRepository
 from app.services.errors import AuthErrorMessages, ConflictError, create_auth_error
+
+
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _dummy_hash() -> str:
+    """Valid Argon2 hash used to equalise login timing for accounts without a password."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = get_password_hash("dummy-password-for-timing")
+    return _DUMMY_PASSWORD_HASH
 
 
 class AuthService:
@@ -75,20 +86,9 @@ class AuthService:
         existing_user = await self.user_repo.get_by_email(email)
 
         if existing_user:
-            oauth_providers = await self.account_repo.get_oauth_providers(existing_user.id)
-            if oauth_providers:
-                raise ConflictError(
-                    message=AuthErrorMessages.EMAIL_REGISTERED_WITH_OAUTH.format(
-                        providers=", ".join(oauth_providers)
-                    ),
-                    action="SET_PASSWORD",
-                    providers=oauth_providers,
-                )
-            else:
-                raise ConflictError(
-                    message=AuthErrorMessages.EMAIL_ALREADY_REGISTERED,
-                    action="SIGN_IN",
-                )
+            # One generic message so registration cannot be used to probe which
+            # emails exist or how they sign in.
+            raise ConflictError(message=AuthErrorMessages.REGISTRATION_FAILED)
 
         hashed_password = get_password_hash(password)
         user = await self.user_repo.create_user(
@@ -117,37 +117,12 @@ class AuthService:
 
         user = await self.user_repo.get_by_email(email)
 
-        if not user:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=create_auth_error(
-                    "INVALID_CREDENTIALS", AuthErrorMessages.INVALID_CREDENTIALS
-                ),
-            )
+        # Always spend one Argon2 verification so unknown, OAuth-only and
+        # password accounts are indistinguishable by response time or message.
+        hash_to_check = user.hashed_password if user and user.hashed_password else _dummy_hash()
+        password_ok = verify_password(password, hash_to_check)
 
-        if not user.hashed_password:
-            oauth_providers = await self.account_repo.get_oauth_providers(user.id)
-            if oauth_providers:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=create_auth_error(
-                        "OAUTH_ACCOUNT_NO_PASSWORD",
-                        AuthErrorMessages.OAUTH_ACCOUNT_NO_PASSWORD.format(
-                            providers=", ".join(oauth_providers)
-                        ),
-                        action="USE_OAUTH",
-                        providers=oauth_providers,
-                    ),
-                )
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=create_auth_error(
-                        "INVALID_CREDENTIALS", AuthErrorMessages.INVALID_CREDENTIALS
-                    ),
-                )
-
-        if not verify_password(password, user.hashed_password):
+        if not user or not user.hashed_password or not password_ok:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=create_auth_error(
@@ -175,8 +150,25 @@ class AuthService:
         """
         user = await self.user_repo.get_by_email(email)
 
-
         if user:
+            if not user.email_verified:
+                # The email is now proven by the OAuth provider. Anyone who
+                # pre-registered it with a password (unverified) must not keep
+                # access, so the OAuth login claims the account.
+                user.hashed_password = None
+                user.password_changed_at = datetime.now(timezone.utc)
+                user.email_verified = True
+                await self.session.execute(
+                    delete(Account).where(
+                        Account.user_id == user.id, Account.provider == "credentials"
+                    )
+                )
+                await self.session.execute(
+                    delete(PasswordHistory).where(PasswordHistory.user_id == user.id)
+                )
+                await self.revoke_all_sessions(user.id)
+                await self.session.execute(delete(MCPApiKey).where(MCPApiKey.user_id == user.id))
+
             existing_account = await self.account_repo.get_by_provider(
                 user.id, provider, provider_account_id
             )

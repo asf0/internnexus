@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AdminUserResponse(BaseModel):
@@ -256,6 +257,16 @@ class ClicksByUserResponse(BaseModel):
     click_count: int
 
 
+def _validate_http_url(value: str | None) -> str | None:
+    """Reject apply URLs that are not http(s), e.g. javascript: or data: links."""
+    if value is None:
+        return value
+    parts = urlsplit(value.strip())
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        raise ValueError("apply_url must be an http or https URL")
+    return value.strip()
+
+
 class AdminJobCreateRequest(BaseModel):
     """Schema for admin job creation request."""
 
@@ -268,6 +279,11 @@ class AdminJobCreateRequest(BaseModel):
     job_type: str | None = None  # internship, full_time, part_time
     work_mode: str | None = None  # remote, hybrid, on_site
     posted_at: datetime | None = None
+
+    @field_validator("apply_url")
+    @classmethod
+    def _apply_url_is_http(cls, value: str) -> str:
+        return _validate_http_url(value) or value
 
 
 class AdminJobBulkRequest(BaseModel):

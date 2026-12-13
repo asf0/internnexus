@@ -24,7 +24,6 @@ _MAX_PDF_PAGES = 50
 _MAX_EXTRACTED_TEXT_LENGTH = 1_000_000  # 1MB of text
 _PDF_PARSE_TIMEOUT_SECONDS = 10.0
 _PDF_WORKER_SHUTDOWN_SECONDS = 1.0
-_PDF_RESULT_QUEUE_TIMEOUT_SECONDS = 0.2
 MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024
 _CANNOT_DECRYPT_EMPTY_RESUME_TEXT = "Cannot decrypt empty resume text"
 _FAILED_TO_DECRYPT_STORED_RESUME_TEXT = "Failed to decrypt stored resume text"
@@ -199,6 +198,10 @@ def _extract_with_text_fallback(file_obj: BinaryIO, errors: list[str]) -> str | 
     try:
         file_obj.seek(0)
         content = file_obj.read()
+        if isinstance(content, bytes) and content.lstrip().startswith(b"%PDF"):
+            # Decoding raw PDF bytes yields object syntax, not resume text.
+            errors.append("no extractable text")
+            return None
         if isinstance(content, bytes):
             decoded = _decode_text_bytes(content)
             printable = "".join(c for c in decoded if c.isprintable() or c in "\n\r\t ")
@@ -221,7 +224,7 @@ def extract_text_from_pdf(file_obj: BinaryIO) -> str:
             return text
 
     raise ResumeProcessingError(
-        "Could not extract text from PDF. " + "; ".join(errors) if errors else "Unknown parser error"
+        "Could not extract text from PDF. " + ("; ".join(errors) if errors else "Unknown parser error")
     )
 
 
@@ -237,32 +240,44 @@ def _pdf_parse_worker(file_content: bytes, result_queue: multiprocessing.Queue) 
         result_queue.put(("ok", text))
 
 
+def _terminate_worker(process) -> None:
+    process.terminate()
+    process.join(_PDF_WORKER_SHUTDOWN_SECONDS)
+    if process.is_alive() and hasattr(process, "kill"):
+        process.kill()
+        process.join(_PDF_WORKER_SHUTDOWN_SECONDS)
+
+
 async def _extract_text_from_pdf_with_budget(file_content: bytes) -> str:
-    """Extract PDF text in a child process so parser timeouts are enforceable."""
-    context = multiprocessing.get_context()
+    """Extract PDF text in a child process so parser timeouts are enforceable.
+
+    The result is read from the queue *before* joining the child: a child that
+    puts a large payload on the pipe blocks until the parent drains it, so
+    joining first would deadlock on any resume over the pipe buffer size.
+    ``spawn`` avoids forking a multi-threaded asyncio process.
+    """
+    context = multiprocessing.get_context("spawn")
     result_queue = context.Queue(maxsize=1)
     process = context.Process(target=_pdf_parse_worker, args=(file_content, result_queue))
     process.start()
-    await asyncio.to_thread(process.join, _PDF_PARSE_TIMEOUT_SECONDS)
 
     try:
-        if process.is_alive():
-            process.terminate()
-            process.join(_PDF_WORKER_SHUTDOWN_SECONDS)
-            if process.is_alive() and hasattr(process, "kill"):
-                process.kill()
-                process.join(_PDF_WORKER_SHUTDOWN_SECONDS)
-            raise ResumeProcessingError("PDF parsing timed out")
-
         try:
-            status, payload = result_queue.get(timeout=_PDF_RESULT_QUEUE_TIMEOUT_SECONDS)
+            status, payload = await asyncio.to_thread(
+                result_queue.get, True, _PDF_PARSE_TIMEOUT_SECONDS
+            )
         except Empty as exc:
+            if process.is_alive():
+                raise ResumeProcessingError("PDF parsing timed out") from exc
             raise ResumeProcessingError(_PDF_EXTRACTION_ERROR) from exc
 
+        await asyncio.to_thread(process.join, _PDF_WORKER_SHUTDOWN_SECONDS)
         if status == "ok":
             return str(payload)
         raise ResumeProcessingError(str(payload))
     finally:
+        if process.is_alive():
+            await asyncio.to_thread(_terminate_worker, process)
         result_queue.close()
         result_queue.join_thread()
 

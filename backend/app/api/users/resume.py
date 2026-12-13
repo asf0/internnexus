@@ -37,6 +37,19 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+_MAX_FILENAME_LENGTH = 255  # user_resumes.file_name is String(255)
+
+
+def _truncate_filename(filename: str) -> str:
+    """Fit a filename into the column, keeping the (.pdf/.txt) extension."""
+    if len(filename) <= _MAX_FILENAME_LENGTH:
+        return filename
+    stem, dot, ext = filename.rpartition(".")
+    if not dot:
+        return filename[:_MAX_FILENAME_LENGTH]
+    return stem[: _MAX_FILENAME_LENGTH - len(ext) - 1] + "." + ext
+
+
 @router.get("/me/resume", response_model=UserResumeResponse | None)
 @limiter.limit(RATE_LIMITS["user_me"])
 async def get_resume_metadata(
@@ -72,7 +85,7 @@ async def upload_resume_metadata(
     if not file.filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is required")
 
-    filename = file.filename.strip()
+    filename = _truncate_filename(file.filename.strip())
     lower = filename.lower()
     if not (lower.endswith(".pdf") or lower.endswith(".txt")):
         raise HTTPException(

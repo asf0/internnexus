@@ -84,10 +84,6 @@ class MatchCacheService:
         Returns:
             True if caching succeeded, False otherwise.
         """
-        if not matches:
-            logger.debug(f"No matches to cache for session {session_id}")
-            return True
-
         redis = self._get_cache()
         key = self._make_key(user_id, session_id)
 
