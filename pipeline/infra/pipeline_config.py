@@ -24,6 +24,8 @@ class CleanupConfig(BaseModel):
 
 
 class IngestConfig(BaseModel):
+    # Sliding-window size: most boards per source scheduled or awaiting ingest
+    # at once (bounds memory). Live requests are capped by api.fetch_concurrency.
     slug_chunk_size: int = Field(default=50, ge=1)
     upsert_batch_size: int = Field(default=1000, ge=1)
     # A board fetch that returns far fewer jobs than its last known snapshot

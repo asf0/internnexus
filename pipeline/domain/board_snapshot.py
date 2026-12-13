@@ -43,14 +43,16 @@ def _canonical_datetime(value: datetime | None) -> str | None:
     return value.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def canonical_job_payload(job: JobSchema) -> dict[str, str | None]:
+def canonical_job_payload(job: JobSchema) -> dict[str, str | list[str | None] | None]:
     """Return only cleaned source fields whose persisted changes are material.
 
-    Derived location enrichment, classification, and embedding fields are
-    intentionally excluded. They are owned by downstream pipeline steps rather
-    than by an ATS board snapshot.
+    Classification and embedding fields are intentionally excluded: they are
+    owned by downstream pipeline steps rather than by an ATS board snapshot.
+    City, state and country are included only when the ATS sent them (see
+    ``with_source_location``); for every other job they are derived by
+    cleanup, and the key is omitted so those jobs' hashes are unaffected.
     """
-    return {
+    payload: dict[str, str | list[str | None] | None] = {
         "apply_url": strip_control_chars(job.apply_url),
         "company": strip_control_chars(job.company),
         "description_text": _clean_description(job.description_text),
@@ -60,6 +62,9 @@ def canonical_job_payload(job: JobSchema) -> dict[str, str | None]:
         "title": strip_control_chars(job.title),
         "work_mode": job.work_mode,
     }
+    if job.city is not None or job.state is not None or job.country is not None:
+        payload["source_location"] = [job.city, job.state, job.country]
+    return payload
 
 
 def canonical_json(value: object) -> bytes:

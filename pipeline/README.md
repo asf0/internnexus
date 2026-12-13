@@ -20,7 +20,7 @@ ingest ──> delete_inactive ──> cleanup ──> classify ──> embed
 |---|---|---|
 | `ingest` | Fetch postings, record sightings, upsert changed jobs | `stages/ingest/` |
 | `delete_inactive` | Finish the snapshot bootstrap, then sweep jobs no live board lists — **guarded** | `runtime/orchestrator/sync_safety.py`, `repositories/orphan_sweep.py` |
-| `cleanup` | Normalize city / state / country | `stages/cleanup/` |
+| `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location | `stages/cleanup/` |
 | `classify` | LLM category classification | `stages/classification/` |
 | `embed` | Vector embeddings for job matching | `stages/embeddings/` |
 
@@ -102,8 +102,11 @@ pipeline/
 ```
 
 Machinery used by exactly one stage lives inside it. `sources/` is imported only
-by `ingest/`, and `location/` only by `cleanup/`, so they are nested rather than
-sitting at top level pretending to be peers.
+by `ingest/`, and `location/` belongs to `cleanup/`, so they are nested rather
+than sitting at top level pretending to be peers. The one exception:
+`ingest/board_processing.py` uses `location/source_fields.py` to normalize the
+structured city / region / country that SmartRecruiters, Ashby, Recruitee and
+Workable send, so those jobs are stored with exact locations and skip parsing.
 
 Dependencies point downward: `cli → runtime → stages → {repositories, domain, infra}`.
 

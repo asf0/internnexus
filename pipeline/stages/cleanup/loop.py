@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pipeline.stages.cleanup.metadata import _merge_location_results
 from pipeline.stages.cleanup.location_parser import _parse_location_only
+from pipeline.stages.cleanup.location.source_fields import SOURCES_WITH_STRUCTURED_LOCATION
 from pipeline.stages.cleanup.location.state_parser import normalize_state_name
 from pipeline.repositories import JobRepository
 from pipeline.infra.lru import LRUDict
@@ -117,6 +118,14 @@ async def _prepare_batch_records(jobs, location_cache, prepare_unknown, limit, p
 def _cleanup_record(job, location_cache) -> CleanupRecord | None:
     location = job.location
     if not location:
+        return None
+    if str(job.source) in SOURCES_WITH_STRUCTURED_LOCATION and (job.city or job.state):
+        # Location from the ATS itself; a --all/--since re-parse must not
+        # replace it with a guess from the free text. Stored ATS fields always
+        # include a city or state (see ``normalize_source_location``), so a
+        # country-only row from these sources is still parsed. The cost: a job
+        # from these sources whose ATS fields were unusable, parsed into a
+        # city or state, is not re-parsed by ``--all`` either.
         return None
     parsed = location_cache.get(location)
     if parsed is None:

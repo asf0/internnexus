@@ -25,10 +25,8 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_CITIES,
     COUNTRIES_AS_STATES,
     COUNTRY_ABBREV_FULL_MATCH,
-    COUNTRY_ABBR_PATTERN_PAIRS,
     COUNTRY_ALIASES,
     COUNTRY_NAMES_AS_STATES,
-    COUNTRY_PATTERN_PAIRS,
     FRENCH_REGIONS,
     GERMAN_STATES,
     INDIAN_STATES,
@@ -68,9 +66,7 @@ _CONSTANTS = [
     ("COUNTRIES_AS_CITIES", COUNTRIES_AS_CITIES, frozenset, None, 101),
     ("COUNTRIES_AS_STATES", COUNTRIES_AS_STATES, dict, None, 51),
     ("US_CITIES", US_CITIES, frozenset, 156, None),
-    ("INTERNATIONAL_CITIES", INTERNATIONAL_CITIES, dict, 141, None),
-    ("COUNTRY_PATTERN_PAIRS", COUNTRY_PATTERN_PAIRS, list, 75, None),
-    ("COUNTRY_ABBR_PATTERN_PAIRS", COUNTRY_ABBR_PATTERN_PAIRS, list, 72, None),
+    ("INTERNATIONAL_CITIES", INTERNATIONAL_CITIES, dict, 159, None),
     ("COUNTRY_ABBREV_FULL_MATCH", COUNTRY_ABBREV_FULL_MATCH, dict, 78, None),
     ("US_STATES_FULL", US_STATES_FULL, frozenset, 51, None),
     ("FRENCH_REGIONS", FRENCH_REGIONS, frozenset, 13, None),
@@ -226,8 +222,6 @@ class TestInvalidPatterns:
     'Test suite for invalid pattern constants.'
 
     def test_invalid_city_patterns_are_compiled_regex(self):
-        import re
-
         for pattern in INVALID_CITY_PATTERNS:
             assert isinstance(pattern, re.Pattern)
 
@@ -288,63 +282,15 @@ class TestUSCities:
 class TestInternationalCities:
     'Test suite for INTERNATIONAL_CITIES constant.'
 
-    def test_international_cities_json_has_141_entries(self):
+    def test_international_cities_json_has_159_entries(self):
         from pipeline.stages.cleanup.location.constants import _DATA_PATH as data_path
         with data_path.open(encoding="utf-8") as f:
             data = json.load(f)
-        assert len(data["international_cities"]) == 141
+        assert len(data["international_cities"]) == 159
 
     def test_international_cities_disputed(self):
         assert INTERNATIONAL_CITIES["vancouver"] == "Canada"
         assert INTERNATIONAL_CITIES["birmingham"] == "United Kingdom"
-
-
-class TestCountryPatternPairs:
-    'Test suite for COUNTRY_PATTERN_PAIRS constant.'
-
-    def test_is_list_of_tuples(self):
-        assert isinstance(COUNTRY_PATTERN_PAIRS, list)
-        for item in COUNTRY_PATTERN_PAIRS:
-            assert isinstance(item, tuple)
-            assert len(item) == 2
-            assert isinstance(item[0], re.Pattern)
-            assert isinstance(item[1], str)
-
-    def test_first_and_last_ordering(self):
-        assert COUNTRY_PATTERN_PAIRS[0][1] == "United States"
-        assert COUNTRY_PATTERN_PAIRS[-1][1] == "Oman"
-
-    def test_patterns_have_IGNORECASE(self):
-        for pattern, _ in COUNTRY_PATTERN_PAIRS:
-            assert pattern.flags & re.IGNORECASE
-
-    def test_patterns_use_word_boundaries(self):
-        first_pattern = COUNTRY_PATTERN_PAIRS[0][0].pattern
-        assert first_pattern.startswith("\\b")
-        assert first_pattern.endswith("\\b")
-
-
-class TestCountryAbbrPatternPairs:
-    'Test suite for COUNTRY_ABBR_PATTERN_PAIRS constant.'
-
-    def test_is_list_of_tuples(self):
-        assert isinstance(COUNTRY_ABBR_PATTERN_PAIRS, list)
-        for item in COUNTRY_ABBR_PATTERN_PAIRS:
-            assert isinstance(item, tuple)
-            assert len(item) == 2
-            assert isinstance(item[0], re.Pattern)
-            assert isinstance(item[1], str)
-
-    def test_first_and_last_ordering(self):
-        assert COUNTRY_ABBR_PATTERN_PAIRS[0][1] == "United States"
-        assert COUNTRY_ABBR_PATTERN_PAIRS[-1][1] == "Cyprus"
-
-    def test_patterns_have_IGNORECASE(self):
-        for pattern, _ in COUNTRY_ABBR_PATTERN_PAIRS:
-            assert pattern.flags & re.IGNORECASE
-
-    def test_usa_pattern_matches(self):
-        assert COUNTRY_ABBR_PATTERN_PAIRS[0][1] == "United States"
 
 
 class TestCountryAbbrevFullMatch:
@@ -489,6 +435,9 @@ def test_location_constants_json_has_required_sections():
         "cities_as_states",
         "countries_as_states",
         "state_mappings",
+        "extra_countries",
+        "iso2_countries",
+        "country_name_aliases",
     }
 
     assert required <= set(data)

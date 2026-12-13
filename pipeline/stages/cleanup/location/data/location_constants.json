@@ -46,15 +46,11 @@
     "Amsterdam": "Amsterdam",
     "Ankara": "Ankara",
     "Arequipa": "Arequipa",
-    "Arica Y Parinacota": "Arica Y Parinacota",
-    "Assam": "Assam",
     "Athens": "Athens",
     "Atlanta": "Atlanta",
     "Auckland": "Auckland",
     "Austin": "Austin",
-    "Baja California": "Baja California",
     "Baku": "Baku",
-    "Bali": "Bali",
     "Baltimore": "Baltimore",
     "Bangalore": "Bangalore",
     "Bangkok": "Bangkok",
@@ -67,7 +63,6 @@
     "Berkshire": "Berkshire",
     "Berlin": "Berlin",
     "Bern": "Bern",
-    "Biobio": "Biobio",
     "Birmingham": "Birmingham",
     "Bogota": "Bogota",
     "Bordeaux": "Bordeaux",
@@ -78,19 +73,16 @@
     "Bristol": "Bristol",
     "Bristol, City of": "Bristol, City of",
     "Brussels": "Brussels",
-    "Brussels-Capital Region": "Brussels-Capital Region",
     "Bucharest": "Bucharest",
     "Budapest": "Budapest",
     "Buenos Aires": "Buenos Aires",
     "Bujumbura Mairie": "Bujumbura Mairie",
     "Busan": "Busan",
     "Cairo": "Cairo",
-    "Cairo Governorate": "Cairo Governorate",
     "Calgary": "Calgary",
     "Camden": "Camden",
     "Canberra": "Canberra",
     "Cape Town": "Cape Town",
-    "Carabobo": "Carabobo",
     "Caracas": "Caracas",
     "Cebu": "Cebu",
     "Central District": "Central District",
@@ -98,7 +90,6 @@
     "Chengdu": "Chengdu",
     "Chennai": "Chennai",
     "Chicago": "Chicago",
-    "Chihuahua": "Chihuahua",
     "Ciudad de Mexico": "Ciudad de Mexico",
     "Cleveland": "Cleveland",
     "Cluj": "Cluj",
@@ -113,7 +104,6 @@
     "Dubai": "Dubai",
     "Dublin": "Dublin",
     "Ealing": "Ealing",
-    "East Java": "East Java",
     "Edinburgh": "Edinburgh",
     "Edmonton": "Edmonton",
     "Fort Worth": "Fort Worth",
@@ -131,10 +121,8 @@
     "Greater London": "Greater London",
     "Guadalajara": "Guadalajara",
     "Guangzhou": "Guangzhou",
-    "Gujarat": "Gujarat",
     "Gurgaon": "Gurgaon",
     "Gush Dan": "Gush Dan",
-    "Gyeonggi Province": "Gyeonggi Province",
     "Ha Noi": "Ha Noi",
     "Haifa": "Haifa",
     "Hamburg": "Hamburg",
@@ -143,7 +131,6 @@
     "Hangzhou": "Hangzhou",
     "Hanoi": "Hanoi",
     "Harare": "Harare",
-    "Harjumaa": "Harjumaa",
     "Helsinki": "Helsinki",
     "Ho Chi Minh City": "Ho Chi Minh City",
     "Hong Kong": "Hong Kong",
@@ -155,14 +142,12 @@
     "Jacksonville": "Jacksonville",
     "Jaipur": "Jaipur",
     "Jakarta": "Jakarta",
-    "Jalisco": "Jalisco",
     "Jeddah": "Jeddah",
     "Jerusalem": "Jerusalem",
     "Johannesburg": "Johannesburg",
     "Kansas City": "Kansas City",
     "Kanto": "Kanto",
     "Kaohsiung": "Kaohsiung",
-    "Kerala": "Kerala",
     "Kolkata": "Kolkata",
     "Krakow": "Krakow",
     "Kuala Lumpur": "Kuala Lumpur",
@@ -170,13 +155,11 @@
     "Kyiv": "Kyiv",
     "Kyiv City": "Kyiv City",
     "Kyoto": "Kyoto",
-    "La Libertad": "La Libertad",
     "Lagos": "Lagos",
     "Las Vegas": "Las Vegas",
     "Lausanne": "Lausanne",
     "Leeds": "Leeds",
     "Lima": "Lima",
-    "Lima Province": "Lima Province",
     "Lisbon": "Lisbon",
     "Liverpool": "Liverpool",
     "Ljubljana": "Ljubljana",
@@ -188,7 +171,6 @@
     "Lviv": "Lviv",
     "Lyon": "Lyon",
     "Madrid": "Madrid",
-    "Magdalena": "Magdalena",
     "Malmo": "Malmo",
     "Manchester": "Manchester",
     "Manila": "Manila",
@@ -196,7 +178,6 @@
     "Marmara": "Marmara",
     "Marseille": "Marseille",
     "Melbourne": "Melbourne",
-    "Metro Manila": "Metro Manila",
     "Mexico City": "Mexico City",
     "Miami": "Miami",
     "Middlesex": "Middlesex",
@@ -213,20 +194,16 @@
     "Nairobi": "Nairobi",
     "Nairobi Area": "Nairobi Area",
     "Nashville": "Nashville",
-    "National Capital Region": "National Capital Region",
-    "National Capital Region (Manila)": "National Capital Region (Manila)",
     "New Delhi": "New Delhi",
     "New Orleans": "New Orleans",
     "Newham": "Newham",
     "Nice": "Nice",
     "Noida": "Noida",
-    "Nuevo Leon": "Nuevo Leon",
     "Orlando": "Orlando",
     "Osaka": "Osaka",
     "Oslo": "Oslo",
     "Ottawa": "Ottawa",
     "Paris": "Paris",
-    "Penang": "Penang",
     "Perth": "Perth",
     "Phoenix": "Phoenix",
     "Phuket": "Phuket",
@@ -259,8 +236,6 @@
     "Singapore": "Singapore",
     "Skopje": "Skopje",
     "Sofia": "Sofia",
-    "Sonora": "Sonora",
-    "South Sulawesi": "South Sulawesi",
     "Southwark": "Southwark",
     "St. Louis": "St. Louis",
     "Stockholm": "Stockholm",
@@ -269,7 +244,6 @@
     "Sydney": "Sydney",
     "Taipei": "Taipei",
     "Tallinn": "Tallinn",
-    "Tamil Nadu": "Tamil Nadu",
     "Tampa": "Tampa",
     "Tbilisi": "Tbilisi",
     "Tehran": "Tehran",
@@ -280,10 +254,8 @@
     "Toronto": "Toronto",
     "Toulouse": "Toulouse",
     "Utrecht": "Utrecht",
-    "Uusimaa": "Uusimaa",
     "Valencia": "Valencia",
     "Vancouver": "Vancouver",
-    "Vaud": "Vaud",
     "Vienna": "Vienna",
     "Vilnius": "Vilnius",
     "Warsaw": "Warsaw",
@@ -292,7 +264,6 @@
     "Yerevan": "Yerevan",
     "Yokohama": "Yokohama",
     "Zagreb": "Zagreb",
-    "Zug": "Zug",
     "Zurich": "Zurich"
   },
   "countries": [
@@ -1806,600 +1777,26 @@
     "hanoi": "Vietnam",
     "cairo": "Egypt",
     "lagos": "Nigeria",
-    "nairobi": "Kenya"
+    "nairobi": "Kenya",
+    "haifa": "Israel",
+    "petah tikva": "Israel",
+    "ramat gan": "Israel",
+    "herzliya": "Israel",
+    "ra'anana": "Israel",
+    "raanana": "Israel",
+    "beersheba": "Israel",
+    "bonn": "Germany",
+    "karlsruhe": "Germany",
+    "kochi": "India",
+    "coimbatore": "India",
+    "eindhoven": "Netherlands",
+    "delft": "Netherlands",
+    "utrecht": "Netherlands",
+    "riyadh": "Saudi Arabia",
+    "jeddah": "Saudi Arabia",
+    "recife": "Brazil",
+    "lima": "Peru"
   },
-  "country_pattern_pairs": [
-    {
-      "pattern": "\\bunited states\\b",
-      "country": "United States"
-    },
-    {
-      "pattern": "\\bunited kingdom\\b",
-      "country": "United Kingdom"
-    },
-    {
-      "pattern": "\\bcanada\\b",
-      "country": "Canada"
-    },
-    {
-      "pattern": "\\bgermany\\b",
-      "country": "Germany"
-    },
-    {
-      "pattern": "\\bfrance\\b",
-      "country": "France"
-    },
-    {
-      "pattern": "\\bindia\\b",
-      "country": "India"
-    },
-    {
-      "pattern": "\\baustralia\\b",
-      "country": "Australia"
-    },
-    {
-      "pattern": "\\bjapan\\b",
-      "country": "Japan"
-    },
-    {
-      "pattern": "\\bchina\\b",
-      "country": "China"
-    },
-    {
-      "pattern": "\\bsingapore\\b",
-      "country": "Singapore"
-    },
-    {
-      "pattern": "\\bnetherlands\\b",
-      "country": "Netherlands"
-    },
-    {
-      "pattern": "\\bspain\\b",
-      "country": "Spain"
-    },
-    {
-      "pattern": "\\bitaly\\b",
-      "country": "Italy"
-    },
-    {
-      "pattern": "\\bbrazil\\b",
-      "country": "Brazil"
-    },
-    {
-      "pattern": "\\bmexico\\b",
-      "country": "Mexico"
-    },
-    {
-      "pattern": "\\bireland\\b",
-      "country": "Ireland"
-    },
-    {
-      "pattern": "\\bswitzerland\\b",
-      "country": "Switzerland"
-    },
-    {
-      "pattern": "\\bsweden\\b",
-      "country": "Sweden"
-    },
-    {
-      "pattern": "\\bnorway\\b",
-      "country": "Norway"
-    },
-    {
-      "pattern": "\\bdenmark\\b",
-      "country": "Denmark"
-    },
-    {
-      "pattern": "\\bfinland\\b",
-      "country": "Finland"
-    },
-    {
-      "pattern": "\\bbelgium\\b",
-      "country": "Belgium"
-    },
-    {
-      "pattern": "\\baustria\\b",
-      "country": "Austria"
-    },
-    {
-      "pattern": "\\bpoland\\b",
-      "country": "Poland"
-    },
-    {
-      "pattern": "\\bukraine\\b",
-      "country": "Ukraine"
-    },
-    {
-      "pattern": "\\bromania\\b",
-      "country": "Romania"
-    },
-    {
-      "pattern": "\\bczechia\\b",
-      "country": "Czechia"
-    },
-    {
-      "pattern": "\\bczech republic\\b",
-      "country": "Czechia"
-    },
-    {
-      "pattern": "\\bhungary\\b",
-      "country": "Hungary"
-    },
-    {
-      "pattern": "\\bportugal\\b",
-      "country": "Portugal"
-    },
-    {
-      "pattern": "\\bgreece\\b",
-      "country": "Greece"
-    },
-    {
-      "pattern": "\\bisrael\\b",
-      "country": "Israel"
-    },
-    {
-      "pattern": "\\bsouth korea\\b",
-      "country": "South Korea"
-    },
-    {
-      "pattern": "\\btaiwan\\b",
-      "country": "Taiwan"
-    },
-    {
-      "pattern": "\\bhong kong\\b",
-      "country": "Hong Kong"
-    },
-    {
-      "pattern": "\\bnew zealand\\b",
-      "country": "New Zealand"
-    },
-    {
-      "pattern": "\\bsouth africa\\b",
-      "country": "South Africa"
-    },
-    {
-      "pattern": "\\bphilippines\\b",
-      "country": "Philippines"
-    },
-    {
-      "pattern": "\\bmalaysia\\b",
-      "country": "Malaysia"
-    },
-    {
-      "pattern": "\\bthailand\\b",
-      "country": "Thailand"
-    },
-    {
-      "pattern": "\\bvietnam\\b",
-      "country": "Vietnam"
-    },
-    {
-      "pattern": "\\bindonesia\\b",
-      "country": "Indonesia"
-    },
-    {
-      "pattern": "\\bturkey\\b",
-      "country": "Turkey"
-    },
-    {
-      "pattern": "\\brussia\\b",
-      "country": "Russia"
-    },
-    {
-      "pattern": "\\bkazakhstan\\b",
-      "country": "Kazakhstan"
-    },
-    {
-      "pattern": "\\buzbekistan\\b",
-      "country": "Uzbekistan"
-    },
-    {
-      "pattern": "\\bargentina\\b",
-      "country": "Argentina"
-    },
-    {
-      "pattern": "\\bchile\\b",
-      "country": "Chile"
-    },
-    {
-      "pattern": "\\bcolombia\\b",
-      "country": "Colombia"
-    },
-    {
-      "pattern": "\\bperu\\b",
-      "country": "Peru"
-    },
-    {
-      "pattern": "\\bvenezuela\\b",
-      "country": "Venezuela"
-    },
-    {
-      "pattern": "\\becuador\\b",
-      "country": "Ecuador"
-    },
-    {
-      "pattern": "\\buruguay\\b",
-      "country": "Uruguay"
-    },
-    {
-      "pattern": "\\bparaguay\\b",
-      "country": "Paraguay"
-    },
-    {
-      "pattern": "\\bbolivia\\b",
-      "country": "Bolivia"
-    },
-    {
-      "pattern": "\\bcosta rica\\b",
-      "country": "Costa Rica"
-    },
-    {
-      "pattern": "\\bguatemala\\b",
-      "country": "Guatemala"
-    },
-    {
-      "pattern": "\\bhonduras\\b",
-      "country": "Honduras"
-    },
-    {
-      "pattern": "\\bel salvador\\b",
-      "country": "El Salvador"
-    },
-    {
-      "pattern": "\\bnicaragua\\b",
-      "country": "Nicaragua"
-    },
-    {
-      "pattern": "\\bpanama\\b",
-      "country": "Panama"
-    },
-    {
-      "pattern": "\\bpuerto rico\\b",
-      "country": "Puerto Rico"
-    },
-    {
-      "pattern": "\\buae\\b",
-      "country": "United Arab Emirates"
-    },
-    {
-      "pattern": "\\bunited arab emirates\\b",
-      "country": "United Arab Emirates"
-    },
-    {
-      "pattern": "\\begypt\\b",
-      "country": "Egypt"
-    },
-    {
-      "pattern": "\\bnigeria\\b",
-      "country": "Nigeria"
-    },
-    {
-      "pattern": "\\bkenya\\b",
-      "country": "Kenya"
-    },
-    {
-      "pattern": "\\bmorocco\\b",
-      "country": "Morocco"
-    },
-    {
-      "pattern": "\\btunisia\\b",
-      "country": "Tunisia"
-    },
-    {
-      "pattern": "\\bethiopia\\b",
-      "country": "Ethiopia"
-    },
-    {
-      "pattern": "\\bsaudi arabia\\b",
-      "country": "Saudi Arabia"
-    },
-    {
-      "pattern": "\\bqatar\\b",
-      "country": "Qatar"
-    },
-    {
-      "pattern": "\\bkuwait\\b",
-      "country": "Kuwait"
-    },
-    {
-      "pattern": "\\bbahrain\\b",
-      "country": "Bahrain"
-    },
-    {
-      "pattern": "\\boman\\b",
-      "country": "Oman"
-    }
-  ],
-  "country_abbr_pattern_pairs": [
-    {
-      "pattern": "\\busa?\\b",
-      "country": "United States"
-    },
-    {
-      "pattern": "\\buk\\b",
-      "country": "United Kingdom"
-    },
-    {
-      "pattern": "\\bde\\b",
-      "country": "Germany"
-    },
-    {
-      "pattern": "\\bfr\\b",
-      "country": "France"
-    },
-    {
-      "pattern": "\\bau\\b",
-      "country": "Australia"
-    },
-    {
-      "pattern": "\\bjp\\b",
-      "country": "Japan"
-    },
-    {
-      "pattern": "\\bcn\\b",
-      "country": "China"
-    },
-    {
-      "pattern": "\\bsg\\b",
-      "country": "Singapore"
-    },
-    {
-      "pattern": "\\bnl\\b",
-      "country": "Netherlands"
-    },
-    {
-      "pattern": "\\bes\\b",
-      "country": "Spain"
-    },
-    {
-      "pattern": "\\bit\\b",
-      "country": "Italy"
-    },
-    {
-      "pattern": "\\bbr\\b",
-      "country": "Brazil"
-    },
-    {
-      "pattern": "\\bmx\\b",
-      "country": "Mexico"
-    },
-    {
-      "pattern": "\\bie\\b",
-      "country": "Ireland"
-    },
-    {
-      "pattern": "\\bch\\b",
-      "country": "Switzerland"
-    },
-    {
-      "pattern": "\\bse\\b",
-      "country": "Sweden"
-    },
-    {
-      "pattern": "\\bno\\b",
-      "country": "Norway"
-    },
-    {
-      "pattern": "\\bdk\\b",
-      "country": "Denmark"
-    },
-    {
-      "pattern": "\\bfi\\b",
-      "country": "Finland"
-    },
-    {
-      "pattern": "\\bbe\\b",
-      "country": "Belgium"
-    },
-    {
-      "pattern": "\\bat\\b",
-      "country": "Austria"
-    },
-    {
-      "pattern": "\\bpl\\b",
-      "country": "Poland"
-    },
-    {
-      "pattern": "\\bua\\b",
-      "country": "Ukraine"
-    },
-    {
-      "pattern": "\\bro\\b",
-      "country": "Romania"
-    },
-    {
-      "pattern": "\\bcz\\b",
-      "country": "Czechia"
-    },
-    {
-      "pattern": "\\bhu\\b",
-      "country": "Hungary"
-    },
-    {
-      "pattern": "\\bpt\\b",
-      "country": "Portugal"
-    },
-    {
-      "pattern": "\\bgr\\b",
-      "country": "Greece"
-    },
-    {
-      "pattern": "\\bil\\b",
-      "country": "Israel"
-    },
-    {
-      "pattern": "\\bkr\\b",
-      "country": "South Korea"
-    },
-    {
-      "pattern": "\\btw\\b",
-      "country": "Taiwan"
-    },
-    {
-      "pattern": "\\bhk\\b",
-      "country": "Hong Kong"
-    },
-    {
-      "pattern": "\\bnz\\b",
-      "country": "New Zealand"
-    },
-    {
-      "pattern": "\\bza\\b",
-      "country": "South Africa"
-    },
-    {
-      "pattern": "\\bae\\b",
-      "country": "United Arab Emirates"
-    },
-    {
-      "pattern": "\\bph\\b",
-      "country": "Philippines"
-    },
-    {
-      "pattern": "\\bmy\\b",
-      "country": "Malaysia"
-    },
-    {
-      "pattern": "\\bth\\b",
-      "country": "Thailand"
-    },
-    {
-      "pattern": "\\bvn\\b",
-      "country": "Vietnam"
-    },
-    {
-      "pattern": "\\bid\\b",
-      "country": "Indonesia"
-    },
-    {
-      "pattern": "\\btr\\b",
-      "country": "Turkey"
-    },
-    {
-      "pattern": "\\bru\\b",
-      "country": "Russia"
-    },
-    {
-      "pattern": "\\bkz\\b",
-      "country": "Kazakhstan"
-    },
-    {
-      "pattern": "\\buz\\b",
-      "country": "Uzbekistan"
-    },
-    {
-      "pattern": "\\bcl\\b",
-      "country": "Chile"
-    },
-    {
-      "pattern": "\\bpe\\b",
-      "country": "Peru"
-    },
-    {
-      "pattern": "\\bve\\b",
-      "country": "Venezuela"
-    },
-    {
-      "pattern": "\\bec\\b",
-      "country": "Ecuador"
-    },
-    {
-      "pattern": "\\buy\\b",
-      "country": "Uruguay"
-    },
-    {
-      "pattern": "\\bpy\\b",
-      "country": "Paraguay"
-    },
-    {
-      "pattern": "\\bbo\\b",
-      "country": "Bolivia"
-    },
-    {
-      "pattern": "\\bcr\\b",
-      "country": "Costa Rica"
-    },
-    {
-      "pattern": "\\bgt\\b",
-      "country": "Guatemala"
-    },
-    {
-      "pattern": "\\bhn\\b",
-      "country": "Honduras"
-    },
-    {
-      "pattern": "\\bsv\\b",
-      "country": "El Salvador"
-    },
-    {
-      "pattern": "\\bni\\b",
-      "country": "Nicaragua"
-    },
-    {
-      "pattern": "\\bpa\\b",
-      "country": "Panama"
-    },
-    {
-      "pattern": "\\bpr\\b",
-      "country": "Puerto Rico"
-    },
-    {
-      "pattern": "\\bee\\b",
-      "country": "Estonia"
-    },
-    {
-      "pattern": "\\beg\\b",
-      "country": "Egypt"
-    },
-    {
-      "pattern": "\\bke\\b",
-      "country": "Kenya"
-    },
-    {
-      "pattern": "\\blu\\b",
-      "country": "Luxembourg"
-    },
-    {
-      "pattern": "\\bng\\b",
-      "country": "Nigeria"
-    },
-    {
-      "pattern": "\\bsa\\b",
-      "country": "Saudi Arabia"
-    },
-    {
-      "pattern": "\\blv\\b",
-      "country": "Latvia"
-    },
-    {
-      "pattern": "\\blt\\b",
-      "country": "Lithuania"
-    },
-    {
-      "pattern": "\\bsi\\b",
-      "country": "Slovenia"
-    },
-    {
-      "pattern": "\\bbg\\b",
-      "country": "Bulgaria"
-    },
-    {
-      "pattern": "\\bhr\\b",
-      "country": "Croatia"
-    },
-    {
-      "pattern": "\\bba\\b",
-      "country": "Bosnia and Herzegovina"
-    },
-    {
-      "pattern": "\\bsk\\b",
-      "country": "Slovakia"
-    },
-    {
-      "pattern": "\\bcy\\b",
-      "country": "Cyprus"
-    }
-  ],
   "country_abbrev_full_match": {
     "us": "United States",
     "u.s": "United States",
@@ -2750,5 +2147,351 @@
     "oregon",
     "virginia",
     "washington"
-  ]
+  ],
+  "extra_countries": [
+    "Antigua and Barbuda",
+    "Aruba",
+    "Bahamas",
+    "Barbados",
+    "Bermuda",
+    "British Virgin Islands",
+    "Cayman Islands",
+    "Curaçao",
+    "Côte d'Ivoire",
+    "Democratic Republic of the Congo",
+    "Faroe Islands",
+    "French Polynesia",
+    "Gibraltar",
+    "Greenland",
+    "Guadeloupe",
+    "Guam",
+    "Guernsey",
+    "Hong Kong",
+    "Isle of Man",
+    "Jersey",
+    "Macau",
+    "Martinique",
+    "New Caledonia",
+    "Puerto Rico",
+    "Réunion",
+    "U.S. Virgin Islands"
+  ],
+  "iso2_countries": {
+    "AD": "Andorra",
+    "AE": "United Arab Emirates",
+    "AF": "Afghanistan",
+    "AG": "Antigua and Barbuda",
+    "AL": "Albania",
+    "AM": "Armenia",
+    "AO": "Angola",
+    "AR": "Argentina",
+    "AT": "Austria",
+    "AU": "Australia",
+    "AW": "Aruba",
+    "AZ": "Azerbaijan",
+    "BA": "Bosnia and Herzegovina",
+    "BB": "Barbados",
+    "BD": "Bangladesh",
+    "BE": "Belgium",
+    "BF": "Burkina Faso",
+    "BG": "Bulgaria",
+    "BH": "Bahrain",
+    "BI": "Burundi",
+    "BJ": "Benin",
+    "BM": "Bermuda",
+    "BN": "Brunei",
+    "BO": "Bolivia",
+    "BR": "Brazil",
+    "BS": "Bahamas",
+    "BT": "Bhutan",
+    "BW": "Botswana",
+    "BY": "Belarus",
+    "BZ": "Belize",
+    "CA": "Canada",
+    "CD": "Democratic Republic of the Congo",
+    "CF": "Central African Republic",
+    "CG": "Congo",
+    "CH": "Switzerland",
+    "CI": "Côte d'Ivoire",
+    "CL": "Chile",
+    "CM": "Cameroon",
+    "CN": "China",
+    "CO": "Colombia",
+    "CR": "Costa Rica",
+    "CU": "Cuba",
+    "CV": "Cape Verde",
+    "CW": "Curaçao",
+    "CY": "Cyprus",
+    "CZ": "Czechia",
+    "DE": "Germany",
+    "DJ": "Djibouti",
+    "DK": "Denmark",
+    "DM": "Dominica",
+    "DO": "Dominican Republic",
+    "DZ": "Algeria",
+    "EC": "Ecuador",
+    "EE": "Estonia",
+    "EG": "Egypt",
+    "ER": "Eritrea",
+    "ES": "Spain",
+    "ET": "Ethiopia",
+    "FI": "Finland",
+    "FJ": "Fiji",
+    "FM": "Micronesia",
+    "FO": "Faroe Islands",
+    "FR": "France",
+    "GA": "Gabon",
+    "GB": "United Kingdom",
+    "GD": "Grenada",
+    "GE": "Georgia",
+    "GG": "Guernsey",
+    "GH": "Ghana",
+    "GI": "Gibraltar",
+    "GL": "Greenland",
+    "GM": "Gambia",
+    "GN": "Guinea",
+    "GP": "Guadeloupe",
+    "GQ": "Equatorial Guinea",
+    "GR": "Greece",
+    "GT": "Guatemala",
+    "GU": "Guam",
+    "GW": "Guinea-Bissau",
+    "GY": "Guyana",
+    "HK": "Hong Kong",
+    "HN": "Honduras",
+    "HR": "Croatia",
+    "HT": "Haiti",
+    "HU": "Hungary",
+    "ID": "Indonesia",
+    "IE": "Ireland",
+    "IL": "Israel",
+    "IM": "Isle of Man",
+    "IN": "India",
+    "IQ": "Iraq",
+    "IR": "Iran",
+    "IS": "Iceland",
+    "IT": "Italy",
+    "JE": "Jersey",
+    "JM": "Jamaica",
+    "JO": "Jordan",
+    "JP": "Japan",
+    "KE": "Kenya",
+    "KG": "Kyrgyzstan",
+    "KH": "Cambodia",
+    "KI": "Kiribati",
+    "KM": "Comoros",
+    "KN": "Saint Kitts and Nevis",
+    "KP": "North Korea",
+    "KR": "South Korea",
+    "KW": "Kuwait",
+    "KY": "Cayman Islands",
+    "KZ": "Kazakhstan",
+    "LA": "Laos",
+    "LB": "Lebanon",
+    "LC": "Saint Lucia",
+    "LI": "Liechtenstein",
+    "LK": "Sri Lanka",
+    "LR": "Liberia",
+    "LS": "Lesotho",
+    "LT": "Lithuania",
+    "LU": "Luxembourg",
+    "LV": "Latvia",
+    "LY": "Libya",
+    "MA": "Morocco",
+    "MC": "Monaco",
+    "MD": "Moldova",
+    "ME": "Montenegro",
+    "MG": "Madagascar",
+    "MH": "Marshall Islands",
+    "MK": "North Macedonia",
+    "ML": "Mali",
+    "MM": "Myanmar",
+    "MN": "Mongolia",
+    "MO": "Macau",
+    "MQ": "Martinique",
+    "MR": "Mauritania",
+    "MT": "Malta",
+    "MU": "Mauritius",
+    "MV": "Maldives",
+    "MW": "Malawi",
+    "MX": "Mexico",
+    "MY": "Malaysia",
+    "MZ": "Mozambique",
+    "NA": "Namibia",
+    "NC": "New Caledonia",
+    "NE": "Niger",
+    "NG": "Nigeria",
+    "NI": "Nicaragua",
+    "NL": "Netherlands",
+    "NO": "Norway",
+    "NP": "Nepal",
+    "NR": "Nauru",
+    "NZ": "New Zealand",
+    "OM": "Oman",
+    "PA": "Panama",
+    "PE": "Peru",
+    "PF": "French Polynesia",
+    "PG": "Papua New Guinea",
+    "PH": "Philippines",
+    "PK": "Pakistan",
+    "PL": "Poland",
+    "PR": "Puerto Rico",
+    "PS": "Palestine",
+    "PT": "Portugal",
+    "PW": "Palau",
+    "PY": "Paraguay",
+    "QA": "Qatar",
+    "RE": "Réunion",
+    "RO": "Romania",
+    "RS": "Serbia",
+    "RU": "Russia",
+    "RW": "Rwanda",
+    "SA": "Saudi Arabia",
+    "SB": "Solomon Islands",
+    "SC": "Seychelles",
+    "SD": "Sudan",
+    "SE": "Sweden",
+    "SG": "Singapore",
+    "SI": "Slovenia",
+    "SK": "Slovakia",
+    "SL": "Sierra Leone",
+    "SM": "San Marino",
+    "SN": "Senegal",
+    "SO": "Somalia",
+    "SR": "Suriname",
+    "SS": "South Sudan",
+    "ST": "Sao Tome and Principe",
+    "SV": "El Salvador",
+    "SY": "Syria",
+    "SZ": "Eswatini",
+    "TD": "Chad",
+    "TG": "Togo",
+    "TH": "Thailand",
+    "TJ": "Tajikistan",
+    "TL": "Timor-Leste",
+    "TM": "Turkmenistan",
+    "TN": "Tunisia",
+    "TO": "Tonga",
+    "TR": "Turkey",
+    "TT": "Trinidad and Tobago",
+    "TV": "Tuvalu",
+    "TW": "Taiwan",
+    "TZ": "Tanzania",
+    "UA": "Ukraine",
+    "UG": "Uganda",
+    "US": "United States",
+    "UY": "Uruguay",
+    "UZ": "Uzbekistan",
+    "VA": "Vatican City",
+    "VC": "Saint Vincent and the Grenadines",
+    "VE": "Venezuela",
+    "VG": "British Virgin Islands",
+    "VI": "U.S. Virgin Islands",
+    "VN": "Vietnam",
+    "WS": "Samoa",
+    "XK": "Kosovo",
+    "YE": "Yemen",
+    "ZA": "South Africa",
+    "ZM": "Zambia",
+    "ZW": "Zimbabwe"
+  },
+  "country_name_aliases": {
+    "nederland": "Netherlands",
+    "holland": "Netherlands",
+    "the netherlands": "Netherlands",
+    "deutschland": "Germany",
+    "österreich": "Austria",
+    "osterreich": "Austria",
+    "schweiz": "Switzerland",
+    "suisse": "Switzerland",
+    "svizzera": "Switzerland",
+    "belgië": "Belgium",
+    "belgie": "Belgium",
+    "belgique": "Belgium",
+    "españa": "Spain",
+    "espana": "Spain",
+    "italia": "Italy",
+    "polska": "Poland",
+    "sverige": "Sweden",
+    "danmark": "Denmark",
+    "norge": "Norway",
+    "suomi": "Finland",
+    "éire": "Ireland",
+    "brasil": "Brazil",
+    "méxico": "Mexico",
+    "perú": "Peru",
+    "türkiye": "Turkey",
+    "turkiye": "Turkey",
+    "česko": "Czechia",
+    "česká republika": "Czechia",
+    "czech republic": "Czechia",
+    "magyarország": "Hungary",
+    "românia": "Romania",
+    "hrvatska": "Croatia",
+    "slovensko": "Slovakia",
+    "slovenija": "Slovenia",
+    "ελλάδα": "Greece",
+    "lietuva": "Lithuania",
+    "latvija": "Latvia",
+    "eesti": "Estonia",
+    "luxemburg": "Luxembourg",
+    "lëtzebuerg": "Luxembourg",
+    "macedonia": "North Macedonia",
+    "swaziland": "Eswatini",
+    "cabo verde": "Cape Verde",
+    "ivory coast": "Côte d'Ivoire",
+    "cote d'ivoire": "Côte d'Ivoire",
+    "dr congo": "Democratic Republic of the Congo",
+    "drc": "Democratic Republic of the Congo",
+    "congo (kinshasa)": "Democratic Republic of the Congo",
+    "republic of the congo": "Congo",
+    "congo (brazzaville)": "Congo",
+    "east timor": "Timor-Leste",
+    "burma": "Myanmar",
+    "viet nam": "Vietnam",
+    "lao pdr": "Laos",
+    "korea": "South Korea",
+    "korea, republic of": "South Korea",
+    "republic of korea": "South Korea",
+    "russian federation": "Russia",
+    "iran, islamic republic of": "Iran",
+    "syrian arab republic": "Syria",
+    "moldova, republic of": "Moldova",
+    "tanzania, united republic of": "Tanzania",
+    "bolivia, plurinational state of": "Bolivia",
+    "venezuela, bolivarian republic of": "Venezuela",
+    "taiwan, province of china": "Taiwan",
+    "hong kong sar": "Hong Kong",
+    "hong kong sar china": "Hong Kong",
+    "macao": "Macau",
+    "mainland china": "China",
+    "prc": "China",
+    "people's republic of china": "China",
+    "uae": "United Arab Emirates",
+    "ksa": "Saudi Arabia",
+    "great britain": "United Kingdom",
+    "england": "United Kingdom",
+    "scotland": "United Kingdom",
+    "wales": "United Kingdom",
+    "northern ireland": "United Kingdom",
+    "britain": "United Kingdom",
+    "uk": "United Kingdom",
+    "gb": "United Kingdom",
+    "us": "United States",
+    "usa": "United States",
+    "u.s": "United States",
+    "u.s.": "United States",
+    "u.s.a.": "United States",
+    "u.s.a": "United States",
+    "united states of america": "United States",
+    "america": "United States",
+    "vatican": "Vatican City",
+    "holy see": "Vatican City",
+    "palestinian territories": "Palestine",
+    "state of palestine": "Palestine",
+    "the bahamas": "Bahamas",
+    "the gambia": "Gambia",
+    "curacao": "Curaçao",
+    "reunion": "Réunion"
+  }
 }

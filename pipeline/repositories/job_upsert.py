@@ -36,6 +36,11 @@ def build_job_rows(jobs: list[JobSchema]) -> tuple[list[dict], list[dict]]:
                 "title": title,
                 "company": strip_control_chars(job.company) or "",
                 "location": strip_control_chars(job.location),
+                # Set only when the ATS sent a structured location; otherwise
+                # None, and cleanup derives them from ``location``.
+                "city": strip_control_chars(job.city),
+                "state": strip_control_chars(job.state),
+                "country": strip_control_chars(job.country),
                 "apply_url": strip_control_chars(job.apply_url) or "",
                 "description_text": description_text,
                 "description_embedding": job.description_embedding,
@@ -60,6 +65,7 @@ CHANGE_REASONS: tuple[str, ...] = (
     "title",
     "company",
     "location",
+    "location_fields",
     "description",
     "posted_at",
     "job_type",
@@ -71,6 +77,14 @@ _CHANGE_REASON_SQL: dict[str, str] = {
     "title": "old.id IS NOT NULL AND old.title IS DISTINCT FROM new.title",
     "company": "old.id IS NOT NULL AND old.company IS DISTINCT FROM new.company",
     "location": "old.id IS NOT NULL AND old.location IS DISTINCT FROM new.location",
+    # A structured location from the ATS was written. Rows without one only
+    # have their fields cleared by a ``location`` change, already counted
+    # there, so require a non-NULL new value to mirror the WHERE clause.
+    "location_fields": (
+        "old.id IS NOT NULL AND (new.city IS NOT NULL OR new.state IS NOT NULL OR new.country IS NOT NULL)"
+        " AND (old.city IS DISTINCT FROM new.city"
+        " OR old.state IS DISTINCT FROM new.state OR old.country IS DISTINCT FROM new.country)"
+    ),
     # Compare TOAST chunk ids when both values are out of line: an unchanged
     # description keeps its pointer (see the SET below), so this avoids
     # detoasting and comparing ~3 KB per written row. Inline values compare
@@ -118,6 +132,17 @@ def changed_only_job_upsert(rows: list[dict]):
     job_type_changed = Job.job_type.is_distinct_from(excluded.job_type)
     work_mode_changed = Job.work_mode.is_distinct_from(excluded.work_mode)
     reactivated = Job.is_active.is_not(True)
+    # The ATS sent a structured location: it is authoritative and replaces
+    # whatever cleanup derived. Without one, cleanup's values are kept unless
+    # the free-text location changed, which clears them for re-parsing.
+    has_source_location = or_(
+        excluded.city.is_not(None), excluded.state.is_not(None), excluded.country.is_not(None)
+    )
+    source_location_changed = has_source_location & or_(
+        Job.city.is_distinct_from(excluded.city),
+        Job.state.is_distinct_from(excluded.state),
+        Job.country.is_distinct_from(excluded.country),
+    )
     classification_input_changed = or_(title_changed, description_changed)
     # Legacy rows have no hash. Until they are touched by a material source
     # update, compare the embedded fields directly as a conservative fallback.
@@ -141,9 +166,9 @@ def changed_only_job_upsert(rows: list[dict]):
             "title": excluded.title,
             "company": excluded.company,
             "location": excluded.location,
-            "city": case((location_changed, None), else_=Job.city),
-            "state": case((location_changed, None), else_=Job.state),
-            "country": case((location_changed, None), else_=Job.country),
+            "city": case((has_source_location, excluded.city), (location_changed, None), else_=Job.city),
+            "state": case((has_source_location, excluded.state), (location_changed, None), else_=Job.state),
+            "country": case((has_source_location, excluded.country), (location_changed, None), else_=Job.country),
             # Keep the stored value when the text is unchanged. Assigning
             # excluded.description_text writes a fresh out-of-line TOAST copy
             # of an identical ~3 KB value on every row written for any other
@@ -190,6 +215,7 @@ def changed_only_job_upsert(rows: list[dict]):
             title_changed,
             company_changed,
             location_changed,
+            source_location_changed,
             description_changed,
             posted_at_changed,
             job_type_changed,

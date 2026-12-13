@@ -6,7 +6,17 @@
     "^distributed$",
     "^virtual$",
     "^telecommute$",
-    "^anywhere$"
+    "^anywhere$",
+    "^remote job$",
+    "^home ?office$",
+    "^werken op afstand$",
+    "^thuiswerken$",
+    "^poste à distance$",
+    "^télétravail$",
+    "^teletrabajo$",
+    "^remoto$",
+    "^fully remote$",
+    "^100% remote$"
   ],
   "location_overrides": {
     "mountain view": {"city": "Mountain View", "state": null, "country": "United States"},

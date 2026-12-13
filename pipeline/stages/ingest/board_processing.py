@@ -14,11 +14,13 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.board_snapshot import build_board_snapshot
+from pipeline.domain.schemas import JobSchema
 from pipeline.repositories.board_snapshots import (
     load_snapshot,
     persist_bootstrap_snapshot,
     reconcile_board,
 )
+from pipeline.stages.cleanup.location.source_fields import normalize_source_location
 from pipeline.stages.ingest.source_stream import BoardFetchResult
 from pipeline.stages.ingest.upsert import upsert_jobs
 
@@ -35,6 +37,19 @@ class IngestTotals:
     boards_unchanged: int = 0
     boards_incomplete: int = 0
     change_reasons: Counter[str] = field(default_factory=Counter)
+
+
+def with_source_location(job: JobSchema) -> JobSchema:
+    """Keep the ATS's structured location, normalized, or clear it for cleanup.
+
+    Fields that :func:`normalize_source_location` rejects are cleared so the
+    job is parsed from its free-text location like any other.
+    """
+    normalized = normalize_source_location(job.city, job.state, job.country)
+    city, state, country = normalized if normalized is not None else (None, None, None)
+    if (city, state, country) == (job.city, job.state, job.country):
+        return job
+    return job.model_copy(update={"city": city, "state": state, "country": country})
 
 
 def is_suspicious_board_drop(
@@ -161,7 +176,7 @@ async def process_ingest_board(
         totals.boards_incomplete += 1
         return 0
 
-    snapshot = build_board_snapshot(board.jobs)
+    snapshot = build_board_snapshot(with_source_location(job) for job in board.jobs)
     totals.total_fetched += len(board.jobs)
 
     if bootstrap:

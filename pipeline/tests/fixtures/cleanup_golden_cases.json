@@ -160,7 +160,7 @@
           "00000000-0000-0000-0000-000000000001": {"city": "San Francisco", "state": "California", "country": "United States"},
           "00000000-0000-0000-0000-000000000002": {"city": null, "state": null, "country": null},
           "00000000-0000-0000-0000-000000000003": {"city": "New York", "state": "New York", "country": "United States"},
-          "00000000-0000-0000-0000-000000000004": {"city": "Chicago", "state": "Illinois", "country": "Israel"},
+          "00000000-0000-0000-0000-000000000004": {"city": "Chicago", "state": "Illinois", "country": "United States"},
           "00000000-0000-0000-0000-000000000005": {"city": "London", "state": null, "country": "United Kingdom"},
           "00000000-0000-0000-0000-000000000006": {"city": "Somewhere", "state": null, "country": null}
         }
@@ -291,7 +291,7 @@
       },
       "expected": {
         "processed": 6,
-        "csv": "id,source,original_location,city,state,country,fix_source\r\n00000000-0000-0000-0000-000000000001,greenhouse,\"San Francisco, CA\",San Francisco,California,United States,location_string\r\n00000000-0000-0000-0000-000000000002,greenhouse,Remote,,,,location_string\r\n00000000-0000-0000-0000-000000000003,lever,\"New York, NY\",New York,New York,United States,location_string\r\n00000000-0000-0000-0000-000000000004,ashby,\"Chicago, IL\",Chicago,Illinois,Israel,location_string\r\n00000000-0000-0000-0000-000000000005,greenhouse,\"London, UK\",London,,United Kingdom,location_string\r\n00000000-0000-0000-0000-000000000006,lever,Somewhere,Somewhere,,,location_string\r\n",
+        "csv": "id,source,original_location,city,state,country,fix_source\r\n00000000-0000-0000-0000-000000000001,greenhouse,\"San Francisco, CA\",San Francisco,California,United States,location_string\r\n00000000-0000-0000-0000-000000000002,greenhouse,Remote,,,,location_string\r\n00000000-0000-0000-0000-000000000003,lever,\"New York, NY\",New York,New York,United States,location_string\r\n00000000-0000-0000-0000-000000000004,ashby,\"Chicago, IL\",Chicago,Illinois,United States,location_string\r\n00000000-0000-0000-0000-000000000005,greenhouse,\"London, UK\",London,,United Kingdom,location_string\r\n00000000-0000-0000-0000-000000000006,lever,Somewhere,Somewhere,,,location_string\r\n",
         "expected_pagination_calls": [
           {"last_id": null, "limit": 5000, "returned_count": 2, "returned_ids": ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"]},
           {"last_id": "00000000-0000-0000-0000-000000000002", "limit": 5000, "returned_count": 2, "returned_ids": ["00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000004"]},

@@ -69,8 +69,12 @@ def test_detect_remote(
         ("London", (["London"], False)),
         ("Austin, TX", (["Austin", "TX"], False)),
         ("Toronto, ON, Canada", (["Toronto", "ON", "Canada"], False)),
-        ("London; Paris", (["London"], False)),
+        # Multi-location strings are reduced to one place by _first_location
+        # before splitting; commas still split.
         ("Austin, TX, Remote", (["Austin", "TX"], True)),
+        ("On Site, Palo Alto, California", (["Palo Alto", "California"], False)),
+        ("Berlin, Germany (Hybrid)", (["Berlin", "Germany"], False)),
+        ("Hybrid - Berlin", (["Berlin"], False)),
     ],
 )
 def test_split_and_clean_parts(location: str, expected: tuple[list[str], bool]) -> None:
@@ -102,7 +106,7 @@ def test_parse_one_part(
     [
         ("California", "Washington", None, (None, None, "United States")),
         ("123 Main St Springfield", "IL", None, ("Springfield", "Illinois", None)),
-        ("Austin", "TX", None, ("Austin", "Texas", None)),
+        ("Austin", "TX", None, ("Austin", "Texas", "United States")),
         ("London", "UK", None, ("London", None, "United Kingdom")),
         ("Remote", "Hybrid", None, (None, None, None)),
     ],

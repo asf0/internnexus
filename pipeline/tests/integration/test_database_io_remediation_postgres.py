@@ -998,3 +998,110 @@ async def test_classify_stops_resending_a_rejected_job_until_its_text_changes(po
     changed = _job(apply_url, title=title, description="A rewritten posting the model cannot map.", job_category=None)
     await upsert_jobs(postgres_session, [changed], sync_id=uuid4(), batch_size=10)
     assert await failures() == 0
+
+
+async def _location(session, fingerprint: str):
+    return (
+        await session.execute(
+            text("SELECT city, state, country, xmin::text AS xmin FROM jobs WHERE fingerprint = :fingerprint"),
+            {"fingerprint": fingerprint},
+        )
+    ).one()
+
+
+@pytest.mark.asyncio
+async def test_source_location_is_stored_and_replaces_parsed_values(postgres_session) -> None:
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    plain = _job(apply_url, description="Location test job.", location="Denver, CO")
+    fingerprint = fingerprint_for(plain)
+    await upsert_jobs(postgres_session, [plain], sync_id=uuid4(), batch_size=10)
+    # Cleanup parsed the free text.
+    await postgres_session.execute(
+        text("UPDATE jobs SET city = 'Denver', state = 'Colorado', country = 'Colombia' WHERE fingerprint = :f"),
+        {"f": fingerprint},
+    )
+    await postgres_session.commit()
+
+    located = _job(
+        apply_url,
+        description=plain.description_text,
+        location="Denver, CO",
+        city="Denver",
+        state="Colorado",
+        country="United States",
+    )
+    stats = await upsert_jobs(postgres_session, [located], sync_id=uuid4(), batch_size=10)
+    stored = await _location(postgres_session, fingerprint)
+
+    assert stats.changed == 1
+    assert stats.change_reasons["location_fields"] == 1
+    assert (stored.city, stored.state, stored.country) == ("Denver", "Colorado", "United States")
+
+    # The same source location again writes nothing.
+    again = await upsert_jobs(postgres_session, [located], sync_id=uuid4(), batch_size=10)
+    assert again.changed == 0
+    assert (await _location(postgres_session, fingerprint)).xmin == stored.xmin
+
+
+@pytest.mark.asyncio
+async def test_parsed_location_survives_a_source_without_one(postgres_session) -> None:
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    original = _job(apply_url, description="Location test job.", location="Berlin, Germany")
+    fingerprint = fingerprint_for(original)
+    await upsert_jobs(postgres_session, [original], sync_id=uuid4(), batch_size=10)
+    await postgres_session.execute(
+        text("UPDATE jobs SET city = 'Berlin', country = 'Germany' WHERE fingerprint = :f"),
+        {"f": fingerprint},
+    )
+    await postgres_session.commit()
+
+    retitled = _job(apply_url, description=original.description_text, location="Berlin, Germany", title="Renamed")
+    await upsert_jobs(postgres_session, [retitled], sync_id=uuid4(), batch_size=10)
+    kept = await _location(postgres_session, fingerprint)
+
+    moved = _job(apply_url, description=original.description_text, location="Munich, Germany", title="Renamed")
+    await upsert_jobs(postgres_session, [moved], sync_id=uuid4(), batch_size=10)
+    cleared = await _location(postgres_session, fingerprint)
+
+    assert (kept.city, kept.state, kept.country) == ("Berlin", None, "Germany")
+    # A changed free-text location clears the parsed values for re-parsing.
+    assert (cleared.city, cleared.state, cleared.country) == (None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_sql_normalizer_leaves_ats_location_alone(postgres_session) -> None:
+    # Ingest and the cleanup SQL normalizer apply the same rules, so values
+    # ingest stored are never rewritten (and written back on the next change).
+    from pipeline.stages.cleanup.location.source_fields import normalize_source_location
+    from pipeline.stages.cleanup.normalizer import _normalize_existing_states
+
+    fields = [
+        ("Guwahati", "Assam", "in"),
+        ("New York", "NY", "us"),
+        ("Delhi", None, "in"),
+        ("bangalore", "KA", "in"),
+        ("Victoria", "BC", "ca"),
+        ("Washington", "DC", "us"),
+        ("Utrecht", "Utrecht", "Nederland"),
+    ]
+    stored = {}
+    for city, state, country in fields:
+        normalized = normalize_source_location(city, state, country)
+        assert normalized is not None
+        job = _job(
+            f"https://example.invalid/io-test/{uuid4()}",
+            description="Normalizer test job.",
+            source="smartrecruiters",
+            location=f"{city}, {state}, {country}",
+            city=normalized[0],
+            state=normalized[1],
+            country=normalized[2],
+        )
+        await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+        stored[fingerprint_for(job)] = normalized
+
+    await _normalize_existing_states(postgres_session)
+
+    for fingerprint, expected in stored.items():
+        row = await _location(postgres_session, fingerprint)
+        assert (row.city, row.state, row.country) == expected
