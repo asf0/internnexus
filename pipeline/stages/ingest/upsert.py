@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain import JobSchema
-from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
+from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.stages.ingest.deduplication import deduplicate_jobs
 from pipeline.infra.models import PipelineJobSighting
 from pipeline.infra.job_cache import invalidate_job_detail_cache
@@ -25,9 +26,14 @@ logger = logging.getLogger(__name__)
 class UpsertStats:
     seen: int = 0
     changed: int = 0
+    change_reasons: Counter[str] = field(default_factory=Counter)
 
     def __add__(self, other: UpsertStats) -> UpsertStats:
-        return UpsertStats(seen=self.seen + other.seen, changed=self.changed + other.changed)
+        return UpsertStats(
+            seen=self.seen + other.seen,
+            changed=self.changed + other.changed,
+            change_reasons=self.change_reasons + other.change_reasons,
+        )
 
 
 async def upsert_jobs(
@@ -68,7 +74,9 @@ async def upsert_jobs(
         try:
             await db.execute(sightings_stmt)
             result = await db.execute(changed_only_job_upsert(rows))
-            changed_ids = [row[0] for row in result.fetchall()]
+            returned = result.fetchall()
+            changed_ids = [row[0] for row in returned]
+            change_reasons = count_change_reasons(returned)
             changed = len(changed_ids)
             await db.commit()
         except Exception:
@@ -79,7 +87,7 @@ async def upsert_jobs(
 
         db.expunge_all()
         await asyncio.sleep(0)
-        totals += UpsertStats(seen=len(rows), changed=changed)
+        totals += UpsertStats(seen=len(rows), changed=changed, change_reasons=change_reasons)
         logger.info(
             "Upserted batch %d: seen=%d changed=%d unchanged=%d",
             i // batch_size + 1,

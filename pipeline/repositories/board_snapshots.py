@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import exists, select, update
@@ -11,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.board_snapshot import BoardSnapshot, canonical_json
-from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
+from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.repositories.job_text_sql import rowcount as _rowcount
 from pipeline.infra.models import Job, JobBoardSnapshot, JobSource, PipelineSyncState
 from pipeline.infra.job_cache import invalidate_job_detail_cache
@@ -32,6 +33,7 @@ class BoardReconcileStats:
     changed: int = 0
     deactivated: int = 0
     snapshot_changed: bool = False
+    change_reasons: Counter[str] = field(default_factory=Counter)
 
 
 def _snapshot_upsert(
@@ -185,13 +187,16 @@ async def reconcile_board(
     changed = 0
     deactivated = 0
     changed_ids = []
+    change_reasons: Counter[str] = Counter()
     try:
         for start in range(0, len(changed_fingerprints), batch_size):
             fingerprints = changed_fingerprints[start : start + batch_size]
             jobs = [snapshot.jobs_by_fingerprint[value] for value in fingerprints]
             rows, _ = build_job_rows(jobs)
             result = await session.execute(changed_only_job_upsert(rows))
-            ids = [row[0] for row in result.fetchall()]
+            returned = result.fetchall()
+            ids = [row[0] for row in returned]
+            change_reasons += count_change_reasons(returned)
             changed_ids.extend(ids)
             changed += len(ids)
 
@@ -241,4 +246,5 @@ async def reconcile_board(
         changed=changed,
         deactivated=deactivated,
         snapshot_changed=True,
+        change_reasons=change_reasons,
     )
