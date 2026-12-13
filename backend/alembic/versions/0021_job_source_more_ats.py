@@ -6,8 +6,8 @@ so each runs in an autocommit block; ``IF NOT EXISTS`` makes a re-run safe.
 Downgrade is a no-op: PostgreSQL cannot drop an enum value without rebuilding
 the type and every column that uses it, and an unused value is harmless.
 
-Revision ID: 0020_job_source_more_ats
-Revises: 0019_maintenance_state
+Revision ID: 0021_job_source_more_ats
+Revises: 0020_board_last_verified_at
 Create Date: 2026-12-13 00:00:00.000000
 """
 
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0020_job_source_more_ats"
-down_revision: str | None = "0019_maintenance_state"
+revision: str = "0021_job_source_more_ats"
+down_revision: str | None = "0020_board_last_verified_at"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

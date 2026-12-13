@@ -1,4 +1,4 @@
-"""Structure checks for the 0020_job_source_more_ats migration."""
+"""Structure checks for the 0021_job_source_more_ats migration."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from internnexus_core.jobs import JobSource
 
 from tests.paths import ALEMBIC_VERSIONS
 
-_MIGRATION_PATH = ALEMBIC_VERSIONS / "0020_job_source_more_ats.py"
+_MIGRATION_PATH = ALEMBIC_VERSIONS / "0021_job_source_more_ats.py"
 
 
 def _load():
-    spec = importlib.util.spec_from_file_location("migration_0020", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0021", _MIGRATION_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -21,17 +21,17 @@ def _load():
 
 def test_revision_chain() -> None:
     module = _load()
-    assert module.revision == "0020_job_source_more_ats"
-    assert module.down_revision == "0019_maintenance_state"
+    assert module.revision == "0021_job_source_more_ats"
+    assert module.down_revision == "0020_board_last_verified_at"
 
 
-def test_migration_is_the_only_successor_of_0019() -> None:
+def test_migration_is_the_only_successor_of_0020() -> None:
     successors = [
         path.name
         for path in ALEMBIC_VERSIONS.glob("*.py")
-        if 'down_revision: str | None = "0019_maintenance_state"' in path.read_text()
+        if 'down_revision: str | None = "0020_board_last_verified_at"' in path.read_text()
     ]
-    assert successors == ["0020_job_source_more_ats.py"]
+    assert successors == ["0021_job_source_more_ats.py"]
 
 
 def test_database_enum_covers_every_core_job_source() -> None:
