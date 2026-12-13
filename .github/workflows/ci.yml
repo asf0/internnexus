@@ -336,7 +336,21 @@ jobs:
 
             - name: Validate MCP entry point
               if: github.event_name == 'pull_request'
-              run: docker run --rm --entrypoint internnexus-mcp "${IMAGE_PREFIX}/backend:${GITHUB_SHA}" --help
+              # Settings load at import time, so the CLI needs placeholder config to start.
+              env:
+                  POSTGRES_DB: ci
+                  POSTGRES_USER: ci
+                  POSTGRES_PASSWORD: ci-only
+                  POSTGRES_HOST: 127.0.0.1
+                  POSTGRES_PORT: "5432"
+                  EMBEDDING_MODEL: ci
+                  OPENAI_BASE_URL: http://127.0.0.1:8080/v1
+                  AUTH_SECRET: test-auth-secret-that-is-at-least-32-chars
+              run: |
+                  docker run --rm \
+                    -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_HOST -e POSTGRES_PORT \
+                    -e EMBEDDING_MODEL -e OPENAI_BASE_URL -e AUTH_SECRET \
+                    --entrypoint internnexus-mcp "${IMAGE_PREFIX}/backend:${GITHUB_SHA}" --help
 
             - name: Build pipeline image
               uses: docker/build-push-action@v7
