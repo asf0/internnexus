@@ -272,6 +272,51 @@ async def test_title_change_preserves_embedding_skip_markers_and_invalidates_cat
 
 
 @pytest.mark.asyncio
+async def test_title_change_clears_permanent_embedding_error(postgres_session) -> None:
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    original = _job(
+        apply_url,
+        description="A stable description whose embedding the provider rejected.",
+    )
+    fingerprint = fingerprint_for(original)
+    await upsert_jobs(postgres_session, [original], sync_id=uuid4(), batch_size=10)
+    await postgres_session.execute(
+        text(
+            """
+            UPDATE jobs
+            SET embedding_skip_reason = 'embedding_permanent_error',
+                embedding_skipped_at = now()
+            WHERE fingerprint = :fingerprint
+            """
+        ),
+        {"fingerprint": fingerprint},
+    )
+    await postgres_session.commit()
+
+    changed = _job(
+        apply_url,
+        description=original.description_text,
+        title="Renamed Embedding Intern",
+    )
+    await upsert_jobs(postgres_session, [changed], sync_id=uuid4(), batch_size=10)
+    row = (
+        await postgres_session.execute(
+            text(
+                """
+                SELECT embedding_skip_reason, embedding_skipped_at
+                FROM jobs
+                WHERE fingerprint = :fingerprint
+                """
+            ),
+            {"fingerprint": fingerprint},
+        )
+    ).one()
+
+    assert row.embedding_skip_reason is None
+    assert row.embedding_skipped_at is None
+
+
+@pytest.mark.asyncio
 async def test_reactivation_and_nullable_material_field_changes(postgres_session) -> None:
     apply_url = f"https://example.invalid/io-test/{uuid4()}"
     original = _job(

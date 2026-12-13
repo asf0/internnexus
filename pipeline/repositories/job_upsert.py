@@ -126,6 +126,14 @@ def changed_only_job_upsert(rows: list[dict]):
         & Job.embedding_input_hash.is_distinct_from(excluded.embedding_input_hash),
         Job.embedding_input_hash.is_(None) & classification_input_changed,
     )
+    # empty_text and too_short are judged on the description alone, so a
+    # title-only change keeps them. embedding_permanent_error (the provider
+    # rejected the embedded text, which includes the title) is cleared on any
+    # embedded-text change. Literal mirrors stages.embeddings.batch_embedder.
+    skip_marker_stale = or_(
+        description_changed,
+        embedding_input_changed & (Job.embedding_skip_reason == "embedding_permanent_error"),
+    )
 
     return stmt.on_conflict_do_update(
         index_elements=[Job.fingerprint],
@@ -157,11 +165,11 @@ def changed_only_job_upsert(rows: list[dict]):
                 else_=Job.description_embedding,
             ),
             "embedding_skip_reason": case(
-                (embedding_input_changed, None),
+                (skip_marker_stale, None),
                 else_=Job.embedding_skip_reason,
             ),
             "embedding_skipped_at": case(
-                (embedding_input_changed, None),
+                (skip_marker_stale, None),
                 else_=Job.embedding_skipped_at,
             ),
             "job_category": case(
