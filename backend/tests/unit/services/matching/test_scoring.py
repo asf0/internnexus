@@ -124,3 +124,29 @@ async def test_rank_matches_casts_both_vectors_to_halfvec_for_hnsw():
     sql = str(db.statements[1].compile(dialect=postgresql.dialect()))
     assert "jobs.description_embedding" in sql
     assert "CAST(%(param_2)s AS HALFVEC(1024))" in sql
+
+
+@pytest.mark.asyncio
+async def test_rank_matches_enables_iterative_hnsw_scan_before_the_query():
+    class _Result:
+        def tuples(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Db:
+        def __init__(self):
+            self.statements = []
+
+        async def execute(self, statement):
+            self.statements.append(statement)
+            return _Result()
+
+    db = _Db()
+    await rank_matches(db, resume_embedding=[0.1] * 1024, resume_text="Python backend", min_score=0.0)
+
+    settings_sql = str(db.statements[0])
+    # Transaction-local (is_local = true), so pooled connections are unaffected.
+    assert "set_config('hnsw.iterative_scan', 'relaxed_order', true)" in settings_sql
+    assert "set_config('hnsw.ef_search', '100', true)" in settings_sql
