@@ -57,11 +57,11 @@ def test_latest_single_job_rejection_aliases_map_to_existing_categories():
 
 def test_latest_pipeline_rejection_aliases_map_to_existing_categories():
     assert get_canonical_category("agriculture") == "operations"
-    assert get_canonical_category("automotive") == "operations"
+    assert get_canonical_category("automotive") == "skilled_trades"
     assert get_canonical_category("community_service") == "operations"
     assert get_canonical_category("human_engineering") == "hr"
     assert get_canonical_category("people_ops") == "hr"
-    assert get_canonical_category("retail") == "operations"
+    assert get_canonical_category("retail") == "retail"
     assert get_canonical_category("sports") == "operations"
     assert get_canonical_category("surveying") == "construction"
 
@@ -92,3 +92,44 @@ def test_category_mapping_json_targets_valid_canonical_categories():
         alias: target for alias, target in CATEGORY_MAPPING.items() if target is not None and target not in canonical
     }
     assert invalid_targets == {}
+
+
+def test_v2_categories_are_canonical():
+    for slug in ("skilled_trades", "retail", "ai_data_training"):
+        assert get_canonical_category(slug) == slug
+
+
+def test_v2_aliases_route_to_new_categories():
+    assert get_canonical_category("ai_trainer") == "ai_data_training"
+    # Without the explicit alias, the "_training" suffix rule would send this to education.
+    assert get_canonical_category("ai_training") == "ai_data_training"
+    assert get_canonical_category("data_labeling") == "ai_data_training"
+    assert get_canonical_category("maintenance_technician") == "skilled_trades"
+    assert get_canonical_category("electrician") == "skilled_trades"
+    # Without the explicit alias, the "_sales" suffix rule would send this to sales.
+    assert get_canonical_category("retail_sales") == "retail"
+    assert get_canonical_category("driver") == "logistics_supply_chain"
+
+
+def test_v2_aliases_route_through_suffix_rules():
+    assert get_canonical_category("retail_manager") == "retail"
+    assert get_canonical_category("maintenance_manager") == "skilled_trades"
+    assert get_canonical_category("ai_data_training_us") == "ai_data_training"
+
+
+def test_short_v2_aliases_do_not_capture_engineering_slugs():
+    # "driver" and "maintenance" are logistics/trades aliases; the suffix rule
+    # would otherwise send device-driver and maintenance *engineering* there too.
+    assert get_canonical_category("driver_development") == "software_engineering"
+    assert get_canonical_category("driver_engineering") == "software_engineering"
+    assert get_canonical_category("maintenance_engineering") == "hardware_engineering"
+    assert get_canonical_category("field_service_engineering") == "hardware_engineering"
+
+
+def test_old_aliases_agree_with_v2_definitions():
+    assert get_canonical_category("welder") == "skilled_trades"
+    assert get_canonical_category("production_workforce") == "skilled_trades"
+    assert get_canonical_category("store_operations") == "retail"
+    assert get_canonical_category("ai_testing") == "ai_data_training"
+    assert get_canonical_category("translation_quality_rater") == "ai_data_training"
+    assert get_canonical_category("environmental_health_and_safety") == "operations"

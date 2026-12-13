@@ -62,12 +62,12 @@ def test_extract_canonical_category_rejects_unmappable_text():
 def test_map_category_strict_handles_common_short_aliases():
     assert _map_category_strict("sre") == "software_engineering"
     assert _map_category_strict("hrbp") == "hr"
-    assert _map_category_strict("welder") == "construction"
+    assert _map_category_strict("welder") == "skilled_trades"
     assert _map_category_strict("roofing") == "construction"
 
 
 def test_map_category_strict_handles_recent_rejection_aliases():
-    assert _map_category_strict("store_operations") == "operations"
+    assert _map_category_strict("store_operations") == "retail"
     assert _map_category_strict("trade_marketing") == "marketing"
     assert _map_category_strict("security_consulting") == "security"
     assert _map_category_strict("operationsfinance") == "finance"
@@ -152,6 +152,6 @@ def test_map_category_strict_handles_latest_rejection_tail_aliases():
     assert _map_category_strict("finance_specialist") == "finance"
     assert _map_category_strict("finance_accounting") == "finance"
     assert _map_category_strict("automotive_service_manager") == "operations"
-    assert _map_category_strict("maintenance_management") == "operations"
+    assert _map_category_strict("maintenance_management") == "skilled_trades"
     assert _map_category_strict("growth_analysis") == "marketing"
     assert _map_category_strict("voice_coaching") == "education"
