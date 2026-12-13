@@ -13,14 +13,14 @@
 
 Try the live app to search internships, apply filters, and test resume-based job matching.
 
-InternNexus aggregates internship opportunities from multiple job boards (Greenhouse, Lever, Ashby) and provides intelligent filtering, categorization, visa sponsorship search, and AI-powered resume matching.
+InternNexus aggregates internship opportunities from multiple job boards (Greenhouse, Lever, Ashby, Recruitee, Workable, Rippling, SmartRecruiters) and provides intelligent filtering, categorization, visa sponsorship search, and AI-powered resume matching.
 
 ---
 
 ## ✨ Features
 
 - **15,000+ Jobs** from 145+ companies
-- **Multi-Source Aggregation**: Greenhouse, Lever, Ashby
+- **Multi-Source Aggregation**: Greenhouse, Lever (US and EU), Ashby, Recruitee, Workable, Rippling, SmartRecruiters
 - **Hybrid Search**: Keyword + semantic (vector) search combined for best results
 - **Boolean Search**: Advanced syntax (`AND`, `OR`, `NOT`, `"exact"`, `field:value`)
 - **AI-Powered Matching**: Resume-to-job matching using local LLM embeddings
@@ -44,6 +44,8 @@ InternNexus aggregates internship opportunities from multiple job boards (Greenh
                │        External Services    │
                │  OpenAI-compatible embeddings │
                │  Greenhouse / Lever / Ashby │
+               │  Recruitee / Workable /     │
+               │  Rippling / SmartRecruiters │
                └─────────────────────────────┘
 
 ```
@@ -165,7 +167,8 @@ The ingestion system runs 5 sequential steps:
 
 Company discovery is retired. The ATS slug roster is now a curated file read from
 `$DISCOVERY_OUTPUT_DIR/discovered_companies.json`, and it is the only source of
-Ashby slugs — see `pipeline/README.md` for the data flow.
+Ashby, EU Lever, Recruitee, Workable, Rippling and SmartRecruiters slugs — see
+`pipeline/README.md` for the data flow.
 
 ```bash
 # Run from pipeline/

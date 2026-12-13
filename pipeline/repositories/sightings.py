@@ -78,8 +78,11 @@ async def get_previous_successful_source_counts(
         if payload.get("sync_skipped_reasons"):
             continue
         raw_completeness = payload.get("source_complete")
+        # A source missing from an older run's payload was not configured yet,
+        # so it cannot have been incomplete; treating it as incomplete would
+        # discard all history (and the drop guards) whenever a source is added.
         if isinstance(raw_completeness, dict) and not all(
-            bool(raw_completeness.get(source, False)) for source in SYNC_SOURCES
+            bool(raw_completeness.get(source, True)) for source in SYNC_SOURCES
         ):
             continue
         raw_counts = payload.get("source_counts")

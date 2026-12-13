@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 
-SYNC_SOURCES = ("greenhouse", "lever", "ashby")
+SYNC_SOURCES = ("greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters")
 
 
 @dataclass
@@ -66,6 +66,10 @@ class IngestResult:
     boards_incomplete: int = 0
     # Why rows were written this run (see repositories.job_upsert.CHANGE_REASONS).
     change_reasons: dict[str, int] = field(default_factory=dict)
+    # Sources that had at least one slug configured this run. ``None`` (a
+    # context persisted before this was recorded) means "assume all", which
+    # keeps the bootstrap hand-over as strict as before.
+    configured_sources: tuple[str, ...] | None = None
 
     @classmethod
     def empty(cls, sync_id: UUID) -> IngestResult:
@@ -93,6 +97,7 @@ class IngestResult:
             "boards_unchanged": self.boards_unchanged,
             "boards_incomplete": self.boards_incomplete,
             "change_reasons": dict(self.change_reasons),
+            "configured_sources": list(self.configured_sources) if self.configured_sources is not None else None,
         }
 
     @classmethod
@@ -109,6 +114,8 @@ class IngestResult:
                 fetch_error_counts={
                     source: int((value.get("fetch_error_counts") or {}).get(source, 0)) for source in SYNC_SOURCES
                 },
+                # Missing keys stay incomplete: resuming a context persisted by
+                # older code must not deactivate jobs of sources it never fetched.
                 source_complete={
                     source: bool((value.get("source_complete") or {}).get(source, False)) for source in SYNC_SOURCES
                 },
@@ -121,6 +128,13 @@ class IngestResult:
                 boards_unchanged=int(value.get("boards_unchanged", 0)),
                 boards_incomplete=int(value.get("boards_incomplete", 0)),
                 change_reasons=_parse_change_reasons(value.get("change_reasons")),
+                configured_sources=_parse_configured_sources(value.get("configured_sources")),
             )
         except (TypeError, ValueError):
             return None
+
+
+def _parse_configured_sources(raw: object) -> tuple[str, ...] | None:
+    if not isinstance(raw, list):
+        return None
+    return tuple(source for source in SYNC_SOURCES if source in raw)

@@ -115,7 +115,12 @@ async def check_job_apis() -> HealthCheckResult:
     endpoints: dict[str, tuple[str, dict[str, str] | None, set[int]]] = {
         "greenhouse": (f"{settings.greenhouse_api_url.rstrip('/')}/example/jobs", None, {200, 404}),
         "lever": (f"{settings.lever_api_url.rstrip('/')}/bluesight", {"mode": "json"}, {200, 404}),
+        "lever_eu": (f"{settings.lever_eu_api_url.rstrip('/')}/bluesight", {"mode": "json"}, {200, 404}),
         "ashby": (f"{settings.ashby_api_url.rstrip('/')}/example", None, {200, 404}),
+        "recruitee": (settings.recruitee_api_url.format(slug="example"), None, {200, 404}),
+        "workable": (f"{settings.workable_api_url}/example", None, {200, 404}),
+        "rippling": (f"{settings.rippling_api_url}/example/jobs", None, {200, 404}),
+        "smartrecruiters": (f"{settings.smartrecruiters_api_url}/example/postings", {"limit": "1"}, {200, 404}),
         "simplify_intern": (settings.simplify_jobs_intern_url, None, {200}),
         "simplify_new_grad": (settings.simplify_jobs_new_grad_url, None, {200}),
     }

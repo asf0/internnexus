@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 
 from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 from pipeline.domain import JobSchema
-from pipeline.domain.sync_result import IngestResult, SourceFetchStats
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
 from pipeline.stages.ingest.upsert import upsert_jobs
 from internnexus_core.text import embedding_input_hash
@@ -48,7 +48,7 @@ def test_sync_safety_rejects_incomplete_source_before_mutation() -> None:
         total_fetched=100,
         source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
         fetch_error_counts={"greenhouse": 0, "lever": 1, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": False, "ashby": True},
+        source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
     )
 
     assessment = _assess_sync_safety(
@@ -69,7 +69,7 @@ def test_sync_safety_accepts_complete_plausible_run() -> None:
         total_fetched=270_000,
         source_counts={"greenhouse": 90_000, "lever": 90_000, "ashby": 90_000},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
     )
 
     assessment = _assess_sync_safety(
@@ -129,7 +129,7 @@ def test_sync_safety_rejects_large_per_source_drop() -> None:
         total_fetched=190_000,
         source_counts={"greenhouse": 10_000, "lever": 90_000, "ashby": 90_000},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
     )
 
     assessment = _assess_sync_safety(
@@ -203,6 +203,7 @@ def _bootstrap_ingest(**overrides) -> IngestResult:
         fetch_error_counts={"greenhouse": 550, "lever": 134, "ashby": 242},
         source_complete={"greenhouse": False, "lever": False, "ashby": False},
         snapshot_bootstrap=True,
+        configured_sources=("greenhouse", "lever", "ashby"),
     )
     values.update(overrides)
     return IngestResult(**values)
@@ -458,3 +459,31 @@ async def test_dry_run_or_failed_sweep_keeps_allow_large_sweep(monkeypatch) -> N
     monkeypatch.setattr(sync_safety_module, "sweep_orphaned_jobs", _boom)
     await runner.sweep_orphans(None)
     assert runner.allow_large_sweep is True
+
+
+def _configured_blockers(**overrides) -> list[str]:
+    ingest = _bootstrap_ingest(boards_fetched=1000, boards_incomplete=0, **overrides)
+    assessment = SyncSafetyAssessment(
+        safe=False,
+        reasons=(),
+        stale_count=0,
+        source_counts=ingest.source_counts,
+        previous_source_counts=None,
+    )
+    return bootstrap_handover_blockers(ingest, assessment, min_board_coverage=0.8)
+
+
+def test_unconfigured_source_does_not_block_hand_over() -> None:
+    assert _configured_blockers() == []
+
+
+def test_configured_source_without_jobs_blocks_hand_over() -> None:
+    assert _configured_blockers(configured_sources=("greenhouse", "lever", "ashby", "workable")) == [
+        "no jobs fetched from: workable"
+    ]
+
+
+def test_context_without_configured_sources_stays_strict() -> None:
+    assert _configured_blockers(configured_sources=None) == [
+        "no jobs fetched from: " + ", ".join(sorted(set(SYNC_SOURCES) - {"greenhouse", "lever", "ashby"}))
+    ]

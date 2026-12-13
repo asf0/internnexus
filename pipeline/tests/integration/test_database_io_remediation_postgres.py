@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.job_identity import fingerprint_for
-from pipeline.domain.sync_result import IngestResult
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.stages.ingest.upsert import upsert_jobs
 from pipeline.repositories import LocationUpdate
 from pipeline.repositories.sightings import (
@@ -532,7 +532,7 @@ async def test_sighting_retention_preserves_resumable_runs_and_skips_unsafe_base
         ).scalars()
     )
 
-    assert baseline == safe_counts
+    assert baseline == {**dict.fromkeys(SYNC_SOURCES, 0), **safe_counts}
     assert pruned == 1
     assert running_sync in remaining_syncs
     assert abandoned_sync not in remaining_syncs
@@ -657,9 +657,9 @@ async def test_incomplete_source_run_performs_no_stale_mutation(
     ingest = IngestResult(
         sync_id=sync_id,
         total_fetched=1,
-        source_counts={"greenhouse": 1, "lever": 0, "ashby": 0},
-        fetch_error_counts={"greenhouse": 0, "lever": 1, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": False, "ashby": True},
+        source_counts={**dict.fromkeys(SYNC_SOURCES, 0), "greenhouse": 1},
+        fetch_error_counts={**dict.fromkeys(SYNC_SOURCES, 0), "lever": 1},
+        source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
         jobs_changed=1,
     )
     _use_borrowed_session(monkeypatch, postgres_session)
@@ -688,9 +688,9 @@ async def test_failed_post_ingest_run_resumes_with_same_sightings(
     ingest = IngestResult(
         sync_id=sync_id,
         total_fetched=1,
-        source_counts={"greenhouse": 1, "lever": 0, "ashby": 0},
-        fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_counts={**dict.fromkeys(SYNC_SOURCES, 0), "greenhouse": 1},
+        fetch_error_counts=dict.fromkeys(SYNC_SOURCES, 0),
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
         jobs_changed=1,
     )
     await upsert_jobs(postgres_session, [job], sync_id=sync_id, batch_size=10)

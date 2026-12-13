@@ -116,7 +116,7 @@ def _make_fake_client_class(
     """Return a fake source client class that replays per-slug returns/exceptions."""
 
     class _FakeClient:
-        def __init__(self, _timeout_seconds: float = 20.0) -> None:
+        def __init__(self, _timeout_seconds: float = 20.0, **_kwargs: object) -> None:
             self.closed = False
             clients.append(self)
 
@@ -342,6 +342,7 @@ async def test_ingest_golden_scenario(
 
     monkeypatch.setattr(ingest_core, "get_greenhouse_slugs", lambda: scenario["slugs"]["greenhouse"])
     monkeypatch.setattr(ingest_core, "get_lever_slugs", lambda: scenario["slugs"]["lever"])
+    monkeypatch.setattr(ingest_core, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(ingest_core, "get_ashby_slugs", lambda: scenario["slugs"]["ashby"])
 
     result = await ingest_core.fetch_and_ingest_streamed(

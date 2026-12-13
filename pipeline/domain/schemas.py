@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, field_validator
 
 
-JobSource = Literal["greenhouse", "lever", "ashby", "manual"]
+JobSource = Literal["greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters", "manual"]
 JobType = Literal["internship", "full_time", "part_time"]
 WorkMode = Literal["remote", "hybrid", "on_site"]
 

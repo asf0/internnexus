@@ -23,7 +23,7 @@ from pipeline.infra.models import JobSource as OrmJobSource
 
 
 def test_job_schema_accepts_only_database_sources() -> None:
-    for source in ("greenhouse", "lever", "ashby", "manual"):
+    for source in ("greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters", "manual"):
         job = JobSchema(
             source=source,
             title="Software Engineer",
@@ -86,7 +86,7 @@ def test_job_schema_accepted_sources_convert_to_orm_enum() -> None:
 @pytest.mark.parametrize(
     ("domain_literal", "core_enum", "expected_size"),
     [
-        (DomainJobSource, CoreJobSource, 4),
+        (DomainJobSource, CoreJobSource, 8),
         (DomainJobType, CoreJobType, 3),
         (DomainWorkMode, CoreWorkMode, 3),
     ],
