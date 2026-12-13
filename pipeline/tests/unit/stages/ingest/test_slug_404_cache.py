@@ -27,7 +27,7 @@ def test_load_slug_404_cache_missing_file_returns_empty(
     temp_dir: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(ingest_core, "SLUG_404_CACHE_PATH", temp_dir / "slug_404_cache.json")
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
     assert _load_slug_404_cache() == {}
 
 
@@ -37,7 +37,7 @@ def test_load_slug_404_cache_corrupt_json_returns_empty(
 ) -> None:
     corrupt = temp_dir / "slug_404_cache.json"
     corrupt.write_text("not json", encoding="utf-8")
-    monkeypatch.setattr(ingest_core, "SLUG_404_CACHE_PATH", corrupt)
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
     assert _load_slug_404_cache() == {}
 
 
@@ -50,7 +50,7 @@ def test_load_slug_404_cache_invalid_values_are_ignored(
         json.dumps({"greenhouse": {"valid": 12345.0, "invalid": "not-a-number"}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(ingest_core, "SLUG_404_CACHE_PATH", cache_file)
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
     result = _load_slug_404_cache()
     assert "greenhouse" in result
     assert "valid" in result["greenhouse"]
@@ -95,7 +95,7 @@ def test_slug_cache_atomic_write_saves_target_and_cleans_tmp(
     monkeypatch,
 ) -> None:
     cache_file = temp_dir / "slug_404_cache.json"
-    monkeypatch.setattr(ingest_core, "SLUG_404_CACHE_PATH", cache_file)
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
     cache = {"greenhouse": {"slug": 12345.0}}
 
     _save_slug_404_cache(cache)
@@ -110,10 +110,27 @@ def test_slug_cache_load_after_atomic_write_round_trips(
     monkeypatch,
 ) -> None:
     cache_file = temp_dir / "slug_404_cache.json"
-    monkeypatch.setattr(ingest_core, "SLUG_404_CACHE_PATH", cache_file)
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
     cache = {"greenhouse": {"slug": 12345.0}}
 
     _save_slug_404_cache(cache)
     loaded = _load_slug_404_cache()
 
     assert loaded == {"greenhouse": {"slug": 12345.0}}
+
+
+def test_slug_cache_path_follows_data_dir(temp_dir: Path, monkeypatch) -> None:
+    """The cache must live on the persistent data volume, not inside the image."""
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
+    assert ingest_core.slug_404_cache_path() == temp_dir / "slug_404_cache.json"
+
+
+def test_slug_cache_save_failure_is_logged_as_warning(temp_dir: Path, monkeypatch, caplog) -> None:
+    blocker = temp_dir / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("DATA_DIR", str(blocker))
+
+    with caplog.at_level("WARNING", logger=ingest_core.__name__):
+        _save_slug_404_cache({"greenhouse": {"slug": 1.0}})
+
+    assert any("Failed to save slug 404 cache" in r.message for r in caplog.records)

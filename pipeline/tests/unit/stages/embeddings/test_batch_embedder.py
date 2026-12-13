@@ -30,12 +30,21 @@ def test_embedding_candidate_sql_strips_code_fence_markers():
 
 
 @pytest.mark.asyncio
-async def test_process_batch_marks_too_short_jobs_as_embedding_skipped():
+async def test_process_batch_marks_too_short_jobs_as_embedding_skipped(monkeypatch, tmp_path):
     """Too-short jobs get a skip marker via a single multi-row UPDATE.
 
     Asserts against the real compiled statement rather than a stubbed `update()`,
     so the test stays honest about the SQL actually sent.
     """
+    # Keep the skipped-jobs log out of the real logs directory.
+    monkeypatch.setattr(
+        batch_embedder,
+        "get_config",
+        lambda: SimpleNamespace(
+            embeddings=SimpleNamespace(api_batch_size=32),
+            logging=SimpleNamespace(logs_dir=tmp_path),
+        ),
+    )
     updates = []
     commits = 0
 

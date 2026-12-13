@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
-from pipeline.tests.paths import WORKSPACE_ROOT
 from pathlib import Path
+
+import pytest
 
 from pipeline.infra.settings import Settings
 from pipeline.infra.pipeline_config import LoggingConfig
 
 
-def test_logging_config_default_preserves_existing_absolute_location() -> None:
-    expected = WORKSPACE_ROOT / "logs"
-    assert LoggingConfig().logs_dir == expected
+def test_logging_config_default_lives_under_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    assert LoggingConfig().logs_dir == (tmp_path / "logs").resolve()
 
 
-def test_logging_config_relative_override_uses_deterministic_base() -> None:
-    base = WORKSPACE_ROOT
-    assert LoggingConfig(logs_dir=Path("var/pipeline-logs")).logs_dir == (base / "var" / "pipeline-logs")
+def test_logging_config_relative_override_resolves_against_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    assert LoggingConfig(logs_dir=Path("var/pipeline-logs")).logs_dir == (tmp_path / "var" / "pipeline-logs").resolve()
 
 
 def test_logging_config_preserves_absolute_override(tmp_path: Path) -> None:
