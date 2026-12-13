@@ -105,20 +105,184 @@ async def test_embedding_candidate_selection_is_limited_to_active_jobs():
     assert "jobs.posted_at >=" in sql
 
 
+class _SavepointDb:
+    """Minimal AsyncSession double supporting begin_nested/commit/expunge_all."""
+
+    def __init__(self):
+        self.commits = 0
+        self.savepoints_rolled_back = 0
+
+    def begin_nested(self):
+        db = self
+
+        class _Ctx:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                if exc_type is not None:
+                    db.savepoints_rolled_back += 1
+                return False
+
+        return _Ctx()
+
+    async def commit(self):
+        self.commits += 1
+
+    def expunge_all(self):
+        return None
+
+
+def _jobs(n):
+    return [
+        SimpleNamespace(
+            id=uuid4(),
+            company="Acme",
+            title=f"T{i}",
+            description_text=f"A sufficiently detailed role description number {i} for embedding.",
+        )
+        for i in range(n)
+    ]
+
+
+def _config(monkeypatch, size=32):
+    monkeypatch.setattr(
+        batch_embedder,
+        "get_config",
+        lambda: SimpleNamespace(embeddings=SimpleNamespace(api_batch_size=size)),
+    )
+
+
 @pytest.mark.asyncio
-async def test_embedding_write_is_guarded_against_stale_or_inactive_jobs(monkeypatch):
+async def test_permanent_batch_failure_isolates_bad_item_and_marks_skip(monkeypatch):
+    from internnexus_core.embedding import EmbeddingError
+
+    _config(monkeypatch)
+    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: None)
+    jobs = _jobs(4)
+    texts = [j.description_text for j in jobs]
+    bad = texts[2]
+    calls = []
+
+    async def _embed_many(batch, *, batch_size):
+        calls.append(list(batch))
+        if bad in batch:
+            raise EmbeddingError("input too long", retryable=False)
+        return [[0.1] * 3 for _ in batch]
+
     statements = []
 
-    class _Db:
+    class _Db(_SavepointDb):
+        async def execute(self, statement):
+            statements.append(statement)
+            return SimpleNamespace(rowcount=3 if len(statements) == 1 else 1)
+
+    db = _Db()
+    success, errors, failed = await batch_embedder._embed_and_save(
+        db, jobs, texts, SimpleNamespace(embed_many=_embed_many), 1, 0
+    )
+
+    assert success == 3
+    assert errors == 1
+    assert failed == []
+    assert calls[0] == texts  # whole batch first, then one call per item
+    assert [c for c in calls[1:]] == [[t] for t in texts]
+    skip_sql = statements[-1].compile(dialect=postgresql.dialect())
+    assert batch_embedder.SKIP_REASON_PERMANENT_ERROR in skip_sql.params.values()
+    assert jobs[2].id in skip_sql.params.values()
+    assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_wide_permanent_failure_does_not_mark_skip(monkeypatch):
+    """A bad API key / model (401/404 are non-retryable) must not skip healthy jobs forever."""
+    from internnexus_core.embedding import EmbeddingError
+
+    _config(monkeypatch)
+    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: None)
+    jobs = _jobs(4)
+    texts = [j.description_text for j in jobs]
+
+    async def _embed_many(batch, *, batch_size):
+        raise EmbeddingError("OpenAI-compatible API request failed. Status: 401.", retryable=False)
+
+    statements = []
+
+    class _Db(_SavepointDb):
         async def execute(self, statement):
             statements.append(statement)
             return SimpleNamespace(rowcount=0)
 
-        async def commit(self):
-            return None
+    db = _Db()
+    success, errors, failed = await batch_embedder._embed_and_save(
+        db, jobs, texts, SimpleNamespace(embed_many=_embed_many), 1, 0
+    )
 
-        def expunge_all(self):
-            return None
+    assert success == 0
+    assert errors == 4
+    assert statements == []  # no embedding write and, crucially, no skip marker
+
+
+@pytest.mark.asyncio
+async def test_retryable_failure_is_not_isolated_or_skipped(monkeypatch):
+    from internnexus_core.embedding import RateLimitError
+
+    _config(monkeypatch)
+    jobs = _jobs(3)
+    calls = []
+
+    async def _embed_many(batch, *, batch_size):
+        calls.append(list(batch))
+        raise RateLimitError("429")
+
+    db = _SavepointDb()
+    db.execute = None  # no DB writes expected
+    success, errors, failed = await batch_embedder._embed_and_save(
+        db, jobs, [j.description_text for j in jobs], SimpleNamespace(embed_many=_embed_many), 1, 0
+    )
+
+    assert (success, errors) == (0, 0)
+    assert {job_id for job_id, _ in failed} == {j.id for j in jobs}
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_db_failure_loses_only_that_sub_batch(monkeypatch):
+    _config(monkeypatch, size=2)
+    jobs = _jobs(4)
+
+    async def _embed_many(batch, *, batch_size):
+        return [[0.1] * 3 for _ in batch]
+
+    class _Db(_SavepointDb):
+        n = 0
+
+        async def execute(self, statement):
+            self.n += 1
+            if self.n == 1:
+                raise RuntimeError("deadlock")
+            return SimpleNamespace(rowcount=2)
+
+    db = _Db()
+    success, errors, failed = await batch_embedder._embed_and_save(
+        db, jobs, [j.description_text for j in jobs], SimpleNamespace(embed_many=_embed_many), 1, 0
+    )
+
+    assert success == 2
+    assert errors == 2
+    assert failed == []  # a DB error is not a retryable embedding error
+    assert db.savepoints_rolled_back == 1
+    assert db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_embedding_write_is_guarded_against_stale_or_inactive_jobs(monkeypatch):
+    statements = []
+
+    class _Db(_SavepointDb):
+        async def execute(self, statement):
+            statements.append(statement)
+            return SimpleNamespace(rowcount=0)
 
     async def _embed_many(_texts, *, batch_size):
         return [[0.1, 0.2, 0.3]]

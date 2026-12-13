@@ -34,7 +34,7 @@ async def get_sighting_counts(session: AsyncSession, sync_id: UUID) -> dict[str,
 
 
 async def count_stale_jobs(session: AsyncSession, sync_id: UUID) -> int:
-    """Count every non-manual row that the synchronization could remove."""
+    """Count active non-manual rows that the synchronization could deactivate."""
     seen = (
         select(PipelineJobSighting.fingerprint)
         .where(
@@ -47,6 +47,7 @@ async def count_stale_jobs(session: AsyncSession, sync_id: UUID) -> int:
         select(func.count())
         .select_from(Job)
         .where(
+            Job.is_active.is_(True),
             Job.source != JobSource.manual,
             ~seen,
         )

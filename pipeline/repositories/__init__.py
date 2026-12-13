@@ -31,6 +31,9 @@ class LocationUpdate:
     state: str | None
     country: str | None
     is_remote: bool
+    # Location string the new values were parsed from. When set, the write only
+    # applies if the row still has this location (ingest may have changed it).
+    expected_location: str | None = None
 
 
 class JobRepository(Protocol):

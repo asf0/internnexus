@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Table, bindparam, func, select, update
 
 from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.models import Job
@@ -142,22 +142,45 @@ class SQLAlchemyJobRepository:
         if not updates:
             return 0
 
-        # Convert LocationUpdate objects to dicts for bulk update
-        update_mappings = [
-            {
-                "id": update.job_id,
-                "city": update.city,
-                "state": update.state,
-                "country": update.country,
-            }
-            for update in updates
-        ]
+        # Updates carrying the location they were parsed from only apply while
+        # the row still has that location: ingest nulls city/state/country when
+        # the location changes, and cleanup may run concurrently with it.
+        guarded = [u for u in updates if u.expected_location is not None]
+        unguarded = [u for u in updates if u.expected_location is None]
 
-        await self._session.execute(
-            update(Job),
-            update_mappings,
-            execution_options={"synchronize_session": False},
-        )
+        if unguarded:
+            await self._session.execute(
+                update(Job),
+                [
+                    {"id": u.job_id, "city": u.city, "state": u.state, "country": u.country}
+                    for u in unguarded
+                ],
+                execution_options={"synchronize_session": False},
+            )
+        if guarded:
+            table = cast(Table, Job.__table__)
+            await self._session.execute(
+                update(table)
+                .where(
+                    table.c.id == bindparam("b_id"),
+                    table.c.location == bindparam("b_location"),
+                )
+                .values(
+                    city=bindparam("b_city"),
+                    state=bindparam("b_state"),
+                    country=bindparam("b_country"),
+                ),
+                [
+                    {
+                        "b_id": u.job_id,
+                        "b_location": u.expected_location,
+                        "b_city": u.city,
+                        "b_state": u.state,
+                        "b_country": u.country,
+                    }
+                    for u in guarded
+                ],
+            )
         await self._session.commit()
         await invalidate_job_detail_cache(update.job_id for update in updates)
 

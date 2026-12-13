@@ -129,7 +129,10 @@ async def _batched_sync_op(
         if changed_ids and commit:
             await invalidate_job_detail_cache(changed_ids)
         total += n
-        if n < batch_size:
+        # FOR UPDATE SKIP LOCKED can return fewer than batch_size rows while
+        # more remain, so only an empty batch ends the loop. A batch that
+        # makes no progress (rows perpetually locked) is an empty batch.
+        if n == 0:
             break
     return total
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
+from pipeline.infra.pipeline_config import get_config
 from pipeline.stages.ingest.fetch_one import SlugFetchError, fetch_one
 from pipeline.stages.ingest.slug_cooldown import (
     load_slug_404_cache,
@@ -115,13 +116,26 @@ async def fetch_source_jobs_streamed(
     not_found_cooldown_hours: int,
     run_id: str | None = None,
     stats: SourceFetchStats | None = None,
+    not_found_source_ratio: float | None = None,
+    not_found_source_min_slugs: int | None = None,
 ) -> AsyncIterator[BoardFetchResult]:
     """Fetch one source concurrently while preserving company-board boundaries.
 
     Each yielded result is authoritative only for its own slug. This lets the
     snapshot reconciler retain an old board on transient failure without forcing
     writes for every other board in the source.
+
+    Newly confirmed 404 retirements are held back until the whole source has
+    been fetched. If more than ``not_found_source_ratio`` of the source's slugs
+    404ed this run (a provider-wide outage or API change, not isolated board
+    closures), none of them is retired: they are downgraded to ordinary
+    first-404 cooldown entries and the source is marked incomplete.
     """
+    ingest_config = get_config().ingest
+    if not_found_source_ratio is None:
+        not_found_source_ratio = ingest_config.not_found_source_ratio
+    if not_found_source_min_slugs is None:
+        not_found_source_min_slugs = ingest_config.not_found_source_min_slugs
     stats = stats or SourceFetchStats(source=source_name.lower(), configured_slugs=len(slugs))
     now_ts = time.time()
     slug_404_cache = load_slug_404_cache()
@@ -154,12 +168,20 @@ async def fetch_source_jobs_streamed(
             run_id=run_id,
         )
 
+    fresh_404_count = 0
+    deferred_confirmed: list[SlugFetchError] = []
+
     for i in range(0, len(active_slugs), chunk_size):
         batch_slugs = active_slugs[i : i + chunk_size]
         results = await asyncio.gather(*[_fetch_one(slug) for slug in batch_slugs])
         for slug, (source_jobs, error) in zip(batch_slugs, results, strict=True):
             if error is not None:
                 fetch_errors.append(error)
+                if error.get("status_code") == 404:
+                    fresh_404_count += 1
+                if error.get("error_type") == "http_404_confirmed":
+                    deferred_confirmed.append(error)
+                    continue
                 stats.record_error(error.get("error_type", "unknown"))
             stats.jobs_fetched += len(source_jobs)
             yield BoardFetchResult(
@@ -169,6 +191,31 @@ async def fetch_source_jobs_streamed(
                 error=error,
             )
         del results
+
+    # Slugs still in first-404 cooldown count as 404s (their expiries are
+    # staggered, so a run can see only part of an outage as expired); slugs
+    # already confirmed retired are excluded from the base.
+    considered = len(slugs) - len(retired_slugs)
+    not_found_total = fresh_404_count + transient_suppressed_count
+    source_wide_404 = considered >= not_found_source_min_slugs and not_found_total > considered * not_found_source_ratio
+    if source_wide_404 and deferred_confirmed:
+        logger.error(
+            "%s: %d/%d slugs returned 404 this run; treating source as incomplete "
+            "and not retiring any slug. If this repeats every run, the provider is not "
+            "down: prune dead slugs from the curated roster or raise "
+            "ingest.not_found_source_ratio",
+            source_name,
+            not_found_total,
+            considered,
+        )
+    for error in deferred_confirmed:
+        if source_wide_404:
+            # Undo the confirmation so these slugs are rechecked after cooldown.
+            slug = error["slug"]
+            source_cache[slug] = abs(source_cache.get(slug, error.get("cooldown_until", 0.0)))
+            error["error_type"] = "http_404"
+        stats.record_error(error["error_type"])
+        yield BoardFetchResult(source=source_name.lower(), slug=error["slug"], jobs=[], error=error)
 
     slug_404_cache = prune_slug_404_cache(slug_404_cache)
     save_slug_404_cache(slug_404_cache)

@@ -240,3 +240,52 @@ async def test_openai_compatible_request_uses_configured_timeout(monkeypatch):
     await service._embed_openai_compatible_impl("software engineer intern")
 
     assert [call[2] for call in calls] == [180.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        RateLimitError("429", retry_after=None),
+        EmbeddingError("timeout", retryable=True),
+        EmbeddingError("5xx", retryable=True),
+    ],
+)
+async def test_transient_batch_failure_does_not_fall_back_to_per_item(error):
+    calls: list[list[str]] = []
+
+    async def _no_sleep(_delay: float) -> None:
+        return None
+
+    service = QueryEmbeddingService(sleep=_no_sleep)
+
+    async def _once(texts):
+        calls.append(list(texts))
+        raise error
+
+    service._embed_openai_compatible_many_once = _once  # type: ignore[method-assign]
+
+    with pytest.raises(type(error)):
+        await service.embed_many(["a", "b", "c"], batch_size=3)
+
+    # Only the 3 attempts of the single batch request; no per-text requests.
+    assert calls == [["a", "b", "c"]] * 3
+
+
+@pytest.mark.asyncio
+async def test_permanent_batch_failure_still_falls_back_to_per_item():
+    calls: list[list[str]] = []
+
+    service = QueryEmbeddingService()
+
+    async def _once(texts):
+        calls.append(list(texts))
+        if len(texts) > 1:
+            raise EmbeddingError("bad request", retryable=False)
+        return [[0.0] * 1024]
+
+    service._embed_openai_compatible_many_once = _once  # type: ignore[method-assign]
+
+    result = await service.embed_many(["a", "b"], batch_size=2)
+    assert len(result) == 2
+    assert calls == [["a", "b"], ["a"], ["b"]]

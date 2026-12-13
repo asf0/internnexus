@@ -206,6 +206,7 @@ async def reconcile_board(
                 .where(
                     Job.fingerprint.in_(fingerprints),
                     Job.is_active.is_(True),
+                    Job.source != JobSource.manual,
                     other_board_guard,
                 )
                 .values(is_active=False)

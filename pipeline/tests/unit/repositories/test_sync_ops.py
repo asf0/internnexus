@@ -48,8 +48,8 @@ class _FakeSession:
         if self._fail_first_with is not None and self._call_index == 0:
             self._call_index += 1
             raise self._fail_first_with
-        idx = min(self._call_index, len(self._batch_counts) - 1)
-        count = self._batch_counts[idx]
+        # Once the scripted batches are exhausted the table is drained.
+        count = self._batch_counts[self._call_index] if self._call_index < len(self._batch_counts) else 0
         self._call_index += 1
         return _FakeResult(count)
 
@@ -72,16 +72,32 @@ class TestBatchedSyncOp:
         session = _FakeSession([100])
         total = await _batched_sync_op(session, "SELECT 1", batch_size=5000)
         assert total == 100
-        assert len(session.executed_sql) == 1
-        assert session.commits == 1
+        # A short batch does not end the loop (SKIP LOCKED); the empty one does.
+        assert len(session.executed_sql) == 2
+        assert session.commits == 2
 
     @pytest.mark.asyncio
     async def test_multi_batch_when_exceeding_limit(self):
         session = _FakeSession([5000, 5000, 100])
         total = await _batched_sync_op(session, "SELECT 1", batch_size=5000)
         assert total == 10100
-        assert len(session.executed_sql) == 3
-        assert session.commits == 3
+        assert len(session.executed_sql) == 4
+        assert session.commits == 4
+
+    @pytest.mark.asyncio
+    async def test_short_batch_does_not_stop_loop_early(self):
+        # SKIP LOCKED can return < batch_size while unlocked rows remain.
+        session = _FakeSession([30, 50, 20])
+        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
+        assert total == 100
+        assert len(session.executed_sql) == 4
+
+    @pytest.mark.asyncio
+    async def test_no_progress_batch_terminates(self):
+        session = _FakeSession([5, 0, 7])
+        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
+        assert total == 5
+        assert len(session.executed_sql) == 2
 
     @pytest.mark.asyncio
     async def test_no_commit_when_commit_false(self):
@@ -122,7 +138,7 @@ class TestBatchedSyncOp:
         )
 
         assert total == 140
-        assert session.executed_params == [{"n": 100}, {"n": 100}]
+        assert session.executed_params == [{"n": 100}] * 3
 
     @pytest.mark.asyncio
     async def test_extra_params_passed_through(self):
