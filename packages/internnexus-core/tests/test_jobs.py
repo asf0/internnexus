@@ -10,10 +10,14 @@ class TestJobSource:
         assert JobSource.greenhouse.value == "greenhouse"
         assert JobSource.lever.value == "lever"
         assert JobSource.ashby.value == "ashby"
+        assert JobSource.recruitee.value == "recruitee"
+        assert JobSource.workable.value == "workable"
+        assert JobSource.rippling.value == "rippling"
+        assert JobSource.smartrecruiters.value == "smartrecruiters"
         assert JobSource.manual.value == "manual"
 
     def test_count(self):
-        assert len(JobSource) == 4
+        assert len(JobSource) == 8
 
     def test_value_construction(self):
         assert JobSource("greenhouse") is JobSource.greenhouse

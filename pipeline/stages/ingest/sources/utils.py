@@ -77,3 +77,8 @@ def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "
     if any(p in combined for p in ["on-site", "onsite", "in-office"]):
         return "on_site"
     return None
+
+
+def join_location(*parts: str | None) -> str:
+    """Join non-empty location parts with ", " (e.g. city, region, country)."""
+    return ", ".join(part.strip() for part in parts if part and part.strip())

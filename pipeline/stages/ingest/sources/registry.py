@@ -55,10 +55,43 @@ def get_greenhouse_slugs() -> list[str]:
 
 
 def get_lever_slugs() -> list[str]:
-    """Get Lever slugs."""
-    discovered = load_roster().get("lever", [])
+    """Get Lever slugs served by the US API.
+
+    Excludes anything listed under ``lever_eu``: an explicit EU entry wins over
+    both the curated US list and the guessed common slugs, since a board lives
+    in exactly one Lever data centre and is fetched once per run.
+    """
+    roster = load_roster()
+    eu = {slug.lower() for slug in roster.get("lever_eu", []) if isinstance(slug, str)}
+    discovered = roster.get("lever", [])
+    overlap = sorted(slug for slug in discovered if slug.lower() in eu)
+    if overlap:
+        logger.warning("Lever slugs listed under both lever and lever_eu, using EU: %s", ", ".join(overlap))
     common = load_common_companies()
-    return sorted(set(discovered + common))
+    return sorted({slug for slug in discovered + common if slug.lower() not in eu})
+
+
+def get_lever_eu_slugs() -> list[str]:
+    """Get Lever slugs hosted in Lever's EU data centre (``jobs.eu.lever.co``).
+
+    These boards 404 on the US API, so they live under their own roster key and
+    are removed from ``get_lever_slugs``. Case variants collapse to one entry.
+    """
+    return get_roster_slugs("lever_eu")
+
+
+def get_roster_slugs(roster_key: str) -> list[str]:
+    """Get a source's slugs straight from its roster key, without common slugs.
+
+    Used for sources added after the original three. Like Ashby, their board
+    slugs rarely match generic company names, so the shared common-slug list
+    would only add 404s. Case variants collapse to one entry.
+    """
+    unique: dict[str, str] = {}
+    for slug in load_roster().get(roster_key, []):
+        if isinstance(slug, str) and slug.strip():
+            unique.setdefault(slug.strip().lower(), slug.strip())
+    return sorted(unique.values())
 
 
 def get_ashby_slugs() -> list[str]:

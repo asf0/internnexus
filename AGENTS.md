@@ -153,7 +153,8 @@ cd frontend && pnpm run lint && pnpm test
 - Pipeline step order is defined once, in `pipeline/runtime/step_order.py`. Company
   discovery was retired; the ATS slug roster is now a curated file read by
   `stages/ingest/sources/registry.py` from `$DISCOVERY_OUTPUT_DIR`. It is the only
-  source of Ashby slugs, so do not remove that loader.
+  source of Ashby, EU Lever, Recruitee, Workable, Rippling and SmartRecruiters
+  slugs, so do not remove that loader.
 - Never resolve a path from `__file__` in `pipeline/`; import it from
   `pipeline/infra/paths.py` (tests use `pipeline/tests/paths.py`). Depth-based
   path expressions break silently when a file moves.

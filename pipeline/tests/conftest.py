@@ -1,6 +1,10 @@
 import importlib.util
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 
@@ -35,3 +39,27 @@ def pytest_configure(config):
             "Fixture generated. Run tests without --generate-location-fixture.",
             returncode=0,
         )
+
+
+# -- Fake HTTP layer for ATS adapter tests: routes GETs by URL. --
+
+#: route(url, params) -> (status, json payload)
+Router = Callable[[str, dict[str, Any] | None], tuple[int, Any]]
+
+
+@pytest.fixture
+def fake_http() -> Iterator[Callable[[Router], MagicMock]]:
+    """Patch the core httpx.Client; call the fixture with a router to install it."""
+    with patch("internnexus_core.ats.httpx.Client") as client_class:
+        http = MagicMock()
+        client_class.return_value = http
+
+        def install(router: Router) -> MagicMock:
+            def get(url: str, params: dict[str, Any] | None = None) -> httpx.Response:
+                status, payload = router(url, params)
+                return httpx.Response(status_code=status, json=payload, request=httpx.Request("GET", url))
+
+            http.get.side_effect = get
+            return http
+
+        yield install

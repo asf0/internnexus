@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 
 from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 from pipeline.domain import JobSchema
-from pipeline.domain.sync_result import IngestResult, SourceFetchStats
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
 from pipeline.stages.ingest.upsert import upsert_jobs
 from internnexus_core.text import embedding_input_hash
@@ -48,7 +48,7 @@ def test_sync_safety_rejects_incomplete_source_before_mutation() -> None:
         total_fetched=100,
         source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
         fetch_error_counts={"greenhouse": 0, "lever": 1, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": False, "ashby": True},
+        source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
     )
 
     assessment = _assess_sync_safety(
@@ -69,7 +69,7 @@ def test_sync_safety_accepts_complete_plausible_run() -> None:
         total_fetched=270_000,
         source_counts={"greenhouse": 90_000, "lever": 90_000, "ashby": 90_000},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
     )
 
     assessment = _assess_sync_safety(
@@ -129,7 +129,7 @@ def test_sync_safety_rejects_large_per_source_drop() -> None:
         total_fetched=190_000,
         source_counts={"greenhouse": 10_000, "lever": 90_000, "ashby": 90_000},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
     )
 
     assessment = _assess_sync_safety(

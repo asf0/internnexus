@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from pipeline.domain.sync_result import IngestResult
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.infra.models import PipelineRunStatus
 from pipeline.infra.pipeline_config import SyncConfig
 from pipeline.runtime.orchestrator import (
@@ -38,11 +38,7 @@ def _ingest(total: int = 0, *, complete: bool = True) -> IngestResult:
         total_fetched=total,
         source_counts={"greenhouse": total, "lever": 0, "ashby": 0},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={
-            "greenhouse": complete,
-            "lever": complete,
-            "ashby": complete,
-        },
+        source_complete=dict.fromkeys(SYNC_SOURCES, complete),
     )
 
 
@@ -54,11 +50,7 @@ def _ingest_partial(complete_sources: set[str] | None = None) -> IngestResult:
         total_fetched=100,
         source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={
-            "greenhouse": "greenhouse" in complete_sources,
-            "lever": "lever" in complete_sources,
-            "ashby": "ashby" in complete_sources,
-        },
+        source_complete={source: source in complete_sources for source in SYNC_SOURCES},
     )
 
 

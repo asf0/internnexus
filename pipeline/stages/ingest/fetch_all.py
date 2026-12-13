@@ -21,10 +21,20 @@ from pipeline.repositories.sync_ops import (
 )
 from pipeline.stages.ingest.board_processing import IngestTotals, process_ingest_board
 from pipeline.stages.ingest.source_stream import fetch_source_jobs_streamed
-from pipeline.stages.ingest.sources.registry import get_greenhouse_slugs, get_lever_slugs, get_ashby_slugs
+from pipeline.stages.ingest.sources.registry import (
+    get_ashby_slugs,
+    get_greenhouse_slugs,
+    get_lever_eu_slugs,
+    get_lever_slugs,
+    get_roster_slugs,
+)
 from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
 from pipeline.stages.ingest.sources.lever import LeverClient
 from pipeline.stages.ingest.sources.ashby import AshbyClient
+from pipeline.stages.ingest.sources.recruitee import RecruiteeClient
+from pipeline.stages.ingest.sources.rippling import RipplingClient
+from pipeline.stages.ingest.sources.smartrecruiters import SmartRecruitersClient
+from pipeline.stages.ingest.sources.workable import WorkableClient
 from pipeline.stages.ingest.sources.protocols import JobSourceClient
 from pipeline.infra.pipeline_config import get_config
 
@@ -54,20 +64,36 @@ async def fetch_and_ingest_streamed(
     """Fetch and reconcile company boards with zero writes when unchanged."""
     ingest_config = get_config().ingest
     gh_slugs = get_greenhouse_slugs()
-    lever_slugs = get_lever_slugs()
+    lever_eu_slugs = get_lever_eu_slugs()
+    # EU boards share the "lever" source; the client routes them to the EU API.
+    lever_slugs = get_lever_slugs() + lever_eu_slugs
     ashby_slugs = get_ashby_slugs()
+    recruitee_slugs = get_roster_slugs("recruitee")
+    workable_slugs = get_roster_slugs("workable")
+    rippling_slugs = get_roster_slugs("rippling")
+    smartrecruiters_slugs = get_roster_slugs("smartrecruiters")
 
     logger.info(
-        "Fetching %d Greenhouse, %d Lever, %d Ashby companies in streamed chunks of %d slugs...",
+        "Fetching %d Greenhouse, %d Lever (%d EU), %d Ashby, %d Recruitee, %d Workable, "
+        "%d Rippling, %d SmartRecruiters companies in streamed chunks of %d slugs...",
         len(gh_slugs),
         len(lever_slugs),
+        len(lever_eu_slugs),
         len(ashby_slugs),
+        len(recruitee_slugs),
+        len(workable_slugs),
+        len(rippling_slugs),
+        len(smartrecruiters_slugs),
         chunk_size,
     )
 
     greenhouse: JobSourceClient = GreenhouseClient()
-    lever: JobSourceClient = LeverClient()
+    lever: JobSourceClient = LeverClient(eu_slugs=lever_eu_slugs)
     ashby: JobSourceClient = AshbyClient()
+    recruitee: JobSourceClient = RecruiteeClient()
+    workable: JobSourceClient = WorkableClient()
+    rippling: JobSourceClient = RipplingClient()
+    smartrecruiters: JobSourceClient = SmartRecruitersClient()
 
     totals = IngestTotals()
     bootstrap = not await is_bootstrap_complete(db)
@@ -77,6 +103,10 @@ async def fetch_and_ingest_streamed(
             ("Greenhouse", gh_slugs, greenhouse),
             ("Lever", lever_slugs, lever),
             ("Ashby", ashby_slugs, ashby),
+            ("Recruitee", recruitee_slugs, recruitee),
+            ("Workable", workable_slugs, workable),
+            ("Rippling", rippling_slugs, rippling),
+            ("SmartRecruiters", smartrecruiters_slugs, smartrecruiters),
         ):
             source_key = source_name.lower()
             stats = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
@@ -113,7 +143,7 @@ async def fetch_and_ingest_streamed(
                 board_index,
             )
     finally:
-        _close_api_clients(greenhouse, lever, ashby)
+        _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
     logger.info(
         "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated",

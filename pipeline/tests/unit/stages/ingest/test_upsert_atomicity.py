@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 
 from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 from pipeline.domain import JobSchema
-from pipeline.domain.sync_result import IngestResult, SourceFetchStats
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
 from pipeline.stages.ingest.upsert import upsert_jobs
 from internnexus_core.text import embedding_input_hash
@@ -37,13 +37,36 @@ def test_ingest_result_metadata_round_trip() -> None:
     result = IngestResult(
         sync_id=uuid4(),
         total_fetched=30,
-        source_counts={"greenhouse": 10, "lever": 10, "ashby": 10},
-        fetch_error_counts={"greenhouse": 0, "lever": 1, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": False, "ashby": True},
+        source_counts={**dict.fromkeys(SYNC_SOURCES, 0), "greenhouse": 10, "lever": 10, "ashby": 10},
+        fetch_error_counts={**dict.fromkeys(SYNC_SOURCES, 0), "lever": 1},
+        source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
         jobs_changed=4,
     )
 
     assert IngestResult.from_metadata(result.to_metadata()) == result
+
+
+def test_metadata_from_older_code_treats_unknown_sources_as_incomplete() -> None:
+    # A context persisted before a source existed never fetched it. Resuming it
+    # must keep that source incomplete, so the resumed sync cannot deactivate
+    # that source's jobs (which are absent from the old run's sightings).
+    restored = IngestResult.from_metadata(
+        {
+            "sync_id": str(uuid4()),
+            "source_counts": {"greenhouse": 5, "lever": 0, "ashby": 0},
+            "source_complete": {"greenhouse": True, "lever": False, "ashby": True},
+        }
+    )
+    assert restored is not None
+    assert restored.source_complete["lever"] is False
+    assert restored.source_complete["smartrecruiters"] is False
+    assert restored.source_counts["smartrecruiters"] == 0
+
+
+def test_metadata_without_completeness_is_incomplete() -> None:
+    restored = IngestResult.from_metadata({"sync_id": str(uuid4())})
+    assert restored is not None
+    assert not any(restored.source_complete.values())
 
 
 def test_source_fetch_stats_preserves_jobs_until_404_is_confirmed() -> None:

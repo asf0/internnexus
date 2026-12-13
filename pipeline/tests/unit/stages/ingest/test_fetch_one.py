@@ -246,3 +246,31 @@ async def test_fetch_one_semaphore_serializes_concurrent_calls() -> None:
             await asyncio.gather(first_task, second_task)
 
     assert second_started.is_set()
+
+
+@pytest.mark.asyncio
+async def test_detail_adapter_failure_is_a_fatal_http_error_without_cooldown(fake_http) -> None:
+    from pipeline.stages.ingest.sources.rippling import RipplingClient
+
+    base = "https://api.rippling.com/platform/api/ats/v1/board/acme/jobs"
+    listing = [{"uuid": u, "url": f"https://ats.rippling.com/acme/jobs/{u}"} for u in ("a", "b")]
+    fake_http(lambda url, params: (200, listing) if url == base else (500, {}))
+    cache: dict[str, float] = {}
+
+    with RipplingClient() as client:
+        jobs, error = await fetch_one(
+            slug="acme",
+            fetch_func=client.fetch_jobs,
+            semaphore=asyncio.Semaphore(1),
+            source_name="Rippling",
+            source_404_cache=cache,
+            cache_lock=asyncio.Lock(),
+            cooldown_hours=24,
+            run_id="run-1",
+        )
+
+    assert jobs == []
+    assert error is not None
+    assert error["error_type"] == "http_error"
+    assert error["status_code"] == 500
+    assert cache == {}

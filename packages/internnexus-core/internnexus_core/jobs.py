@@ -9,6 +9,10 @@ class JobSource(enum.Enum):
     greenhouse = "greenhouse"
     lever = "lever"
     ashby = "ashby"
+    recruitee = "recruitee"
+    workable = "workable"
+    rippling = "rippling"
+    smartrecruiters = "smartrecruiters"
     manual = "manual"
 
 

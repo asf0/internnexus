@@ -16,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.cli import run_pipeline
-from pipeline.domain.sync_result import IngestResult
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.infra.models import PipelineRunStatus
 from pipeline.infra.pipeline_config import Config
 from pipeline.runtime.orchestrator import PipelineRunner, SyncSafetyAssessment
@@ -77,11 +77,7 @@ def _ingest_result(total: int = 0, *, complete: bool = True) -> IngestResult:
         total_fetched=total,
         source_counts={"greenhouse": total, "lever": 0, "ashby": 0},
         fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={
-            "greenhouse": complete,
-            "lever": complete,
-            "ashby": complete,
-        },
+        source_complete=dict.fromkeys(SYNC_SOURCES, complete),
     )
 
 
@@ -561,9 +557,9 @@ async def test_run_resumes_post_ingest_with_persisted_sync_context(monkeypatch):
     persisted = IngestResult(
         sync_id=sync_id,
         total_fetched=270_000,
-        source_counts={"greenhouse": 90_000, "lever": 90_000, "ashby": 90_000},
-        fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete={"greenhouse": True, "lever": True, "ashby": True},
+        source_counts={**dict.fromkeys(SYNC_SOURCES, 0), "greenhouse": 90_000, "lever": 90_000, "ashby": 90_000},
+        fetch_error_counts=dict.fromkeys(SYNC_SOURCES, 0),
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
         jobs_changed=123,
     )
     finalized = []

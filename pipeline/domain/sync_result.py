@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 
-SYNC_SOURCES = ("greenhouse", "lever", "ashby")
+SYNC_SOURCES = ("greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters")
 
 
 @dataclass
@@ -89,6 +89,8 @@ class IngestResult:
                 fetch_error_counts={
                     source: int((value.get("fetch_error_counts") or {}).get(source, 0)) for source in SYNC_SOURCES
                 },
+                # Missing keys stay incomplete: resuming a context persisted by
+                # older code must not deactivate jobs of sources it never fetched.
                 source_complete={
                     source: bool((value.get("source_complete") or {}).get(source, False)) for source in SYNC_SOURCES
                 },

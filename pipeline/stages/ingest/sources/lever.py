@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
+from pipeline.infra.settings import get_settings
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
 from pipeline.stages.ingest.sources.utils import parse_unix_timestamp, parse_job_type, parse_work_mode
 from pipeline.domain import JobSchema
@@ -17,8 +19,14 @@ class LeverClient(PipelineATSClient):
 
     settings_attr: ClassVar[str] = "lever_api_url"
 
+    def __init__(self, timeout_seconds: float = 20.0, *, eu_slugs: Iterable[str] = ()) -> None:
+        super().__init__(timeout_seconds)
+        self.eu_base_url = get_settings().lever_eu_api_url
+        self.eu_slugs = {slug.lower() for slug in eu_slugs}
+
     def _jobs_url(self, company_slug: str) -> str:
-        return f"{self.base_url}/{company_slug}"
+        base = self.eu_base_url if company_slug.lower() in self.eu_slugs else self.base_url
+        return f"{base}/{company_slug}"
 
     def _request_params(self) -> dict[str, str]:
         return {"mode": "json"}

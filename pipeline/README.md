@@ -38,7 +38,7 @@ pipeline/
 │   └── orchestrator/   PipelineRunner, assembled from mixins
 ├── stages/         the six work stages, in execution order
 │   ├── ingest/
-│   │   └── sources/    ATS adapters (Greenhouse, Lever, Ashby)
+│   │   └── sources/    ATS adapters (Greenhouse, Lever, Ashby, Recruitee, Workable, Rippling, SmartRecruiters)
 │   ├── cleanup/
 │   │   └── location/   location parsing subsystem
 │   ├── classification/
@@ -58,8 +58,8 @@ Dependencies point downward: `cli → runtime → stages → {repositories, doma
 
 | Task | Where |
 |---|---|
-| A new ATS source | `stages/ingest/sources/` — implement the `JobSourceClient` protocol in `protocols.py`, then register slug lookup in `registry.py` |
-| A new company to crawl | The curated roster at `$DISCOVERY_OUTPUT_DIR/discovered_companies.json` (a persistent volume in deployments), or `data/companies.json` for Greenhouse/Lever |
+| A new ATS source | `stages/ingest/sources/` — implement the `JobSourceClient` protocol in `protocols.py` (subclass `PipelineATSClient`; use `_fetch_details` if the listing lacks descriptions), read its slugs with `get_roster_slugs` in `registry.py`, and add it to `fetch_all.py`, `runtime/health.py` and a defaulted URL in `infra/settings.py`. The source name must also be added to `JobSource` in `internnexus_core/jobs.py` and `domain/schemas.py`, to `SYNC_SOURCES` in `domain/sync_result.py`, and to the `job_source` Postgres enum with a backend Alembic migration |
+| A new company to crawl | The curated roster at `$DISCOVERY_OUTPUT_DIR/discovered_companies.json` (a persistent volume in deployments), under its source's key: `greenhouse`, `lever`, `lever_eu` (boards on `jobs.eu.lever.co`), `ashby`, `recruitee`, `workable`, `rippling` or `smartrecruiters`. `data/companies.json` adds common slugs to Greenhouse/Lever only |
 | A new pipeline step | Add to `PIPELINE_STEPS` in `runtime/step_order.py`, add a `step_*` method in `runtime/orchestrator/steps.py`, gate it in `runner.py` with `_should_run` |
 | A tunable knob | `pipeline.yaml` plus the matching model in `infra/pipeline_config.py` |
 | An environment variable | `infra/settings.py` (pydantic, reads the repo-root `.env`) |

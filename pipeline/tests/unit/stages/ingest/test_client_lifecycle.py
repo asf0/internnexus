@@ -51,6 +51,7 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
     monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
     monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
@@ -89,6 +90,7 @@ async def test_streamed_ingest_closes_clients_on_failure(monkeypatch):
 
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
     monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
@@ -115,3 +117,47 @@ async def test_streamed_ingest_closes_clients_on_failure(monkeypatch):
 
     assert len(clients) == 3
     assert all(client.closed for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(monkeypatch):
+    lever_kwargs: list[dict] = []
+    slugs_by_source: dict[str, list[str]] = {}
+
+    def _client_factory(*_args, **_kwargs):
+        return _FakeClient()
+
+    def _lever_factory(*_args, **kwargs):
+        lever_kwargs.append(kwargs)
+        return _FakeClient()
+
+    async def _fake_stream(*, source_name, slugs, **_kwargs):
+        slugs_by_source[source_name] = list(slugs)
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
+    monkeypatch.setattr(pipeline, "LeverClient", _lever_factory)
+    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
+    monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: ["stripe"])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: ["aavelabs"])
+    monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "fetch_source_jobs_streamed", _fake_stream)
+
+    async def _bootstrap_complete(_db):
+        return True
+
+    monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_complete)
+
+    await pipeline.fetch_and_ingest_streamed(
+        cast(AsyncSession, object()),
+        chunk_size=10,
+        upsert_batch_size=10,
+        api_fetch_concurrency=1,
+        not_found_cooldown_hours=1,
+        sync_id=uuid4(),
+    )
+
+    assert slugs_by_source["Lever"] == ["stripe", "aavelabs"]
+    assert lever_kwargs == [{"eu_slugs": ["aavelabs"]}]

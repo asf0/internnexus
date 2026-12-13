@@ -5,17 +5,29 @@
     "source_counts": {
       "greenhouse": 2,
       "lever": 2,
-      "ashby": 2
+      "ashby": 2,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 0,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": true,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 6
   },
@@ -25,17 +37,29 @@
     "source_counts": {
       "greenhouse": 0,
       "lever": 2,
-      "ashby": 2
+      "ashby": 2,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 1,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": false,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 4
   },
@@ -45,17 +69,29 @@
     "source_counts": {
       "greenhouse": 0,
       "lever": 2,
-      "ashby": 2
+      "ashby": 2,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 1,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": false,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 4
   },
@@ -65,17 +101,29 @@
     "source_counts": {
       "greenhouse": 2,
       "lever": 2,
-      "ashby": 2
+      "ashby": 2,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 1,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": false,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 6
   },
@@ -85,17 +133,29 @@
     "source_counts": {
       "greenhouse": 0,
       "lever": 2,
-      "ashby": 2
+      "ashby": 2,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 1,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": false,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 4
   },
@@ -105,17 +165,29 @@
     "source_counts": {
       "greenhouse": 2,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 0,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": true,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 1
   },
@@ -125,17 +197,29 @@
     "source_counts": {
       "greenhouse": 0,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "fetch_error_counts": {
       "greenhouse": 0,
       "lever": 0,
-      "ashby": 0
+      "ashby": 0,
+      "recruitee": 0,
+      "workable": 0,
+      "rippling": 0,
+      "smartrecruiters": 0
     },
     "source_complete": {
       "greenhouse": true,
       "lever": true,
-      "ashby": true
+      "ashby": true,
+      "recruitee": true,
+      "workable": true,
+      "rippling": true,
+      "smartrecruiters": true
     },
     "jobs_changed": 0
   }

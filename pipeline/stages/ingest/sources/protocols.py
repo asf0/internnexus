@@ -1,7 +1,8 @@
 """Formal contract for ATS job-source adapters.
 
-The three concrete clients (``GreenhouseClient``, ``LeverClient``,
-``AshbyClient``) already satisfy this Protocol structurally. The Protocol
+The concrete clients (``GreenhouseClient``, ``LeverClient``, ``AshbyClient``,
+``RecruiteeClient``, ``WorkableClient``, ``RipplingClient``,
+``SmartRecruitersClient``) satisfy this Protocol structurally. The Protocol
 exists to make the implicit contract explicit and checkable by static
 analyzers without forcing the adapters to inherit from an ABC.
 

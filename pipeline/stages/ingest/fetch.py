@@ -50,7 +50,9 @@ async def fetch_and_ingest(
     logger.info("Synchronization ID: %s", sync_id)
     logger.info("=" * 60)
 
-    logger.info("Fetching from API sources (Greenhouse, Lever, Ashby)...")
+    logger.info(
+        "Fetching from API sources (Greenhouse, Lever, Ashby, Recruitee, Workable, Rippling, SmartRecruiters)..."
+    )
 
     # Own the session only when we created it; a supplied session stays open.
     session_ctx = AsyncSessionLocal() if session is None else nullcontext(session)
