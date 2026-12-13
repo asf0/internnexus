@@ -288,7 +288,8 @@ After the images are pushed, the `deploy` job (environment `production`,
 concurrency group `deploy-production`) runs `internnexus <sha>` over SSH on the
 VPS. A forced command there pulls that SHA for every image in
 `/srv/internnexus/compose.yml` (a copy of [`deploy/compose.prod.yml`](deploy/compose.prod.yml)),
-runs `docker compose up -d --remove-orphans --wait`, and rolls back to the
+runs `docker compose up -d --remove-orphans --wait --wait-timeout 1800` (30
+minutes, which includes the one-shot `migrate` service), and rolls back to the
 previous SHA on failure. Secrets live only in `/srv/internnexus/.env` on the
 server. Public traffic reaches the stack only through the shared Cloudflare
 Tunnel on the external `edge` network; no host ports are published.

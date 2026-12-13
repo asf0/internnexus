@@ -423,7 +423,10 @@ jobs:
         # Pushes to main only: never pull requests (forks get no secrets), never manual runs.
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        # The server's `up --wait` allows 30 minutes, since migrations run inside it
+        # (an index rebuild over jobs takes well over the old 3 minutes). Leave room
+        # for the pull and a rollback on top of that.
+        timeout-minutes: 45
         environment: production
         concurrency:
             group: deploy-production
@@ -461,8 +464,8 @@ jobs:
                   printf "%s\n" "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
                   printf "%s\n" "$KNOWN_HOSTS" > ~/.ssh/known_hosts
                   # The short-lived token goes over stdin so the server can pull the images; it is never stored.
-                  # The server's forced command pulls ${GITHUB_SHA} for every image, runs `up --wait`, and
-                  # rolls back to the previous tag on failure.
+                  # The server's forced command (/usr/local/bin/deploy-app) pulls ${GITHUB_SHA} for every
+                  # image, runs `up --wait --wait-timeout 1800`, and rolls back to the previous tag on failure.
                   printf "%s" "$REGISTRY_TOKEN" | ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes \
                     -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
                     "deploy@${DEPLOY_HOST}" "internnexus ${GITHUB_SHA}"
