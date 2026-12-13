@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-from pipeline.infra.paths import CONFIG_PATH, WORKSPACE_ROOT
+from pipeline.infra.paths import CONFIG_PATH, runtime_data_dir
 
 
 class PipelineConfig(BaseModel):
@@ -87,10 +87,20 @@ class HealthCheckConfig(BaseModel):
     timeout: int = 10
 
 
-class LoggingConfig(BaseModel):
-    """Filesystem logging paths, resolved relative to the Ensign directory."""
+def _default_logs_dir() -> Path:
+    return (runtime_data_dir() / "logs").resolve()
 
-    logs_dir: Path = WORKSPACE_ROOT / "logs"
+
+class LoggingConfig(BaseModel):
+    """Filesystem logging paths, resolved relative to the runtime data directory.
+
+    The runtime data directory honours ``$DATA_DIR`` (``/app/data`` in the
+    container, a persistent volume), so the logs survive ``run --rm``. The
+    former base, the directory above the repository, is ``/`` inside the
+    image and was not writable.
+    """
+
+    logs_dir: Path = Field(default_factory=_default_logs_dir)
 
     @field_validator("logs_dir", mode="before")
     @classmethod
@@ -98,7 +108,7 @@ class LoggingConfig(BaseModel):
         path = Path(value).expanduser()
         if path.is_absolute():
             return path.resolve()
-        return (WORKSPACE_ROOT / path).resolve()
+        return (runtime_data_dir() / path).resolve()
 
 
 class Config(BaseModel):

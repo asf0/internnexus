@@ -45,5 +45,5 @@ health_check:
     timeout: 10
 
 logging:
-    # Relative paths are resolved from the Ensign project directory.
+    # Relative paths are resolved against the runtime data directory ($DATA_DIR).
     logs_dir: logs
