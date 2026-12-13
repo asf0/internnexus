@@ -24,6 +24,18 @@ from pipeline.runtime.step_order import PIPELINE_STEPS
 
 
 @pytest.fixture(autouse=True)
+def _no_orphan_sweep(monkeypatch):
+    """Runner tests stub the sweep; it is covered by its own tests."""
+    from pipeline.repositories.orphan_sweep import SweepResult
+    from pipeline.runtime.orchestrator import PipelineRunner as _Runner
+
+    async def _sweep(self, _state):
+        return SweepResult(skipped_reason="stubbed")
+
+    monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
+
+
+@pytest.fixture(autouse=True)
 def _ai_endpoint_reachable(monkeypatch):
     """Keep step tests off the network: the AI endpoint probe answers 'up'."""
 
@@ -927,6 +939,76 @@ async def test_runner_threads_sync_batch_and_retry_config(monkeypatch):
         "max_delay": 2.0,
     }
     assert calls == {"mark": expected}
+
+
+async def test_run_sweeps_orphans_after_finalizing_the_sync(monkeypatch):
+    order: list[str] = []
+
+    class _State:
+        def __init__(self, run_id=None):
+            self.run_id = run_id
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def start_run(self):
+            return None
+
+        async def mark_step_complete(self, *_a, **_k):
+            return None
+
+        async def mark_completed(self, _results):
+            return None
+
+        async def mark_failed(self, *_a):
+            order.append("failed")
+
+    async def _none(*_a, **_k):
+        return None
+
+    @asynccontextmanager
+    async def _lock():
+        order.append("lock")
+        yield
+        order.append("unlock")
+
+    runner = PipelineRunner(
+        state_manager_class=_State,
+        get_incomplete_run_func=_none,
+        get_resumable_run_func=_none,
+        sync_lock_factory=_lock,
+    )
+
+    async def _ingest(_state):
+        return IngestResult.empty(uuid4())
+
+    async def _finalize(_state, _ingest):
+        order.append("finalize")
+        return 0, 0
+
+    async def _sweep(_state):
+        order.append("sweep")
+
+    async def _zero(*_a, **_k):
+        return 0, 0
+
+    async def _cleanup(*_a, **_k):
+        return 0
+
+    runner.step_ingest = _ingest
+    runner.finalize_sync = _finalize
+    runner.sweep_orphans = _sweep
+    runner.step_cleanup = _cleanup
+    runner.step_classify = _zero
+    runner.step_embed = _zero
+
+    await runner.run()
+
+    # The sweep mutates job liveness, so it must run inside the sync lock.
+    assert order == ["lock", "finalize", "sweep", "unlock"]
 
 
 class _RecordingState:

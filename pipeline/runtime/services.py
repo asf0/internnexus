@@ -121,6 +121,7 @@ async def run_selected_step(runner, args) -> None:
                 ingest = await runner.step_ingest(None)
                 if args.delete_inactive:
                     await runner.finalize_sync(None, ingest)
+                    await runner.sweep_orphans(None)
                 elif not runner.dry_run and not ingest.snapshot_mode:
                     await runner.cleanup_sync_sightings(ingest.sync_id)
             else:

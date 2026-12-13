@@ -44,6 +44,9 @@ def _empty_results() -> dict[str, Any]:
         "embeddings_errors": 0,
         "jobs_marked_inactive": 0,
         "inactive_jobs_deleted": 0,
+        "boards_retired": 0,
+        "orphans_swept": 0,
+        "sweep_skipped_reason": None,
         "ai_steps_skipped": [],
     }
 
@@ -69,6 +72,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         get_last_completed_run_started_at_func=get_last_completed_run_started_at,
         classify_commit_batch_size: int | None = None,
         sync_lock_factory=None,
+        allow_large_sweep: bool = False,
     ):
         self.config = get_config()
         self.dry_run = dry_run
@@ -76,6 +80,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self.resume_run_id = resume_run_id
         self.test_mode = test_mode
         self.limit = limit
+        self.allow_large_sweep = allow_large_sweep
         self.state_manager_class = state_manager_class
         self.get_incomplete_run_func = get_incomplete_run_func
         self.get_resumable_run_func = get_resumable_run_func
@@ -179,6 +184,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                         marked, deleted = await self.finalize_sync(state, ingest_result)
                         self.results["jobs_marked_inactive"] = marked
                         self.results["inactive_jobs_deleted"] = deleted
+                        await self.sweep_orphans(state)
 
             if _should_run("cleanup", start_from_step):
                 self.current_step = "cleanup"

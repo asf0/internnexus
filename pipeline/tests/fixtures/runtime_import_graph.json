@@ -71,6 +71,7 @@
       "from_module": "datetime",
       "imported_names": [
         "datetime",
+        "timedelta",
         "timezone"
       ],
       "kind": "top-level"
@@ -344,6 +345,73 @@
       "from_module": "typing",
       "imported_names": [
         "Any"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "__future__",
+      "imported_names": [
+        "annotations"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "dataclasses",
+      "imported_names": [
+        "dataclass",
+        "field"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "datetime",
+      "imported_names": [
+        "datetime",
+        "timedelta",
+        "timezone"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "logging",
+      "imported_names": [
+        "logging"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "pipeline.infra.job_cache",
+      "imported_names": [
+        "invalidate_job_detail_cache"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "pipeline.repositories.db_retry",
+      "imported_names": [
+        "with_db_retry"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "sqlalchemy",
+      "imported_names": [
+        "text"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "sqlalchemy.ext.asyncio",
+      "imported_names": [
+        "AsyncSession"
       ],
       "kind": "top-level"
     },
@@ -1260,7 +1328,17 @@
       "source_file": "runtime/orchestrator/sync_safety.py",
       "from_module": "pipeline.repositories.board_snapshots",
       "imported_names": [
+        "is_bootstrap_complete",
         "mark_bootstrap_complete"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/sync_safety.py",
+      "from_module": "pipeline.repositories.orphan_sweep",
+      "imported_names": [
+        "SweepResult",
+        "sweep_orphaned_jobs"
       ],
       "kind": "top-level"
     },

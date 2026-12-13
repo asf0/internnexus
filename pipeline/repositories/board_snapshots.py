@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import exists, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -27,6 +27,11 @@ SYNC_STATE_ID = 1
 # reconcile, i.e. it's already tagged pending.
 _PENDING_PREFIX = "pending:"
 
+# An unchanged board's verification timestamp is refreshed at most this often,
+# so the zero-write unchanged path stays zero-write for repeated runs within a
+# day. Far below any sensible ``sync.board_stale_days``.
+VERIFY_REFRESH_INTERVAL = timedelta(hours=20)
+
 
 @dataclass(frozen=True, slots=True)
 class BoardReconcileStats:
@@ -40,7 +45,15 @@ def _snapshot_upsert(
     source: JobSource,
     company_slug: str,
     snapshot: BoardSnapshot,
+    *,
+    verified: bool = True,
 ):
+    """Insert or replace a board snapshot.
+
+    ``verified`` refreshes ``last_verified_at``. An unverified write (a
+    confirmed-404 board being drained) keeps the old timestamp so the board
+    still ages towards retirement; a brand-new row always starts verified.
+    """
     now = datetime.now(timezone.utc)
     statement = insert(JobBoardSnapshot).values(
         source=source,
@@ -49,19 +62,45 @@ def _snapshot_upsert(
         manifest=snapshot.manifest,
         job_count=snapshot.job_count,
         changed_at=now,
+        last_verified_at=now,
     )
+    set_ = {
+        "board_hash": statement.excluded.board_hash,
+        "manifest": statement.excluded.manifest,
+        "job_count": statement.excluded.job_count,
+        "changed_at": statement.excluded.changed_at,
+    }
+    if verified:
+        set_["last_verified_at"] = statement.excluded.last_verified_at
     return statement.on_conflict_do_update(
         index_elements=[
             JobBoardSnapshot.source,
             JobBoardSnapshot.company_slug,
         ],
-        set_={
-            "board_hash": statement.excluded.board_hash,
-            "manifest": statement.excluded.manifest,
-            "job_count": statement.excluded.job_count,
-            "changed_at": statement.excluded.changed_at,
-        },
+        set_=set_,
     )
+
+
+def _needs_verify_refresh(current: JobBoardSnapshot, now: datetime) -> bool:
+    last = getattr(current, "last_verified_at", None)
+    return last is None or now - last >= VERIFY_REFRESH_INTERVAL
+
+
+async def _refresh_verified(session: AsyncSession, source: JobSource, company_slug: str, now: datetime) -> None:
+    """Narrow single-column UPDATE: the manifest's TOAST pointer is reused."""
+    try:
+        await session.execute(
+            update(JobBoardSnapshot)
+            .where(
+                JobBoardSnapshot.source == source,
+                JobBoardSnapshot.company_slug == company_slug,
+            )
+            .values(last_verified_at=now)
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def is_bootstrap_complete(session: AsyncSession) -> bool:
@@ -116,10 +155,12 @@ async def persist_bootstrap_snapshot(
     source: JobSource | str,
     company_slug: str,
     snapshot: BoardSnapshot,
+    *,
+    verified: bool = True,
 ) -> None:
     """Persist one resumable bootstrap snapshot without reconciling jobs."""
     try:
-        await session.execute(_snapshot_upsert(JobSource(source), company_slug, snapshot))
+        await session.execute(_snapshot_upsert(JobSource(source), company_slug, snapshot, verified=verified))
         await session.commit()
     except Exception:
         await session.rollback()
@@ -145,6 +186,7 @@ async def reconcile_board(
     snapshot: BoardSnapshot,
     *,
     batch_size: int | None = None,
+    verified: bool = True,
 ) -> BoardReconcileStats:
     """Atomically reconcile one successfully fetched board without sightings.
 
@@ -161,6 +203,9 @@ async def reconcile_board(
     # which would defeat the zero-write unchanged-board path.
     current = await load_snapshot(session, normalized_source, company_slug)
     if current is not None and current.board_hash == snapshot.board_hash:
+        now = datetime.now(timezone.utc)
+        if verified and _needs_verify_refresh(current, now):
+            await _refresh_verified(session, normalized_source, company_slug, now)
         return BoardReconcileStats()
 
     if batch_size is None:
@@ -234,7 +279,9 @@ async def reconcile_board(
                 jobs_by_fingerprint=snapshot.jobs_by_fingerprint,
             )
 
-        await session.execute(_snapshot_upsert(normalized_source, company_slug, persisted_snapshot))
+        await session.execute(
+            _snapshot_upsert(normalized_source, company_slug, persisted_snapshot, verified=verified)
+        )
         await session.commit()
     except Exception:
         await session.rollback()

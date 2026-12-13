@@ -162,6 +162,11 @@ cd frontend && pnpm run lint && pnpm test
   `pipeline/pyproject.toml`, or it is missing from the wheel and fails only in Docker.
 - `pipeline/tests/unit/` mirrors the source tree; put a new test in the directory
   matching the module it covers.
+- Job lifecycle: per-board reconcile (two strikes) plus the orphan sweep in
+  `pipeline/repositories/orphan_sweep.py`, which retires boards unverified for
+  `sync.board_stale_days` and deactivates jobs no live board lists. The sweep
+  refuses to deactivate more than `sync.max_sweep_ratio` of active jobs
+  without `--allow-large-sweep`. The pipeline never deletes jobs.
 - Prefer `docker compose` commands; `docker-compose` is compatibility-only.
 
 

@@ -21,6 +21,12 @@ sync:
     sightings_retention_days: 7
     sightings_cleanup_batch_size: 50000
     sync_batch_size: 5000
+    sweep_enabled: true
+    board_stale_days: 14
+    board_stale_runs: 3
+    max_sweep_ratio: 0.05
+    sweep_batch_size: 5000
+    bootstrap_min_board_coverage: 0.8
 
 cleanup:
     parse_concurrency: 12

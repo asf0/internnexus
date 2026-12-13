@@ -57,7 +57,14 @@ def is_suspicious_board_drop(
 
 
 async def _ingest_bootstrap_board(
-    db: AsyncSession, board: BoardFetchResult, snapshot, *, sync_id: UUID, upsert_batch_size: int, totals: IngestTotals
+    db: AsyncSession,
+    board: BoardFetchResult,
+    snapshot,
+    *,
+    sync_id: UUID,
+    upsert_batch_size: int,
+    totals: IngestTotals,
+    verified: bool = True,
 ) -> None:
     if board.jobs:
         upsert_stats = await upsert_jobs(
@@ -74,6 +81,7 @@ async def _ingest_bootstrap_board(
         board.source,
         board.slug,
         snapshot,
+        verified=verified,
     )
     totals.boards_changed += 1
 
@@ -122,6 +130,9 @@ async def _reconcile_ingest_board(
         board.slug,
         snapshot,
         batch_size=upsert_batch_size,
+        # A confirmed 404 is drained through the two-strike reconcile, but
+        # it is not evidence that the board is alive.
+        verified=not confirmed_retired,
     )
     totals.total_changed += reconcile_stats.changed
     totals.change_reasons.update(reconcile_stats.change_reasons)
@@ -155,7 +166,13 @@ async def process_ingest_board(
 
     if bootstrap:
         await _ingest_bootstrap_board(
-            db, board, snapshot, sync_id=sync_id, upsert_batch_size=upsert_batch_size, totals=totals
+            db,
+            board,
+            snapshot,
+            sync_id=sync_id,
+            upsert_batch_size=upsert_batch_size,
+            totals=totals,
+            verified=not confirmed_retired,
         )
     else:
         await _reconcile_ingest_board(

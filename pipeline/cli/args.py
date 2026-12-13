@@ -101,6 +101,14 @@ Examples:
         action="store_true",
         help="With --step cleanup, re-process ALL jobs",
     )
+    parser.add_argument(
+        "--allow-large-sweep",
+        action="store_true",
+        help=(
+            "Let the orphan sweep deactivate more than sync.max_sweep_ratio of active jobs "
+            "(needed once to clear the legacy backlog; check the logged count first)"
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview without making changes")
     parser.add_argument("--check", action="store_true", help="Run health checks only")
     parser.add_argument("--skip-check", action="store_true", help="Skip health checks")

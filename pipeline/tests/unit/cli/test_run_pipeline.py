@@ -53,6 +53,7 @@ def test_main_cleanup_step_passes_limit(monkeypatch):
             resume_run_id=None,
             test_mode: bool = False,
             limit: int | None = None,
+            allow_large_sweep: bool = False,
         ):
             calls["runner_limit"] = limit
 
