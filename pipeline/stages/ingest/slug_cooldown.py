@@ -13,20 +13,33 @@ import logging
 import os
 import time
 
-from pipeline.infra.paths import OUTPUT_DIR
+from pathlib import Path
+
+from pipeline.infra.paths import runtime_data_dir
 
 logger = logging.getLogger(__name__)
 
 SLUG_404_MAX_ENTRIES_PER_SOURCE = 500
-SLUG_404_CACHE_PATH = OUTPUT_DIR / "slug_404_cache.json"
+SLUG_404_CACHE_FILENAME = "slug_404_cache.json"
+
+
+def slug_404_cache_path() -> Path:
+    """Where the cooldown cache lives: the writable runtime data directory.
+
+    Resolved per call so ``$DATA_DIR`` (a persistent volume in deployments)
+    is honoured. The cache must survive between runs: a 404 is only
+    *confirmed* when the previous run's cooldown entry is still on disk.
+    """
+    return runtime_data_dir() / SLUG_404_CACHE_FILENAME
 
 
 def load_slug_404_cache() -> dict[str, dict[str, float]]:
     """Load slug -> expiry timestamp cache for 404 cooldown suppression."""
-    if not SLUG_404_CACHE_PATH.exists():
+    cache_path = slug_404_cache_path()
+    if not cache_path.exists():
         return {}
     try:
-        with open(SLUG_404_CACHE_PATH, "r", encoding="utf-8") as f:
+        with open(cache_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return {}
@@ -42,7 +55,8 @@ def load_slug_404_cache() -> dict[str, dict[str, float]]:
                     continue
         return normalized
     except (OSError, json.JSONDecodeError, TypeError) as exc:
-        logger.debug("Failed to load slug 404 cache: %s", exc)
+        # Same consequence as a failed save: 404s can never be confirmed.
+        logger.warning("Failed to load slug 404 cache: %s", exc)
         return {}
 
 
@@ -70,13 +84,17 @@ def prune_slug_404_cache(
 def save_slug_404_cache(cache: dict[str, dict[str, float]]) -> None:
     """Persist 404 cooldown cache to disk atomically."""
     try:
-        SLUG_404_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = SLUG_404_CACHE_PATH.parent / f"{SLUG_404_CACHE_PATH.name}.tmp"
+        cache_path = slug_404_cache_path()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.parent / f"{cache_path.name}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cache, f)
-        os.replace(tmp_path, SLUG_404_CACHE_PATH)
+        os.replace(tmp_path, cache_path)
     except (OSError, TypeError) as exc:
-        logger.debug("Failed to save slug 404 cache: %s", exc)
+        # Warn rather than debug: a cache that never persists means a dead
+        # board can never be confirmed retired, which silently blocks job
+        # deactivation.
+        logger.warning("Failed to save slug 404 cache: %s", exc)
 
 
 def partition_cooldown_slugs(

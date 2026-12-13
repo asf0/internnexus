@@ -35,6 +35,16 @@ def _no_orphan_sweep(monkeypatch):
     monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
 
 
+@pytest.fixture(autouse=True)
+def _ai_endpoint_reachable(monkeypatch):
+    """Keep step tests off the network: the AI endpoint probe answers 'up'."""
+
+    async def _reachable(_base_url: str, timeout: float = 5.0) -> bool:
+        return True
+
+    monkeypatch.setattr("pipeline.runtime.health.ai_endpoint_reachable", _reachable)
+
+
 def make_fake_state(*, default_run_id="run-1", on_init=None, on_step_complete=None, resume_walker=False):
     """Build a stand-in for PipelineStateManager.
 
@@ -999,3 +1009,177 @@ async def test_run_sweeps_orphans_after_finalizing_the_sync(monkeypatch):
 
     # The sweep mutates job liveness, so it must run inside the sync lock.
     assert order == ["lock", "finalize", "sweep", "unlock"]
+
+
+class _RecordingState:
+    def __init__(self):
+        self.completed: list[tuple[str, dict | None]] = []
+
+    async def mark_step_complete(self, step, results=None):
+        self.completed.append((step, results))
+
+
+def _unreachable(monkeypatch, probed: list[str]):
+    async def _probe(base_url: str, timeout: float = 5.0) -> bool:
+        probed.append(base_url)
+        return False
+
+    monkeypatch.setattr("pipeline.runtime.health.ai_endpoint_reachable", _probe)
+
+
+@pytest.mark.parametrize("step_name", ["classify", "embed"])
+async def test_ai_step_is_skipped_not_failed_when_endpoint_unreachable(monkeypatch, step_name):
+    import pipeline.runtime.orchestrator.steps as steps_module
+
+    probed: list[str] = []
+    _unreachable(monkeypatch, probed)
+    monkeypatch.setattr(
+        steps_module,
+        "get_settings",
+        lambda: SimpleNamespace(openai_base_url="http://embed/v1", openai_classification_url="http://classify/v1"),
+    )
+
+    def _must_not_run(*_a, **_k):
+        raise AssertionError(f"{step_name} must not touch the AI service or the DB when skipped")
+
+    monkeypatch.setattr(steps_module, "get_classifier", _must_not_run)
+    monkeypatch.setattr(steps_module, "generate_embeddings", _must_not_run)
+    monkeypatch.setattr(steps_module, "AsyncSessionLocal", _must_not_run)
+
+    runner = PipelineRunner()
+    state = _RecordingState()
+    step = runner.step_classify if step_name == "classify" else runner.step_embed
+
+    assert await step(state) == (0, 0)
+    assert probed == ["http://classify/v1" if step_name == "classify" else "http://embed/v1"]
+    assert runner.results["ai_steps_skipped"] == [step_name]
+    assert state.completed == [(step_name, {f"{step_name}_skipped": "ai_endpoint_unreachable"})]
+
+
+async def test_classify_probe_falls_back_to_embedding_url(monkeypatch):
+    import pipeline.runtime.orchestrator.steps as steps_module
+
+    probed: list[str] = []
+    _unreachable(monkeypatch, probed)
+    monkeypatch.setattr(
+        steps_module,
+        "get_settings",
+        lambda: SimpleNamespace(openai_base_url="http://ai/v1", openai_classification_url=None),
+    )
+
+    assert await PipelineRunner().step_classify(None) == (0, 0)
+    assert probed == ["http://ai/v1"]
+
+
+async def test_run_completes_with_ai_steps_skipped(monkeypatch):
+    """With the AI box down, the run still finishes instead of being marked failed."""
+    import pipeline.runtime.orchestrator.steps as steps_module
+
+    _unreachable(monkeypatch, [])
+    monkeypatch.setattr(
+        steps_module,
+        "get_settings",
+        lambda: SimpleNamespace(openai_base_url="http://ai/v1", openai_classification_url=None),
+    )
+
+    events: list[tuple[str, object]] = []
+
+    class _State:
+        def __init__(self, run_id=None):
+            self.run_id = run_id
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def start_run(self):
+            events.append(("start", None))
+
+        async def mark_step_complete(self, step, results=None):
+            events.append((step, results))
+
+        async def mark_completed(self, results):
+            events.append(("completed", dict(results)))
+
+        async def mark_failed(self, error, step):
+            events.append(("failed", step))
+
+    async def _no_incomplete(*_a, **_k):
+        return None
+
+    @asynccontextmanager
+    async def _lock():
+        yield
+
+    runner = PipelineRunner(
+        state_manager_class=_State,
+        get_incomplete_run_func=_no_incomplete,
+        get_resumable_run_func=_no_incomplete,
+        sync_lock_factory=_lock,
+    )
+    ingest = IngestResult.empty(uuid4())
+
+    async def _ingest(_state):
+        return ingest
+
+    async def _finalize(_state, _ingest):
+        return 0, 0
+
+    async def _cleanup(*_a, **_k):
+        return 0
+
+    runner.step_ingest = _ingest
+    runner.finalize_sync = _finalize
+    runner.step_cleanup = _cleanup
+
+    results = await runner.run()
+
+    assert ("failed", "classify") not in events and ("failed", "embed") not in events
+    assert results["ai_steps_skipped"] == ["classify", "embed"]
+    assert events[-1][0] == "completed"
+
+
+@pytest.mark.parametrize("step_name", ["classify", "embed"])
+async def test_explicit_ai_step_fails_when_endpoint_unreachable(monkeypatch, step_name):
+    """`--step classify|embed` and admin step commands must not report success after a skip."""
+    from pipeline.runtime import services
+
+    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+
+    class _Runner:
+        results: dict = {"ai_steps_skipped": []}
+
+        async def _skip(self, *_a, **_k):
+            self.results["ai_steps_skipped"].append(step_name)
+            return 0, 0
+
+        step_classify = _skip
+        step_embed = _skip
+
+    args = SimpleNamespace(step=step_name, limit=None, test=False, delete_inactive=False)
+    with pytest.raises(services.AIStepSkippedError):
+        await services.run_selected_step(_Runner(), args)
+
+
+async def test_explicit_ai_step_succeeds_after_an_earlier_skip(monkeypatch):
+    """A stale skip from an earlier command in the same process must not fail a later success."""
+    from pipeline.runtime import services
+
+    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+
+    class _Runner:
+        def __init__(self):
+            self.results = {"ai_steps_skipped": ["embed"]}
+
+        async def step_embed(self, _state):
+            return 3, 0
+
+    runner = _Runner()
+    await services.run_selected_step(runner, SimpleNamespace(step="embed", limit=None, test=False, delete_inactive=False))
+    assert runner.results["ai_steps_skipped"] == []
+
+
+async def _noop():
+    return None

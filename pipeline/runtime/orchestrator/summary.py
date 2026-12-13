@@ -43,6 +43,9 @@ class SummaryMixin(_Base):
         logger.info(f"  Orphaned jobs deactivated: {self.results.get('orphans_swept', 0)}")
         if self.results.get("sweep_skipped_reason"):
             logger.warning(f"  Orphan sweep skipped: {self.results['sweep_skipped_reason']}")
+        skipped = self.results.get("ai_steps_skipped")
+        if skipped:
+            logger.warning(f"  Skipped (AI endpoint unreachable): {', '.join(skipped)}")
         logger.info("-" * 60)
         logger.info("Step timings:")
         for step, duration in self.step_times.items():

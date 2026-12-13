@@ -154,6 +154,13 @@ uv run internnexus-pipeline --resume        # resume a failed run
 uv run internnexus-pipeline -c              # continuous
 ```
 
+Health checks gate a run only on the database. The AI endpoint and the ATS
+APIs are reported as `WARN`. When the AI endpoint (`OPENAI_BASE_URL`, or
+`OPENAI_CLASSIFICATION_URL` for classify) is unreachable, `classify` and
+`embed` are skipped, not failed: the run still ingests and reconciles, and
+the next run with a reachable endpoint picks up the unclassified and
+unembedded jobs, which stay queued.
+
 Adding a subpackage means adding it to `[tool.setuptools] packages` in
 `pyproject.toml`. Miss it and the code still works locally but is absent from the
 wheel, so it fails only in Docker —

@@ -12,7 +12,8 @@ from pipeline.stages.cleanup import cleanup_locations
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.stages.embeddings import generate_embeddings
 from pipeline.stages.ingest import IngestResult, fetch_and_ingest, mark_stale_jobs_inactive
-from pipeline.runtime import PipelineStateManager, run_and_report_health
+from pipeline.infra.settings import get_settings
+from pipeline.runtime import PipelineStateManager, health, run_and_report_health
 from pipeline.runtime.classify_step import run_classify_step
 from pipeline.runtime.orchestrator.summary import _log_step_rate
 from pipeline.runtime.services import trim_process_memory
@@ -25,6 +26,15 @@ else:
     _Base = object
 
 logger = logging.getLogger(__name__)
+
+AI_ENDPOINT_UNREACHABLE = "ai_endpoint_unreachable"
+
+
+def _ai_base_url(step_name: str) -> str:
+    settings = get_settings()
+    if step_name == "classify":
+        return settings.openai_classification_url or settings.openai_base_url
+    return settings.openai_base_url
 
 
 class StepsMixin(_Base):
@@ -124,12 +134,36 @@ class StepsMixin(_Base):
         trim_process_memory()
         return count
 
+    async def skip_if_ai_unreachable(self, state: PipelineStateManager | None, step_name: str) -> bool:
+        """Skip an AI-backed step, without failing the run, when its endpoint is down.
+
+        The step is recorded as complete with a ``skipped`` marker so a resume
+        does not retry it, and listed in ``results["ai_steps_skipped"]``. No
+        job is touched, so the NULL-category / NULL-embedding queues are
+        intact and the next run with a reachable endpoint backfills them.
+        """
+        if await health.ai_endpoint_reachable(_ai_base_url(step_name)):
+            return False
+        logger.warning(
+            "Skipping step '%s': AI endpoint unreachable. Pending jobs stay queued for the next run.",
+            step_name,
+        )
+        skipped = self.results.setdefault("ai_steps_skipped", [])
+        if step_name not in skipped:
+            skipped.append(step_name)
+        if state:
+            await state.mark_step_complete(step_name, {f"{step_name}_skipped": AI_ENDPOINT_UNREACHABLE})
+        return True
+
     async def step_embed(self, state: PipelineStateManager | None) -> tuple[int, int]:
         step_start = time.time()
         step_name = "embed"
 
         if self.dry_run:
             logger.info("[DRY RUN] Would generate embeddings for jobs without them")
+            return 0, 0
+
+        if await self.skip_if_ai_unreachable(state, step_name):
             return 0, 0
 
         success, errors = await generate_embeddings(
@@ -152,6 +186,9 @@ class StepsMixin(_Base):
 
         if self.dry_run:
             logger.info("[DRY RUN] Would classify jobs without categories")
+            return 0, 0
+
+        if await self.skip_if_ai_unreachable(state, step_name):
             return 0, 0
 
         async with AsyncSessionLocal() as db:

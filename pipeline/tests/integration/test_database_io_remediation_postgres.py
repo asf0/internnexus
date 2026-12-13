@@ -845,3 +845,108 @@ async def test_upsert_strips_nul_bytes_from_text_fields(postgres_session) -> Non
     assert stored.company == "NUL Test Co"
     assert stored.location == "Remote"
     assert "\x00" not in stored.description_text
+
+
+async def _description_toast_chunk_id(session, fingerprint: str):
+    return await session.scalar(
+        text("SELECT pg_column_toast_chunk_id(description_text) FROM jobs WHERE fingerprint = :fingerprint"),
+        {"fingerprint": fingerprint},
+    )
+
+
+@pytest.mark.asyncio
+async def test_non_description_change_keeps_description_toast_value(postgres_session) -> None:
+    """A row written for another reason must not rewrite its unchanged description.
+
+    Assigning ``excluded.description_text`` stores a fresh out-of-line copy
+    of an identical value; keeping the old datum keeps its TOAST chunk id.
+    """
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    # Random hex compresses poorly, so the value is stored out of line.
+    description = " ".join(uuid4().hex for _ in range(600))
+    original = _job(apply_url, description=description, posted_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    fingerprint = fingerprint_for(original)
+    await upsert_jobs(postgres_session, [original], sync_id=uuid4(), batch_size=10)
+    chunk_before = await _description_toast_chunk_id(postgres_session, fingerprint)
+    assert chunk_before is not None, "test description must be TOASTed out of line to be meaningful"
+
+    reposted = _job(apply_url, description=description, posted_at=datetime(2026, 2, 1, tzinfo=timezone.utc))
+    stats = await upsert_jobs(postgres_session, [reposted], sync_id=uuid4(), batch_size=10)
+
+    assert stats.changed == 1
+    assert dict(stats.change_reasons) == {"posted_at": 1}
+    assert await _description_toast_chunk_id(postgres_session, fingerprint) == chunk_before
+
+    rewritten = _job(apply_url, description=description + " changed", posted_at=datetime(2026, 2, 1, tzinfo=timezone.utc))
+    stats = await upsert_jobs(postgres_session, [rewritten], sync_id=uuid4(), batch_size=10)
+
+    assert dict(stats.change_reasons) == {"description": 1}
+    assert await _description_toast_chunk_id(postgres_session, fingerprint) != chunk_before
+
+
+@pytest.mark.asyncio
+async def test_change_reasons_report_inserts_and_reactivations(postgres_session) -> None:
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    job = _job(apply_url, description="Reactivation reason description for change tracking.")
+    fingerprint = fingerprint_for(job)
+
+    inserted = await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+    await postgres_session.execute(
+        text("UPDATE jobs SET is_active = false WHERE fingerprint = :fingerprint"),
+        {"fingerprint": fingerprint},
+    )
+    await postgres_session.commit()
+    reactivated = await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+
+    assert dict(inserted.change_reasons) == {"inserted": 1}
+    assert dict(reactivated.change_reasons) == {"reactivated": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"location": "Berlin, Germany"}, "location"),  # trigger rebuilds NEW.search_vector
+        ({"title": "Renamed TOAST Intern"}, "title"),
+    ],
+)
+async def test_trigger_rewrite_keeps_description_toast_value(postgres_session, change, reason) -> None:
+    """The pointer must survive the search_vector trigger rewriting NEW."""
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    description = " ".join(uuid4().hex for _ in range(600))
+    original = _job(apply_url, description=description)
+    fingerprint = fingerprint_for(original)
+    await upsert_jobs(postgres_session, [original], sync_id=uuid4(), batch_size=10)
+    chunk_before = await _description_toast_chunk_id(postgres_session, fingerprint)
+    assert chunk_before is not None
+
+    # Title is part of the identity fingerprint for some sources; keep the
+    # same fingerprint by updating through the same apply_url-keyed job.
+    changed = _job(apply_url, description=description, **change)
+    if fingerprint_for(changed) != fingerprint:
+        pytest.skip(f"{reason} participates in the fingerprint")
+    stats = await upsert_jobs(postgres_session, [changed], sync_id=uuid4(), batch_size=10)
+
+    assert stats.change_reasons[reason] == 1
+    assert stats.change_reasons["description"] == 0
+    assert await _description_toast_chunk_id(postgres_session, fingerprint) == chunk_before
+
+
+@pytest.mark.asyncio
+async def test_reactivation_keeps_description_toast_value(postgres_session) -> None:
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    description = " ".join(uuid4().hex for _ in range(600))
+    job = _job(apply_url, description=description)
+    fingerprint = fingerprint_for(job)
+    await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+    chunk_before = await _description_toast_chunk_id(postgres_session, fingerprint)
+    await postgres_session.execute(
+        text("UPDATE jobs SET is_active = false WHERE fingerprint = :fingerprint"),
+        {"fingerprint": fingerprint},
+    )
+    await postgres_session.commit()
+
+    stats = await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+
+    assert dict(stats.change_reasons) == {"reactivated": 1}
+    assert await _description_toast_chunk_id(postgres_session, fingerprint) == chunk_before

@@ -12,8 +12,9 @@ Two data directories exist and are deliberately kept distinct:
 
 ``runtime_data_dir()``
     Writable output the pipeline produces at runtime (rejection logs,
-    unmapped-category reports).  Honours ``$DATA_DIR`` and is resolved on
-    every call so tests and deployments can redirect it.
+    unmapped-category reports, the slug-404 cooldown cache, step logs).
+    Honours ``$DATA_DIR`` and is resolved on every call so tests and
+    deployments can redirect it.
 """
 
 from __future__ import annotations
@@ -40,13 +41,14 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 #: Repository checkout containing ``pipeline/``, ``backend/``, ``frontend/``.
 REPO_ROOT = PACKAGE_ROOT.parent
 
-#: Directory *above* the repository; the base for filesystem log paths.
+#: Directory *above* the repository.
 WORKSPACE_ROOT = REPO_ROOT.parent
 
 #: Read-only lookup data bundled into the wheel.
 PACKAGE_DATA_DIR = PACKAGE_ROOT / "data"
 
-#: Writable scratch output (CSV exports, slug caches).
+#: Writable scratch output (cleanup test-mode CSV exports). Lives inside the
+#: image in deployments, so nothing that must persist belongs here.
 OUTPUT_DIR = PACKAGE_ROOT / "output"
 
 #: Pipeline YAML configuration.

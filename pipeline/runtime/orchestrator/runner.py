@@ -47,6 +47,7 @@ def _empty_results() -> dict[str, Any]:
         "boards_retired": 0,
         "orphans_swept": 0,
         "sweep_skipped_reason": None,
+        "ai_steps_skipped": [],
     }
 
 
