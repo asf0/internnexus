@@ -106,6 +106,7 @@
       "from_module": "pipeline.infra.models",
       "imported_names": [
         "Job",
+        "JobBoardMembership",
         "JobBoardSnapshot",
         "JobSource",
         "PipelineSyncState"
@@ -142,6 +143,7 @@
       "source_file": "repositories/board_snapshots.py",
       "from_module": "sqlalchemy",
       "imported_names": [
+        "delete",
         "exists",
         "select",
         "update"
@@ -542,15 +544,6 @@
       "imported_names": [
         "JobLocationData",
         "LocationUpdate"
-      ],
-      "kind": "top-level"
-    },
-    {
-      "source_file": "repositories/sqlalchemy_repo.py",
-      "from_module": "pipeline.repositories.sync_ops",
-      "imported_names": [
-        "SYNC_BATCH_SIZE",
-        "batched_delete_inactive"
       ],
       "kind": "top-level"
     },

@@ -161,6 +161,10 @@ def changed_only_job_upsert(rows: list[dict]):
                 (classification_input_changed, None),
                 else_=Job.job_category,
             ),
+            "classification_failures": case(
+                (classification_input_changed, 0),
+                else_=Job.classification_failures,
+            ),
             "job_type": excluded.job_type,
             "work_mode": excluded.work_mode,
             "posted_at": excluded.posted_at,

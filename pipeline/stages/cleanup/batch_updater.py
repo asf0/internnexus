@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -162,44 +161,6 @@ async def cleanup_locations(
             location_cache_max_size=location_cache_max_size,
             warm_batch=warm_batch,
         )
-    finally:
-        if should_close_session:
-            await active_session.close()
-
-
-async def delete_inactive_jobs(
-    session: AsyncSession | None = None,
-    sync_id: UUID | None = None,
-    batch_size: int | None = None,
-    max_attempts: int | None = None,
-    base_delay: float | None = None,
-    max_delay: float | None = None,
-) -> int:
-    logger.info("=" * 60)
-    logger.info("STEP: Deleting inactive jobs (sync model)...")
-    logger.info("=" * 60)
-
-    should_close_session = session is None
-    active_session = session if session is not None else AsyncSessionLocal()
-
-    try:
-        if sync_id is None:
-            raise ValueError("sync_id is required to delete inactive jobs safely")
-        repo = SQLAlchemyJobRepository(active_session)
-        deleted_count = await repo.delete_inactive_jobs(
-            sync_id,
-            batch_size=batch_size,
-            max_attempts=max_attempts,
-            base_delay=base_delay,
-            max_delay=max_delay,
-        )
-        if deleted_count == 0:
-            logger.info("No inactive jobs to delete")
-            return 0
-
-        logger.info(f"Successfully deleted {deleted_count} inactive jobs")
-        return deleted_count
-
     finally:
         if should_close_session:
             await active_session.close()

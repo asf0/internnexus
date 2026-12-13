@@ -1,13 +1,12 @@
 """Orphan sweep and board retirement against PostgreSQL.
 
 Set PIPELINE_TEST_DATABASE_URL to a migrated disposable PostgreSQL database
-(Alembic head, including 0020_board_last_verified_at). Each test runs in an
+(Alembic head, including 0023_job_board_memberships). Each test runs in an
 outer transaction that is rolled back.
 """
 
 from __future__ import annotations
 
-import json
 import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -19,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from pipeline.domain import JobSchema
 from pipeline.domain.board_snapshot import build_board_snapshot
 from pipeline.domain.job_identity import fingerprint_for
-from pipeline.repositories.board_snapshots import reconcile_board
+from pipeline.repositories.board_snapshots import persist_bootstrap_snapshot, reconcile_board
 from pipeline.repositories.orphan_sweep import sweep_orphaned_jobs
 from pipeline.stages.ingest.upsert import upsert_jobs
 
@@ -40,13 +39,13 @@ async def session():
         migrated = await connection.scalar(
             text(
                 "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'job_board_snapshots' AND column_name = 'last_verified_at')"
+                "WHERE table_name = 'job_board_memberships' AND column_name = 'pending')"
             )
         )
         await connection.rollback()
         if not migrated:
             await engine.dispose()
-            pytest.skip("test database has not been upgraded to 0020_board_last_verified_at")
+            pytest.skip("test database has not been upgraded to 0023_job_board_memberships")
         transaction = await connection.begin()
         # Isolate from rows other suites may have committed.
         await connection.execute(text("DELETE FROM job_board_snapshots"))
@@ -70,21 +69,22 @@ def _job(slug: str) -> JobSchema:
     )
 
 
-async def _add_board(db, slug: str, jobs: list[JobSchema], *, verified_ago: timedelta) -> None:
-    manifest = {fingerprint_for(job): "hash" for job in jobs}
+async def _add_board(db, slug: str, jobs: list[JobSchema], *, verified_ago: timedelta, pending: bool = False) -> None:
     await db.execute(
         text(
-            "INSERT INTO job_board_snapshots (source, company_slug, board_hash, manifest, job_count, last_verified_at) "
-            "VALUES ('greenhouse', :slug, :hash, CAST(:manifest AS jsonb), :count, :verified)"
+            "INSERT INTO job_board_snapshots (source, company_slug, board_hash, job_count, last_verified_at) "
+            "VALUES ('greenhouse', :slug, :hash, :count, :verified)"
         ),
-        {
-            "slug": slug,
-            "hash": uuid4().hex,
-            "manifest": json.dumps(manifest),
-            "count": len(manifest),
-            "verified": NOW - verified_ago,
-        },
+        {"slug": slug, "hash": uuid4().hex, "count": len(jobs), "verified": NOW - verified_ago},
     )
+    for job in jobs:
+        await db.execute(
+            text(
+                "INSERT INTO job_board_memberships (source, company_slug, fingerprint, content_hash, pending) "
+                "VALUES ('greenhouse', :slug, :fp, 'hash', :pending)"
+            ),
+            {"slug": slug, "fp": fingerprint_for(job), "pending": pending},
+        )
     await db.commit()
 
 
@@ -147,7 +147,9 @@ async def test_large_sweep_is_refused_without_permission(session) -> None:
     assert await _active(session, orphan) and await _active(session, stale_only)
     assert await session.scalar(text("SELECT count(*) FROM job_board_snapshots")) == 2
 
-    allowed = await sweep_orphaned_jobs(session, board_stale_days=14, board_stale_runs=3, max_ratio=0.25, allow_large=True)
+    allowed = await sweep_orphaned_jobs(
+        session, board_stale_days=14, board_stale_runs=3, max_ratio=0.25, allow_large=True
+    )
     assert allowed.jobs_deactivated == 2
 
 
@@ -180,23 +182,15 @@ async def test_swept_job_is_reactivated_when_its_board_returns(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_manifest_entries_still_count_as_live(session) -> None:
+async def test_pending_members_still_count_as_live(session) -> None:
     job = _job("pending")
     await upsert_jobs(session, [job], sync_id=uuid4(), batch_size=10)
-    await session.execute(
-        text(
-            "INSERT INTO job_board_snapshots (source, company_slug, board_hash, manifest, job_count) "
-            "VALUES ('greenhouse', 'pending-board', 'h', CAST(:manifest AS jsonb), 0)"
-        ),
-        {"manifest": json.dumps({fingerprint_for(job): "pending:hash"})},
-    )
-    await session.commit()
+    await _add_board(session, "pending-board", [job], verified_ago=timedelta(0), pending=True)
 
     result = await sweep_orphaned_jobs(session, board_stale_days=14, board_stale_runs=3, max_ratio=1.0)
 
     assert result.orphans_found == 0
     assert await _active(session, job)
-
 
 
 @pytest.mark.asyncio
@@ -246,3 +240,126 @@ async def test_guard_boundary_allows_exactly_the_limit(session) -> None:
 
     over = await sweep_orphaned_jobs(session, board_stale_days=14, board_stale_runs=3, max_ratio=0.49, dry_run=True)
     assert over.skipped_reason and "allow-large-sweep" in over.skipped_reason
+
+
+async def _members(db, slug: str) -> dict[str, bool]:
+    rows = await db.execute(
+        text("SELECT fingerprint, pending FROM job_board_memberships WHERE company_slug = :slug"), {"slug": slug}
+    )
+    return {fingerprint: pending for fingerprint, pending in rows.all()}
+
+
+@pytest.mark.asyncio
+async def test_reconcile_keeps_memberships_in_step_through_two_strikes(session) -> None:
+    kept, dropped, shared = _job("kept"), _job("dropped"), _job("shared")
+    await reconcile_board(session, "greenhouse", "board-a", build_board_snapshot([kept, dropped, shared]))
+    await reconcile_board(session, "greenhouse", "board-b", build_board_snapshot([shared]))
+    assert await _members(session, "board-a") == {
+        fingerprint_for(kept): False,
+        fingerprint_for(dropped): False,
+        fingerprint_for(shared): False,
+    }
+
+    # First miss: kept as a pending member, still active.
+    await reconcile_board(session, "greenhouse", "board-a", build_board_snapshot([kept]))
+    assert await _members(session, "board-a") == {
+        fingerprint_for(kept): False,
+        fingerprint_for(dropped): True,
+        fingerprint_for(shared): True,
+    }
+    assert await _active(session, dropped)
+
+    # Second miss: dropped is deactivated, shared survives (board-b lists it),
+    # and both leave board-a's membership.
+    await reconcile_board(session, "greenhouse", "board-a", build_board_snapshot([kept]))
+    assert await _members(session, "board-a") == {fingerprint_for(kept): False}
+    assert not await _active(session, dropped)
+    assert await _active(session, shared)
+
+    stored_hash = await session.scalar(
+        text("SELECT board_hash FROM job_board_snapshots WHERE company_slug = 'board-a'")
+    )
+    assert stored_hash == build_board_snapshot([kept]).board_hash
+
+
+@pytest.mark.asyncio
+async def test_retired_board_takes_its_memberships_with_it(session) -> None:
+    await _world(session)
+
+    await sweep_orphaned_jobs(session, board_stale_days=14, board_stale_runs=3, max_ratio=1.0)
+
+    assert await _members(session, "dead") == {}
+    assert len(await _members(session, "alive")) == 2
+
+
+async def _member_rows(db, slug: str) -> dict[str, tuple[str, bool]]:
+    rows = await db.execute(
+        text("SELECT fingerprint, content_hash, pending FROM job_board_memberships WHERE company_slug = :slug"),
+        {"slug": slug},
+    )
+    return {fingerprint: (content_hash, pending) for fingerprint, content_hash, pending in rows.all()}
+
+
+async def _stored_manifest(db, slug: str) -> dict[str, str]:
+    return await db.scalar(text("SELECT manifest FROM job_board_snapshots WHERE company_slug = :slug"), {"slug": slug})
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_rerun_then_reconcile_diffs_against_existing_members(session) -> None:
+    a, b, c = _job("boot-a"), _job("boot-b"), _job("boot-c")
+    await upsert_jobs(session, [a, b, c], sync_id=uuid4(), batch_size=10)
+
+    await persist_bootstrap_snapshot(session, "greenhouse", "boot", build_board_snapshot([a, b]))
+    await persist_bootstrap_snapshot(session, "greenhouse", "boot", build_board_snapshot([b, c]))
+    assert set(await _members(session, "boot")) == {fingerprint_for(b), fingerprint_for(c)}
+
+    snapshot = build_board_snapshot([c])
+    await reconcile_board(session, "greenhouse", "boot", snapshot)
+    assert await _members(session, "boot") == {fingerprint_for(b): True, fingerprint_for(c): False}
+    # The rollback-compatibility manifest always matches the membership rows.
+    assert await _stored_manifest(session, "boot") == {
+        fingerprint_for(b): "pending:" + build_board_snapshot([b]).manifest[fingerprint_for(b)],
+        fingerprint_for(c): snapshot.manifest[fingerprint_for(c)],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_title", [None, "Sweep Intern returns retitled"])
+async def test_pending_member_that_reappears_is_live_again(session, new_title) -> None:
+    stays, flaky = _job("stays"), _job("flaky")
+    await reconcile_board(session, "greenhouse", "flaky-board", build_board_snapshot([stays, flaky]))
+    await reconcile_board(session, "greenhouse", "flaky-board", build_board_snapshot([stays]))
+    assert (await _member_rows(session, "flaky-board"))[fingerprint_for(flaky)][1] is True
+
+    back = flaky if new_title is None else flaky.model_copy(update={"title": new_title})
+    snapshot = build_board_snapshot([stays, back])
+    await reconcile_board(session, "greenhouse", "flaky-board", snapshot)
+
+    assert (await _member_rows(session, "flaky-board"))[fingerprint_for(back)] == (
+        snapshot.manifest[fingerprint_for(back)],
+        False,
+    )
+    assert await _active(session, back)
+
+
+@pytest.mark.asyncio
+async def test_board_that_drops_to_zero_empties_over_two_strikes_and_keeps_its_row(session) -> None:
+    gone = _job("zero")
+    await reconcile_board(session, "greenhouse", "zero-board", build_board_snapshot([gone]))
+
+    empty = build_board_snapshot([])
+    await reconcile_board(session, "greenhouse", "zero-board", empty, verified=False)
+    assert await _members(session, "zero-board") == {fingerprint_for(gone): True}
+    assert await _active(session, gone)
+
+    await reconcile_board(session, "greenhouse", "zero-board", empty, verified=False)
+    assert await _members(session, "zero-board") == {}
+    assert not await _active(session, gone)
+    row = (
+        await session.execute(
+            text("SELECT job_count, board_hash FROM job_board_snapshots WHERE company_slug = 'zero-board'")
+        )
+    ).one()
+    assert row.job_count == 0
+    assert row.board_hash == empty.board_hash
+    assert await _stored_manifest(session, "zero-board") == {}

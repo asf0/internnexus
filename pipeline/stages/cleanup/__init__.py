@@ -10,10 +10,7 @@ Example:
     1500
 """
 
-from pipeline.stages.cleanup.batch_updater import (
-    cleanup_locations,
-    delete_inactive_jobs,
-)
+from pipeline.stages.cleanup.batch_updater import cleanup_locations
 from pipeline.stages.cleanup.location.cache import close_location_cache
 
-__all__ = ["cleanup_locations", "close_location_cache", "delete_inactive_jobs"]
+__all__ = ["cleanup_locations", "close_location_cache"]

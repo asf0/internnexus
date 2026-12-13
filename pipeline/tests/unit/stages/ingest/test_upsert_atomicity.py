@@ -132,10 +132,18 @@ def test_changed_only_upsert_contains_material_difference_guard() -> None:
     assert "embedding_input_hash" in sql
 
 
+def test_classification_input_change_resets_failure_count() -> None:
+    rows, _ = build_job_rows([_job()])
+    sql = str(changed_only_job_upsert(rows).compile(dialect=postgresql.dialect()))
+
+    reset = sql.split("classification_failures = CASE", 1)[1].split("END", 1)[0]
+    assert "jobs.title IS DISTINCT FROM excluded.title" in reset
+    assert "jobs.description_text IS DISTINCT FROM excluded.description_text" in reset
+    assert "ELSE jobs.classification_failures" in reset
+
+
 def test_embedding_input_hash_ignores_html_and_whitespace_presentation() -> None:
-    assert embedding_input_hash("<p>Build reliable systems</p>\n") == embedding_input_hash(
-        "Build reliable systems"
-    )
+    assert embedding_input_hash("<p>Build reliable systems</p>\n") == embedding_input_hash("Build reliable systems")
 
 
 def test_upsert_uses_embedding_input_hash_for_normalized_description() -> None:

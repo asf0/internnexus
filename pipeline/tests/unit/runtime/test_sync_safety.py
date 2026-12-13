@@ -115,7 +115,7 @@ async def test_finalize_sync_uses_run_scoped_session_for_sightings() -> None:
     runner.assess_sync = assess
     runner.cleanup_sync_sightings = cleanup
 
-    assert await runner.finalize_sync(_State(), ingest) == (0, 0)
+    assert await runner.finalize_sync(_State(), ingest) == 0
     assert observed == {
         "assess_session": run_session,
         "cleanup_session": run_session,
@@ -289,7 +289,7 @@ async def test_bootstrap_completes_without_global_mark_stale_when_only_sources_a
     calls: list[str] = []
     runner = _finalize_runner(_assessment_for(ingest), calls)
 
-    assert await runner.finalize_sync(None, ingest) == (0, 0)
+    assert await runner.finalize_sync(None, ingest) == 0
     assert calls == ["cleanup_sightings", "bootstrap_complete"]
     assert runner.results["bootstrap_completed"] is True
 
@@ -304,7 +304,7 @@ async def test_bootstrap_stays_open_when_volume_checks_fail() -> None:
         _assessment_for(ingest, previous={"greenhouse": 162_000, "lever": 70_000, "ashby": 49_000}), calls
     )
 
-    assert await runner.finalize_sync(None, ingest) == (0, 0)
+    assert await runner.finalize_sync(None, ingest) == 0
     assert calls == ["cleanup_sightings"]
     assert "bootstrap_completed" not in runner.results
     assert runner.results["bootstrap_blockers"]
@@ -316,7 +316,7 @@ async def test_snapshot_mode_never_reaches_the_bootstrap_shortcut() -> None:
     calls: list[str] = []
     runner = _finalize_runner(_assessment_for(ingest), calls)
 
-    assert await runner.finalize_sync(None, ingest) == (5, 0)
+    assert await runner.finalize_sync(None, ingest) == 5
     assert calls == []
 
 
@@ -409,7 +409,6 @@ def test_cli_passes_allow_large_sweep() -> None:
     assert run_pipeline._build_runner(build_parser(runner.config).parse_args([]), None).allow_large_sweep is False
 
 
-
 @pytest.mark.asyncio
 async def test_sweep_failure_does_not_abort_the_run(monkeypatch) -> None:
     import pipeline.runtime.orchestrator.sync_safety as sync_safety_module
@@ -437,7 +436,6 @@ async def test_allow_large_sweep_is_consumed_even_when_nothing_is_deactivated(mo
     await runner.sweep_orphans(None)
 
     assert runner.allow_large_sweep is False
-
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,6 @@ from pipeline.repositories.sightings import (
 )
 from pipeline.repositories.sqlalchemy_repo import SQLAlchemyJobRepository
 from pipeline.repositories.sync_ops import (
-    batched_delete_inactive,
     batched_mark_stale_jobs_inactive,
 )
 from pipeline.runtime.orchestrator import PipelineRunner
@@ -349,7 +348,7 @@ async def test_reactivation_and_nullable_material_field_changes(postgres_session
 
 
 @pytest.mark.asyncio
-async def test_sightings_sync_preserves_seen_and_manual_jobs_and_deletes_stale(
+async def test_sightings_sync_preserves_seen_and_manual_jobs_and_marks_stale(
     postgres_session,
 ) -> None:
     current_sync = uuid4()
@@ -406,37 +405,6 @@ async def test_sightings_sync_preserves_seen_and_manual_jobs_and_deletes_stale(
     assert states[fingerprint_for(seen)] is True
     assert states[fingerprint_for(stale)] is False
     assert states[fingerprint_for(manual)] is True
-
-    deleted = await batched_delete_inactive(
-        postgres_session,
-        current_sync,
-        batch_size=100,
-    )
-    remaining = set(
-        (
-            await postgres_session.execute(
-                text(
-                    """
-                    SELECT fingerprint
-                    FROM jobs
-                    WHERE fingerprint = ANY(:fingerprints)
-                    """
-                ),
-                {
-                    "fingerprints": [
-                        fingerprint_for(seen),
-                        fingerprint_for(stale),
-                        fingerprint_for(manual),
-                    ]
-                },
-            )
-        ).scalars()
-    )
-
-    assert deleted >= 1
-    assert fingerprint_for(seen) in remaining
-    assert fingerprint_for(stale) not in remaining
-    assert fingerprint_for(manual) in remaining
 
     cleaned = await delete_sightings(postgres_session, current_sync)
     remaining_sightings = await postgres_session.scalar(
@@ -664,14 +632,13 @@ async def test_incomplete_source_run_performs_no_stale_mutation(
     )
     _use_borrowed_session(monkeypatch, postgres_session)
 
-    marked, deleted = await PipelineRunner().finalize_sync(None, ingest)
+    marked = await PipelineRunner().finalize_sync(None, ingest)
     stale_active = await postgres_session.scalar(
         text("SELECT is_active FROM jobs WHERE fingerprint = :fingerprint"),
         {"fingerprint": fingerprint_for(stale)},
     )
 
     assert marked == 0
-    assert deleted == 0
     assert stale_active is True
 
 
@@ -722,7 +689,7 @@ async def test_failed_post_ingest_run_resumes_with_same_sightings(
 
     assert resumed_id == sync_id
     assert resumed == ingest
-    marked, deleted = await PipelineRunner().finalize_sync(state, resumed)
+    marked = await PipelineRunner().finalize_sync(state, resumed)
     status = await postgres_session.scalar(
         text("SELECT status::text FROM pipeline_runs WHERE id = :sync_id"),
         {"sync_id": sync_id},
@@ -737,7 +704,6 @@ async def test_failed_post_ingest_run_resumes_with_same_sightings(
     )
 
     assert marked == 0
-    assert deleted == 0
     assert status == "running"
     assert sighting_count == 0
     assert job_exists == 1
@@ -877,7 +843,9 @@ async def test_non_description_change_keeps_description_toast_value(postgres_ses
     assert dict(stats.change_reasons) == {"posted_at": 1}
     assert await _description_toast_chunk_id(postgres_session, fingerprint) == chunk_before
 
-    rewritten = _job(apply_url, description=description + " changed", posted_at=datetime(2026, 2, 1, tzinfo=timezone.utc))
+    rewritten = _job(
+        apply_url, description=description + " changed", posted_at=datetime(2026, 2, 1, tzinfo=timezone.utc)
+    )
     stats = await upsert_jobs(postgres_session, [rewritten], sync_id=uuid4(), batch_size=10)
 
     assert dict(stats.change_reasons) == {"description": 1}
@@ -950,3 +918,38 @@ async def test_reactivation_keeps_description_toast_value(postgres_session) -> N
 
     assert dict(stats.change_reasons) == {"reactivated": 1}
     assert await _description_toast_chunk_id(postgres_session, fingerprint) == chunk_before
+
+
+class _RejectingClassifier:
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    async def classify_batch_with_reasons(self, inputs):
+        self.seen.extend(title for title, _ in inputs)
+        return [(None, "no_mappable_token") for _ in inputs]
+
+
+@pytest.mark.asyncio
+async def test_classify_stops_resending_a_rejected_job_until_its_text_changes(postgres_session) -> None:
+    from pipeline.runtime.classify_step import run_classify_step
+
+    apply_url = f"https://example.invalid/io-test/{uuid4()}"
+    title = f"Unclassifiable {uuid4().hex}"
+    job = _job(apply_url, title=title, description="A posting the model cannot map.", job_category=None)
+    await upsert_jobs(postgres_session, [job], sync_id=uuid4(), batch_size=10)
+
+    async def failures() -> int:
+        return await postgres_session.scalar(
+            text("SELECT classification_failures FROM jobs WHERE fingerprint = :fp"), {"fp": fingerprint_for(job)}
+        )
+
+    classifier = _RejectingClassifier()
+    for _ in range(3):
+        await run_classify_step(db=postgres_session, classifier=classifier, commit_batch_size=50, max_attempts=2)
+
+    assert classifier.seen.count(title) == 2
+    assert await failures() == 2
+
+    changed = _job(apply_url, title=title, description="A rewritten posting the model cannot map.", job_category=None)
+    await upsert_jobs(postgres_session, [changed], sync_id=uuid4(), batch_size=10)
+    assert await failures() == 0

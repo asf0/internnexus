@@ -12,7 +12,18 @@ import enum
 import uuid
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -57,6 +68,9 @@ class Job(Base):
     embedding_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     search_vector: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
     job_category: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Rejected LLM answers for the current title/description; the upsert resets
+    # it when either changes. Classify skips rows at its max_attempts.
+    classification_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
     job_type: Mapped[JobType | None] = mapped_column(Enum(JobType, name="job_type"), nullable=True)
     work_mode: Mapped[WorkMode | None] = mapped_column(Enum(WorkMode, name="work_mode"), nullable=True)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -121,26 +135,28 @@ class PipelineCommand(Base):
 
 
 class JobBoardSnapshot(Base):
-    """Per-board snapshot of the observed job listing manifest.
+    """Per-board snapshot of the observed job listing.
 
     The composite primary key ``(source, company_slug)`` identifies a single
     board instance. ``board_hash`` stores a stable digest of the board's
-    job fingerprint set so the pipeline can detect content changes without
-    re-scanning every row; when it changes, ``changed_at`` is updated.
+    membership set (see ``JobBoardMembership``) so the pipeline can detect
+    content changes without re-reading it; when it changes, ``changed_at`` is
+    updated.
     """
 
     __tablename__ = "job_board_snapshots"
 
-    source: Mapped[JobSource] = mapped_column(
-        Enum(JobSource, name="job_source"), primary_key=True, nullable=False
-    )
+    source: Mapped[JobSource] = mapped_column(Enum(JobSource, name="job_source"), primary_key=True, nullable=False)
     company_slug: Mapped[str] = mapped_column(String(128), primary_key=True, nullable=False)
     board_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    manifest: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    # Deprecated: superseded by ``JobBoardMembership`` and read by nothing.
+    # Still written on every changed board so the previous pipeline image,
+    # which reads it, keeps working after a rollback (expand/contract, see
+    # deploy/compose.prod.yml). Drop it in a later release's migration.
+    # Deferred so loading a snapshot row does not pull it.
+    manifest: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}", deferred=True)
     job_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    changed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     # Last time this board was fetched successfully *and* its result was
     # trusted (not a confirmed 404, not a preserved suspicious drop). A board
     # not verified for ``sync.board_stale_days`` (dead, failing, or dropped
@@ -148,6 +164,31 @@ class JobBoardSnapshot(Base):
     last_verified_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class JobBoardMembership(Base):
+    """One job listed on one board, as of the board's last snapshot.
+
+    ``pending`` marks a job missing from the latest fetch: it still counts as
+    listed (the orphan sweep keeps it) and is deactivated only if it is missing
+    again on the next reconcile. Rows go with their board (ON DELETE CASCADE).
+    """
+
+    __tablename__ = "job_board_memberships"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source", "company_slug"],
+            ["job_board_snapshots.source", "job_board_snapshots.company_slug"],
+            ondelete="CASCADE",
+        ),
+        Index("idx_job_board_memberships_fingerprint", "fingerprint"),
+    )
+
+    source: Mapped[JobSource] = mapped_column(Enum(JobSource, name="job_source"), primary_key=True)
+    company_slug: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(Text, primary_key=True)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    pending: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
 
 
 class PipelineSyncState(Base):
@@ -161,9 +202,5 @@ class PipelineSyncState(Base):
     __tablename__ = "pipeline_sync_state"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
-    snapshots_bootstrapped: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default="false"
-    )
-    snapshots_bootstrapped_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    snapshots_bootstrapped: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    snapshots_bootstrapped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

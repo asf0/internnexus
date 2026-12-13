@@ -51,7 +51,16 @@ async def rank_matches(
     signals = extract_resume_signals(resume_text)
     settings = get_settings()
 
-    await db.execute(text("SET LOCAL hnsw.ef_search = 100"))
+    # The is_active / IS NOT NULL filter runs after the HNSW scan. Without an
+    # iterative scan the index yields at most ef_search rows before filtering,
+    # so the match_rerank_pool LIMIT (1000) silently became ~100 or fewer.
+    # relaxed_order keeps scanning until the LIMIT is met; ordering may be
+    # slightly approximate, which is fine because results are reranked below.
+    await db.execute(
+        text(
+            "SELECT set_config('hnsw.ef_search', '100', true), set_config('hnsw.iterative_scan', 'relaxed_order', true)"
+        )
+    )
 
     halfvec_resume_embedding = cast(resume_embedding, HALFVEC(1024))
     distance = Job.description_embedding.cosine_distance(halfvec_resume_embedding)

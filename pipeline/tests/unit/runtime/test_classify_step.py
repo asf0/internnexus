@@ -69,6 +69,7 @@ async def test_run_classify_step_single_batch_under_commit_size():
     mock_update_result = MagicMock()
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result,
         mock_update_result,
         mock_update_result,
@@ -115,6 +116,7 @@ async def test_run_classify_step_multi_batch_over_commit_size():
     # issues a single multi-row UPDATE ... FROM (VALUES ...).
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result_1,
         mock_update_result,
         mock_batch_result_2,
@@ -142,8 +144,8 @@ async def test_run_classify_step_multi_batch_over_commit_size():
 
     assert result == ClassifyStepResult(success_count=4, error_count=0, processed_count=4)
     assert mock_db.commit.call_count == 2
-    first_query = str(mock_db.execute.await_args_list[1].args[0])
-    second_query = str(mock_db.execute.await_args_list[3].args[0])
+    first_query = str(mock_db.execute.await_args_list[2].args[0])
+    second_query = str(mock_db.execute.await_args_list[4].args[0])
     assert "jobs.posted_at DESC NULLS LAST, jobs.id DESC" in first_query
     assert "jobs.posted_at <" in second_query
     assert "jobs.posted_at IS NULL" in second_query
@@ -167,6 +169,7 @@ async def test_run_classify_step_honors_configured_commit_size():
     update_results = [MagicMock() for _ in range(2)]
     mock_db.execute.side_effect = [
         total_result,
+        MagicMock(),  # parked-job count
         first_batch,
         update_results[0],
         second_batch,
@@ -202,6 +205,7 @@ async def test_run_classify_step_classifier_returns_none():
     mock_update_result = MagicMock()
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result,
         mock_update_result,
         mock_update_result,
@@ -238,6 +242,7 @@ async def test_run_classify_step_limit_truncates():
     mock_update_result = MagicMock()
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result,
         mock_update_result,
         mock_update_result,
@@ -276,7 +281,9 @@ async def test_run_classify_step_exhausted_rows_after_exclusion():
     mock_empty_result.all = MagicMock(return_value=[])
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result,
+        MagicMock(),  # classification_failures increment for the two rejections
         mock_empty_result,
     ]
     mock_db.commit = AsyncMock()
@@ -293,7 +300,7 @@ async def test_run_classify_step_exhausted_rows_after_exclusion():
     )
 
     assert result == ClassifyStepResult(success_count=0, error_count=2, processed_count=2)
-    assert mock_db.execute.call_count == 3
+    assert mock_db.execute.call_count == 5
 
 
 @pytest.mark.asyncio
@@ -311,6 +318,7 @@ async def test_run_classify_step_does_not_close_classifier():
     mock_update_result = MagicMock()
     mock_db.execute.side_effect = [
         mock_total_result,
+        MagicMock(),  # parked-job count
         mock_batch_result,
         mock_update_result,
     ]
@@ -326,3 +334,109 @@ async def test_run_classify_step_does_not_close_classifier():
     )
 
     assert fake_classifier.close_called is False
+
+
+def _sql(stmt) -> str:
+    from sqlalchemy.dialects import postgresql
+
+    return str(stmt.compile(dialect=postgresql.dialect()))
+
+
+def _db_returning(rows):
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=len(rows))
+    batch = MagicMock()
+    batch.all = MagicMock(return_value=rows)
+    mock_db.execute.side_effect = [total, MagicMock(), batch, MagicMock(), MagicMock(), MagicMock()]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+    return mock_db
+
+
+@pytest.mark.asyncio
+async def test_rejected_jobs_get_their_failure_count_incremented():
+    rows = [
+        MagicMock(id=1, title="A", description_text="d1", posted_at=None),
+        MagicMock(id=2, title="B", description_text="d2", posted_at=None),
+    ]
+    mock_db = _db_returning(rows)
+    classifier = _FakeClassifier([(None, "no_mappable_token"), ("finance", "ok")])
+
+    await run_classify_step(db=mock_db, classifier=classifier, commit_batch_size=10, max_attempts=3)
+
+    statements = [_sql(call.args[0]) for call in mock_db.execute.call_args_list]
+    increments = [sql for sql in statements if "classification_failures=(jobs.classification_failures +" in sql]
+    assert len(increments) == 1
+    assert "jobs.job_category IS NULL" in increments[0]
+    increment_call = next(
+        call for call in mock_db.execute.call_args_list if "classification_failures=(" in _sql(call.args[0])
+    )
+    params = increment_call.args[0].compile().params
+    assert [1] in params.values()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["http_or_timeout_error", "unexpected_error", "empty_response"])
+async def test_transport_failures_do_not_count_against_the_job(reason):
+    rows = [MagicMock(id=1, title="A", description_text="d1", posted_at=None)]
+    mock_db = _db_returning(rows)
+
+    await run_classify_step(db=mock_db, classifier=_FakeClassifier([(None, reason)]), commit_batch_size=10)
+
+    statements = [_sql(call.args[0]) for call in mock_db.execute.call_args_list]
+    assert not any("classification_failures=(" in sql for sql in statements)
+
+
+@pytest.mark.asyncio
+async def test_jobs_at_max_attempts_are_neither_counted_nor_selected():
+    mock_db = _db_returning([])
+    mock_db.execute.side_effect = None
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=0)
+    mock_db.execute.return_value = total
+
+    await run_classify_step(db=mock_db, classifier=_FakeClassifier([]), commit_batch_size=10, max_attempts=5)
+
+    count_stmt = mock_db.execute.call_args_list[0].args[0]
+    sql = _sql(count_stmt)
+    assert "jobs.job_category IS NULL" in sql
+    assert "jobs.classification_failures <" in sql
+    assert 5 in count_stmt.compile().params.values()
+
+
+def test_batch_query_filters_on_max_attempts():
+    from pipeline.runtime.classify_step import _batch_query
+
+    stmt = _batch_query(10, None, None, 4)
+    assert "jobs.classification_failures <" in _sql(stmt)
+    assert 4 in stmt.compile().params.values()
+
+
+@pytest.mark.asyncio
+async def test_a_job_left_out_of_a_batch_reply_does_not_count_against_it():
+    rows = [MagicMock(id=1, title="A", description_text="d1", posted_at=None)]
+    mock_db = _db_returning(rows)
+
+    await run_classify_step(
+        db=mock_db, classifier=_FakeClassifier([(None, "missing_batch_result")]), commit_batch_size=10
+    )
+
+    statements = [_sql(call.args[0]) for call in mock_db.execute.call_args_list]
+    assert not any("classification_failures=(" in sql for sql in statements)
+
+
+@pytest.mark.asyncio
+async def test_parked_jobs_are_logged(caplog):
+    mock_db = AsyncMock()
+    total, parked = MagicMock(), MagicMock()
+    total.scalar = MagicMock(return_value=0)
+    parked.scalar = MagicMock(return_value=7)
+    mock_db.execute.side_effect = [total, parked]
+
+    with caplog.at_level("WARNING"):
+        await run_classify_step(db=mock_db, classifier=_FakeClassifier([]), commit_batch_size=10, max_attempts=3)
+
+    assert "Skipping 7 uncategorized job(s) the LLM rejected 3 times" in caplog.text
+    parked_sql = _sql(mock_db.execute.call_args_list[1].args[0])
+    assert "jobs.classification_failures >=" in parked_sql

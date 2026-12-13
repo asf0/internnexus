@@ -78,17 +78,6 @@ class JobRepository(Protocol):
         """
         ...
 
-    async def delete_inactive_jobs(self, sync_id: UUID) -> int:
-        """Delete inactive jobs that were not seen this run.
-
-        Args:
-            sync_id: Synchronization run whose sightings define retained jobs.
-
-        Returns:
-            Number of jobs deleted
-        """
-        ...
-
     async def get_total_count(
         self,
         since: datetime | None,

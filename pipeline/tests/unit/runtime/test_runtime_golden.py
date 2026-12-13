@@ -41,7 +41,6 @@ def _no_orphan_sweep(monkeypatch):
     monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
 
 
-
 # -- Helpers --
 
 
@@ -104,7 +103,7 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
 
     async def _finalize(_state, _ingest_result):
         calls.append("finalize_sync")
-        return 2, 1
+        return 2
 
     async def _cleanup(_state, **_kwargs):
         calls.append("cleanup")
@@ -139,7 +138,6 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
     ]
     assert result["jobs_fetched"] == 4
     assert result["jobs_marked_inactive"] == 2
-    assert result["inactive_jobs_deleted"] == 1
 
 
 # -- _assess_sync_safety tests --

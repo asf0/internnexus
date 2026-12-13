@@ -198,6 +198,7 @@ class StepsMixin(_Base):
                     db=db,
                     classifier=classifier,
                     commit_batch_size=self.classify_commit_batch_size,
+                    max_attempts=self.config.classify.max_attempts,
                     limit=limit,
                 )
             finally:

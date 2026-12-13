@@ -15,9 +15,9 @@ most recent completed run, i.e. it also missed that many runs. Runs are
 manual, so wall-clock age alone would retire every board that merely fails
 the first run after a long gap; with fewer completed runs on record nothing
 is stale. Then
-every active, non-manual job whose fingerprint appears in no remaining board
-manifest is deactivated. Manifest keys tagged ``pending:`` are still keys, so
-a job on its first miss stays active until reconciliation's second strike.
+every active, non-manual job that no remaining board lists in
+``job_board_memberships`` is deactivated. Pending members still count, so a
+job on its first miss stays active until reconciliation's second strike.
 
 A job that reappears is reactivated by the normal upsert: its board snapshot
 either is new or no longer lists it, so it is treated as changed.
@@ -42,25 +42,19 @@ from pipeline.repositories.db_retry import with_db_retry
 
 logger = logging.getLogger(__name__)
 
-# Fingerprints listed by any board snapshot. Computed per statement: the
-# AsyncSession may hand back a different pooled connection after each commit,
-# so a temp table would not survive between batches.
-_LIVE_FINGERPRINTS_CTE = """
-    live AS MATERIALIZED (
-        SELECT DISTINCT jsonb_object_keys(manifest) AS fingerprint
-        FROM job_board_snapshots
-        WHERE last_verified_at >= :cutoff
-    )
-"""
-
 _ORPHAN_PREDICATE = """
     jobs.is_active IS TRUE
     AND jobs.source <> 'manual'::job_source
-    AND NOT EXISTS (SELECT 1 FROM live WHERE live.fingerprint = jobs.fingerprint)
+    AND NOT EXISTS (
+        SELECT 1
+        FROM job_board_memberships m
+        JOIN job_board_snapshots s ON s.source = m.source AND s.company_slug = m.company_slug
+        WHERE m.fingerprint = jobs.fingerprint
+          AND s.last_verified_at >= :cutoff
+    )
 """
 
 _COUNT_SQL = f"""
-    WITH {_LIVE_FINGERPRINTS_CTE}
     SELECT
         (SELECT count(*) FROM jobs WHERE jobs.is_active IS TRUE AND jobs.source <> 'manual'::job_source) AS active,
         (SELECT count(*) FROM jobs WHERE {_ORPHAN_PREDICATE}) AS orphans,
@@ -68,14 +62,12 @@ _COUNT_SQL = f"""
 """
 
 _BREAKDOWN_BY_SOURCE_SQL = f"""
-    WITH {_LIVE_FINGERPRINTS_CTE}
     SELECT jobs.source::text AS source, count(*) AS n
     FROM jobs WHERE {_ORPHAN_PREDICATE}
     GROUP BY 1 ORDER BY 2 DESC
 """
 
 _TOP_COMPANIES_SQL = f"""
-    WITH {_LIVE_FINGERPRINTS_CTE}
     SELECT jobs.source::text AS source, jobs.company AS company, count(*) AS n
     FROM jobs WHERE {_ORPHAN_PREDICATE}
     GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20
@@ -91,21 +83,27 @@ _NTH_COMPLETED_RUN_SQL = """
 # No board is older than this: used when too few runs are on record.
 _NOTHING_IS_STALE = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
+# Their job_board_memberships rows go with them (ON DELETE CASCADE).
 _DELETE_STALE_BOARDS_SQL = """
     DELETE FROM job_board_snapshots WHERE last_verified_at < :cutoff
 """
 
-_DEACTIVATE_BATCH_SQL = f"""
-    WITH {_LIVE_FINGERPRINTS_CTE},
-    batch AS (
-        SELECT jobs.id FROM jobs
-        WHERE {_ORPHAN_PREDICATE}
-        ORDER BY jobs.id
-        FOR UPDATE SKIP LOCKED
-        LIMIT :n
-    )
+_ORPHAN_IDS_SQL = f"""
+    SELECT jobs.id FROM jobs
+    WHERE {_ORPHAN_PREDICATE}
+    ORDER BY jobs.id
+    LIMIT :n
+"""
+
+# The ids are listed once, then updated in batches. Memberships cannot change
+# in between: the
+# sweep runs inside the job sync lock, which ingest also holds. The guards
+# keep a job that was deactivated or turned manual meanwhile out of the count.
+_DEACTIVATE_IDS_SQL = """
     UPDATE jobs SET is_active = false
-    FROM batch WHERE jobs.id = batch.id
+    WHERE jobs.id = ANY(:ids)
+      AND jobs.is_active IS TRUE
+      AND jobs.source <> 'manual'::job_source
     RETURNING jobs.id
 """
 
@@ -173,7 +171,12 @@ async def sweep_orphaned_jobs(
     if orphans:
         by_source = {row.source: int(row.n) for row in await session.execute(text(_BREAKDOWN_BY_SOURCE_SQL), params)}
     await session.rollback()  # end the read transaction; no locks held across the decision
-    found = {"active_jobs": active, "orphans_found": orphans, "stale_boards": stale_boards, "orphans_by_source": by_source}
+    found = {
+        "active_jobs": active,
+        "orphans_found": orphans,
+        "stale_boards": stale_boards,
+        "orphans_by_source": by_source,
+    }
     logger.info(
         "Orphan sweep: %d of %d active jobs are on no live board %s; %d stale board(s) (cutoff %s)",
         orphans,
@@ -214,16 +217,30 @@ async def sweep_orphaned_jobs(
         rollback=session.rollback,
     )
 
+    async def _list_orphans() -> list:
+        # Capped at the count the guard approved; anything left is picked up
+        # (and guarded again) by the next run.
+        result = await session.execute(text(_ORPHAN_IDS_SQL), {**params, "n": orphans})
+        ids = [row[0] for row in result.fetchall()]
+        await session.rollback()  # read only; release the snapshot before writing
+        return ids
+
+    orphan_ids = await with_db_retry(
+        _list_orphans,
+        max_attempts=max_attempts,
+        base_delay=base_delay,
+        max_delay=max_delay,
+        rollback=session.rollback,
+    )
+
     deactivated = 0
-    while True:
+    for start in range(0, len(orphan_ids), batch_size):
+        chunk = orphan_ids[start : start + batch_size]
         batch_ids: list = []
 
         async def _batch() -> int:
             batch_ids.clear()
-            remaining = max(1, orphans - deactivated)
-            result = await session.execute(
-                text(_DEACTIVATE_BATCH_SQL), {**params, "n": min(batch_size, remaining)}
-            )
+            result = await session.execute(text(_DEACTIVATE_IDS_SQL), {"ids": chunk})
             batch_ids.extend(row[0] for row in result.fetchall())
             await session.commit()
             return len(batch_ids)
@@ -238,11 +255,8 @@ async def sweep_orphaned_jobs(
         if batch_ids:
             await invalidate_job_detail_cache(batch_ids)
         deactivated += n
-        if n == 0 or deactivated >= orphans:
-            # Capped at the count the guard approved; anything left is picked
-            # up (and guarded again) by the next run.
-            break
-        logger.info("Orphan sweep: deactivated %d job(s) so far", deactivated)
+        if start + batch_size < len(orphan_ids):
+            logger.info("Orphan sweep: deactivated %d job(s) so far", deactivated)
 
     logger.info("Orphan sweep retired %d board(s) and deactivated %d job(s)", boards_retired, deactivated)
     return SweepResult(**found, boards_retired=boards_retired, jobs_deactivated=deactivated)
