@@ -1,6 +1,6 @@
 """Unit tests for core text utilities."""
 
-from internnexus_core.text import clean_text_for_embedding
+from internnexus_core.text import clean_text_for_embedding, embedding_input_hash, job_embedding_text
 
 
 class TestCleanTextForEmbedding:
@@ -55,3 +55,19 @@ class TestCleanTextForEmbedding:
         result = clean_text_for_embedding(text)
         assert "```" not in result
         assert "def hello()" in result
+
+
+def test_job_embedding_text_puts_title_before_description():
+    assert job_embedding_text("Backend Engineer", "Build APIs") == "Backend Engineer\n\nBuild APIs"
+
+
+def test_job_embedding_text_without_title_is_the_description():
+    assert job_embedding_text(None, "Build APIs") == "Build APIs"
+    assert job_embedding_text("   ", "Build APIs") == "Build APIs"
+
+
+def test_job_embedding_text_hash_changes_with_the_title():
+    same_description = "Build APIs"
+    assert embedding_input_hash(job_embedding_text("Backend Engineer", same_description)) != embedding_input_hash(
+        job_embedding_text("Data Engineer", same_description)
+    )

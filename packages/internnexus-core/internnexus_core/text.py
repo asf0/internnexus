@@ -72,6 +72,19 @@ def clean_text_for_embedding(
     return text[:max_chars]
 
 
+def job_embedding_text(title: str | None, description: str | None) -> str:
+    """Return the raw text a job is embedded from: its title, then its description.
+
+    The title is the strongest signal of what a job is; embedding the
+    description alone ranked same-function jobs measurably worse. The
+    pipeline's embed step and its upsert change detection both call this, so
+    the stored embedding_input_hash always describes the text actually sent.
+    """
+    title = (title or "").strip()
+    description = description or ""
+    return f"{title}\n\n{description}" if title else description
+
+
 def embedding_input_hash(text: str) -> str:
     """Return a stable digest of the exact text sent to the embedding provider."""
     cleaned = clean_text_for_embedding(text)

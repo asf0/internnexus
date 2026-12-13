@@ -295,6 +295,7 @@
       "imported_names": [
         "clean_job_description",
         "embedding_input_hash",
+        "job_embedding_text",
         "strip_control_chars"
       ],
       "kind": "top-level"

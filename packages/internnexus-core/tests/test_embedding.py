@@ -289,3 +289,40 @@ async def test_permanent_batch_failure_still_falls_back_to_per_item():
     result = await service.embed_many(["a", "b"], batch_size=2)
     assert len(result) == 2
     assert calls == [["a", "b"], ["a"], ["b"]]
+
+
+class TestQueryPrefix:
+    def _service(self, prefix: str) -> tuple[QueryEmbeddingService, list[object]]:
+        service = QueryEmbeddingService(config=EmbeddingConfig(query_prefix=prefix))
+        sent: list[object] = []
+
+        async def _one(text: str) -> list[float]:
+            sent.append(text)
+            return [0.0]
+
+        async def _many(texts: list[str], batch_size: int = 3) -> list[list[float]]:
+            sent.append(texts)
+            return [[0.0] for _ in texts]
+
+        service._embed_openai_compatible = _one  # type: ignore[method-assign]
+        service._embed_many_openai_compatible = _many  # type: ignore[method-assign]
+        return service, sent
+
+    def test_default_has_no_prefix(self):
+        assert EmbeddingConfig().query_prefix == ""
+
+    @pytest.mark.asyncio
+    async def test_prefix_is_prepended_after_cleaning_and_keeps_its_newline(self):
+        service, sent = self._service("Instruct: find jobs\nQuery: ")
+        await service.embed("  <p>Python   developer</p>  ")
+        await service.embed_many(["Data\n\nanalyst", "Nurse"])
+        assert sent == [
+            "Instruct: find jobs\nQuery: Python developer",
+            ["Instruct: find jobs\nQuery: Data analyst", "Instruct: find jobs\nQuery: Nurse"],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_empty_prefix_sends_cleaned_text_unchanged(self):
+        service, sent = self._service("")
+        await service.embed("  Python   developer ")
+        assert sent == ["Python developer"]

@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from internnexus_core.text import clean_text_for_embedding, embedding_input_hash
+from internnexus_core.text import clean_text_for_embedding, embedding_input_hash, job_embedding_text
 from pipeline.infra.daily_json_logger import DailyJsonLogger
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.infra.embedding import QueryEmbeddingService as EmbeddingService
@@ -242,7 +242,9 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
             continue
 
         jobs_in_db.append(job)
-        texts.append(text)
+        # The length checks above use the description alone, matching the SQL
+        # candidate filter: a title must not make an empty posting embeddable.
+        texts.append(clean_text_for_embedding(job_embedding_text(job.title, desc_str)))
 
     if skipped_entries:
         _append_jsonl_batch(log_path, skipped_entries)
@@ -273,7 +275,7 @@ async def _mark_jobs_skipped(db: AsyncSession, skipped_jobs: list[tuple[UUID, st
     )
 
 
-def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str]]):
+def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str, str | None]]):
     """Build one multi-row UPDATE for a batch of freshly computed embeddings.
 
     Replaces one `UPDATE ... WHERE jobs.id = $1` round trip per job (197,649 of
@@ -284,9 +286,15 @@ def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str]]):
     HNSW index and shrinking the embedding column.
 
     Every guard from the per-row form is preserved, so a row is still only
-    written when it is active, unembedded, unskipped, and its input hash either
-    matches or is unset. `rowcount` therefore keeps its original meaning: the
-    number of jobs actually embedded.
+    written when it is active, unembedded, unskipped, and its text has not
+    changed since it was read. `rowcount` therefore keeps its original meaning:
+    the number of jobs actually embedded.
+
+    Each row carries (id, embedding, hash of the text embedded, stored hash as
+    read). "Unchanged since read" compares the stored hash with the one read,
+    not with the new hash: when the hash definition changes (as when the title
+    joined the embedded text), a row still holding an old-style hash would
+    otherwise never match and be re-embedded and discarded on every run.
 
     The embedding column type is read from the model rather than hardcoded so
     this keeps working when the column changes dimension or precision. The
@@ -298,6 +306,7 @@ def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str]]):
         column("id", PG_UUID(as_uuid=True)),
         column("emb", embedding_type),
         column("hash", String),
+        column("read_hash", String),
         name="v",
     ).data(rows)
 
@@ -310,7 +319,7 @@ def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str]]):
         .where(
             or_(
                 Job.embedding_input_hash == batch.c.hash,
-                Job.embedding_input_hash.is_(None),
+                Job.embedding_input_hash.is_not_distinct_from(batch.c.read_hash),
             )
         )
         .values(
@@ -412,7 +421,13 @@ async def _embed_and_save(
             async with db.begin_nested():
                 if embedded:
                     rows = [
-                        (job.id, embedding, embedding_input_hash(job.description_text)) for job, embedding in embedded
+                        (
+                            job.id,
+                            embedding,
+                            embedding_input_hash(job_embedding_text(job.title, job.description_text)),
+                            job.embedding_input_hash,
+                        )
+                        for job, embedding in embedded
                     ]
                     result = await db.execute(_embedding_update_stmt(rows))
                     written = int(getattr(result, "rowcount", 0) or 0)

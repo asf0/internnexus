@@ -115,3 +115,18 @@ def test_password_auth_flag_parses_like_the_frontend(raw, expected) -> None:
     from app.infra.config import Settings
 
     assert Settings.parse_password_auth_flag(raw) is expected
+
+
+def test_embedding_query_prefix_defaults_to_qwen_resume_instruction() -> None:
+    prefix = Settings(**_settings_kwargs()).embedding_query_prefix
+    assert prefix.startswith("Instruct: ")
+    assert prefix.endswith("\nQuery: ")
+
+
+def test_embedding_query_prefix_reads_literal_backslash_n_as_newline() -> None:
+    settings = Settings(**_settings_kwargs(embedding_query_prefix="Instruct: x\\nQuery: "))
+    assert settings.embedding_query_prefix == "Instruct: x\nQuery: "
+
+
+def test_embedding_query_prefix_can_be_disabled() -> None:
+    assert Settings(**_settings_kwargs(embedding_query_prefix="")).embedding_query_prefix == ""

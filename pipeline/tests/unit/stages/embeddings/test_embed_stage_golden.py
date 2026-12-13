@@ -146,7 +146,9 @@ def test_empty_and_short_jobs_are_skipped_and_logged(tmp_path: Path, monkeypatch
     valid_jobs, texts, skipped = batch_embedder._prepare_job_texts(jobs)
 
     assert valid_jobs == [jobs[2]]
-    assert len(texts) == 1
+    # The title leads the embedded text; the short job stays skipped even
+    # though its title would push it over the minimum length.
+    assert texts == ["Valid A sufficiently detailed role description for embedding."]
     assert [reason for _job_id, reason in skipped] == ["empty_text", "too_short"]
     records = [json.loads(line) for line in batch_embedder._get_skipped_jobs_log_path().read_text().splitlines()]
     assert [record["reason"] for record in records] == ["empty_text", "too_short"]
