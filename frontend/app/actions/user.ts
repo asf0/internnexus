@@ -2,6 +2,7 @@
 
 import { logoutUser } from '@/app/actions/auth';
 import { BackendError, backendFetch } from '@/lib/api.server';
+import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
 import { revalidatePath } from 'next/cache';
 import {
   HomeStateSchema,
@@ -79,6 +80,9 @@ export async function updateUserProfile(
 export async function changePassword(
   data: ChangePasswordData
 ): Promise<{ success: boolean; error?: string }> {
+  if (!ENABLE_CREDENTIAL_AUTH) {
+    return { success: false, error: 'Password sign-in is disabled.' };
+  }
   try {
     await backendFetch('/users/me/password', {
       method: 'PUT',

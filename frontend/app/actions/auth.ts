@@ -1,6 +1,7 @@
 'use server';
 
 import { BackendError, requestBackend } from '@/lib/api.server';
+import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
 import type { RegisterRequest } from '@/lib/types/auth';
 
 export type LogoutResult = { success: true } | { success: false; error: string };
@@ -10,6 +11,10 @@ export async function registerUser(data: RegisterRequest): Promise<{
   error?: string;
   errorType?: string;
 }> {
+  // Server actions are callable directly even when the form is hidden.
+  if (!ENABLE_CREDENTIAL_AUTH) {
+    return { success: false, error: 'Email registration is disabled.' };
+  }
   try {
     const result = await requestBackend(
       '/auth/register',
