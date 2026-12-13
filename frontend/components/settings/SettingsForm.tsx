@@ -166,7 +166,7 @@ export default function SettingsForm({
 
     // Keep the toolbar identity current.
     try {
-      await updateSession({ name: profileResult.name, image: profileResult.image });
+      await updateSession({ name: profileResult.name });
     } catch (err) {
       console.error('Failed to refresh session after profile update', err);
     }

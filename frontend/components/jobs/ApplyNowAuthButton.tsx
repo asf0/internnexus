@@ -4,7 +4,12 @@ import { useCallback, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { ExternalLink } from 'lucide-react';
 import { Button, Toast } from '@/components/ui';
-import { SESSION_STORAGE_KEYS } from '@/lib/constants';
+import {
+  clearPendingApplyStorage,
+  openPlaceholderWindow,
+  readPendingApply,
+  storePendingApply,
+} from '@/lib/pending-apply';
 import { toSafeHttpUrl } from '@/lib/utils';
 import { trackJobClick } from '@/app/actions/jobs';
 
@@ -30,6 +35,7 @@ export default function ApplyNowAuthButton({
     const safeUrl = toSafeHttpUrl(url);
     if (!safeUrl) {
       setApplyToastMessage('This apply link is invalid or unsupported.');
+      if (targetWindow && !targetWindow.closed) targetWindow.close();
       return false;
     }
 
@@ -52,21 +58,19 @@ export default function ApplyNowAuthButton({
     if (isLoading) return;
 
     setIsLoading(true);
+    // Open the tab synchronously: awaiting the tracking call first would lose
+    // the user activation and get the popup blocked (notably in Safari).
+    const applyWindow = openPlaceholderWindow();
+    let targetUrl = applyUrl;
     try {
       const result = await trackJobClick(jobId);
-
-      if ('error' in result) {
-        // Fallback to original URL on error
-        openApplyUrl(applyUrl);
-        return;
-      }
-
-      openApplyUrl(result.apply_url);
+      if (!('error' in result)) targetUrl = result.apply_url;
     } catch {
-      openApplyUrl(applyUrl);
+      // Tracking must never block the apply; use the original URL.
     } finally {
       setIsLoading(false);
     }
+    openApplyUrl(targetUrl, applyWindow);
   }, [jobId, applyUrl, isLoading, openApplyUrl]);
 
   const handleClick = useCallback(() => {
@@ -82,16 +86,15 @@ export default function ApplyNowAuthButton({
     }
 
     setPendingApplyUrl(safeApplyUrl);
-    sessionStorage.setItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL, safeApplyUrl);
-    sessionStorage.setItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID, jobId);
+    storePendingApply(safeApplyUrl, jobId);
     setIsAuthModalOpen(true);
   }, [applyUrl, jobId, isAuthenticated, handleAuthenticatedClick]);
 
   const handleAuthSuccess = useCallback(
     async (applyWindow?: Window | null) => {
-      const urlToOpen =
-        pendingApplyUrl || sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-      const storedJobId = sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+      const stored = readPendingApply();
+      const urlToOpen = pendingApplyUrl || stored?.url;
+      const storedJobId = stored?.jobId ?? (pendingApplyUrl ? jobId : null);
 
       if (!urlToOpen) {
         setIsAuthModalOpen(false);
@@ -104,8 +107,7 @@ export default function ApplyNowAuthButton({
           const result = await trackJobClick(storedJobId);
           if (!('error' in result)) {
             openApplyUrl(result.apply_url, applyWindow);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+            clearPendingApplyStorage();
             setPendingApplyUrl(null);
             setIsAuthModalOpen(false);
             return;
@@ -116,20 +118,19 @@ export default function ApplyNowAuthButton({
       }
 
       openApplyUrl(urlToOpen, applyWindow);
-      sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-      sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+      clearPendingApplyStorage();
       setPendingApplyUrl(null);
       setIsAuthModalOpen(false);
     },
-    [openApplyUrl, pendingApplyUrl]
+    [openApplyUrl, pendingApplyUrl, jobId]
   );
 
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    const storedApplyUrl = sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-    const storedJobId = sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
-    if (!storedApplyUrl) return;
+    const pending = readPendingApply();
+    if (!pending) return;
+    const { url: storedApplyUrl, jobId: storedJobId } = pending;
 
     // Track click and open URL after auth
     const openAfterAuth = async () => {
@@ -138,8 +139,7 @@ export default function ApplyNowAuthButton({
           const result = await trackJobClick(storedJobId);
           if (!('error' in result)) {
             openApplyUrl(result.apply_url);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+            clearPendingApplyStorage();
             setPendingApplyUrl(null);
             setIsAuthModalOpen(false);
             return;
@@ -150,8 +150,7 @@ export default function ApplyNowAuthButton({
       }
 
       openApplyUrl(storedApplyUrl);
-      sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-      sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+      clearPendingApplyStorage();
       setPendingApplyUrl(null);
       setIsAuthModalOpen(false);
     };
@@ -185,8 +184,7 @@ export default function ApplyNowAuthButton({
           onClose={() => {
             setIsAuthModalOpen(false);
             setPendingApplyUrl(null);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+            clearPendingApplyStorage();
           }}
           defaultMode="login"
           onAuthSuccess={handleAuthSuccess}

@@ -3,7 +3,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { markApplied, saveJob, unmarkApplied, unsaveJob } from '@/app/actions/user';
 import { trackJobClick } from '@/app/actions/jobs';
-import { SESSION_STORAGE_KEYS } from '@/lib/constants';
+import {
+  clearPendingApplyStorage,
+  openPlaceholderWindow,
+  readPendingApply,
+  storePendingApply,
+} from '@/lib/pending-apply';
 import { toSafeHttpUrl } from '@/lib/utils';
 
 interface UseJobActionsProps {
@@ -146,6 +151,7 @@ export function useJobActions({
     const safeUrl = toSafeHttpUrl(url);
     if (!safeUrl) {
       setActionToast({ type: 'error', message: 'This apply link is invalid or unsupported.' });
+      if (targetWindow && !targetWindow.closed) targetWindow.close();
       return false;
     }
 
@@ -174,24 +180,21 @@ export function useJobActions({
 
     setPendingApplyUrl(safeApplyUrl);
     setPendingApplyJobId(jobId);
-    sessionStorage.setItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL, safeApplyUrl);
-    sessionStorage.setItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID, jobId);
+    storePendingApply(safeApplyUrl, jobId);
     setIsAuthModalOpen(true);
   }, []);
 
   const clearPendingApply = useCallback(() => {
-    sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-    sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+    clearPendingApplyStorage();
     setPendingApplyUrl(null);
     setPendingApplyJobId(null);
   }, []);
 
   const handleApplyAfterAuth = useCallback(
     async (applyWindow?: Window | null) => {
-      const urlToOpen =
-        pendingApplyUrl || sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-      const jobIdToTrack =
-        pendingApplyJobId || sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
+      const stored = pendingApplyUrl ? null : readPendingApply();
+      const urlToOpen = pendingApplyUrl || stored?.url;
+      const jobIdToTrack = pendingApplyJobId || stored?.jobId;
 
       if (!urlToOpen) {
         setIsAuthModalOpen(false);
@@ -223,9 +226,9 @@ export function useJobActions({
   useEffect(() => {
     if (!isAuthenticated) return;
 
-    const storedApplyUrl = sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-    const storedJobId = sessionStorage.getItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
-    if (!storedApplyUrl) return;
+    const pending = readPendingApply();
+    if (!pending) return;
+    const { url: storedApplyUrl, jobId: storedJobId } = pending;
 
     const openAfterAuth = async () => {
       if (storedJobId) {
@@ -257,17 +260,17 @@ export function useJobActions({
         handleRequireAuthForApply(applyUrl, jobId);
         return;
       }
+      // Open the tab synchronously: awaiting the tracking call first would lose
+      // the user activation and get the popup blocked (notably in Safari).
+      const applyWindow = openPlaceholderWindow();
+      let targetUrl = applyUrl;
       try {
         const result = await trackJobClick(jobId);
-        if (!('error' in result)) {
-          openApplyUrl(result.apply_url);
-          promptAppliedConfirmation(jobId);
-          return;
-        }
+        if (!('error' in result)) targetUrl = result.apply_url;
       } catch {
-        // fallback below
+        // Tracking must never block the apply; use the original URL.
       }
-      openApplyUrl(applyUrl);
+      openApplyUrl(targetUrl, applyWindow);
       promptAppliedConfirmation(jobId);
     },
     [isAuthenticated, handleRequireAuthForApply, openApplyUrl, promptAppliedConfirmation]

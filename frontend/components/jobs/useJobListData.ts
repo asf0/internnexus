@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { fetchMatchPage } from '@/app/actions/match';
 import { fetchJobPage } from '@/app/actions/jobs';
@@ -40,6 +40,10 @@ export function useJobListData({
   const [lastLoadedPage, setLastLoadedPage] = useState(currentPage);
   const [listError, setListError] = useState<string | null>(null);
 
+  // Bumped whenever the filters change so a late load-more response for the
+  // previous filters cannot be appended to the new list.
+  const loadMoreGeneration = useRef(0);
+
   const searchQuery = searchParams.get('search') || '';
   const company = searchParams.get('company') || '';
   const location = searchParams.get('location') || '';
@@ -60,14 +64,21 @@ export function useJobListData({
     : serverTotalPages || 1;
 
   useEffect(() => {
-    if (!matched) return;
+    if (!matched) {
+      // A cancelled match request no longer clears the flag itself.
+      setIsLoading(false);
+      return;
+    }
     if (isMatchStateLoading) return;
+
+    let ignore = false;
 
     const loadMatchedJobs = async () => {
       setIsLoading(true);
       setListError(null);
       try {
         if (!sessionId) {
+          if (ignore) return;
           setClientJobs([]);
           setClientTotal(0);
           return;
@@ -83,8 +94,10 @@ export function useJobListData({
           posted_within: postedWithin,
         });
 
+        if (ignore) return;
+
         if (data.error) {
-          if (data.error.includes('session expired')) {
+          if (data.code === 'match_expired' || data.code === 'unauthorized') {
             clearMatches();
           }
           setClientJobs([]);
@@ -114,15 +127,19 @@ export function useJobListData({
           setClientTotal(savedOnly ? filteredJobs.length : data.total);
         }
       } catch {
+        if (ignore) return;
         setClientJobs([]);
         setClientTotal(0);
         setListError('Unable to load resume matches. Please try matching again.');
       } finally {
-        setIsLoading(false);
+        if (!ignore) setIsLoading(false);
       }
     };
 
     loadMatchedJobs();
+    return () => {
+      ignore = true;
+    };
   }, [
     matched,
     isMatchStateLoading,
@@ -141,6 +158,8 @@ export function useJobListData({
   ]);
 
   useEffect(() => {
+    loadMoreGeneration.current += 1;
+    setIsLoadingMore(false);
     if (matched) return;
     setAppendedJobs([]);
     setLastLoadedPage(currentPage);
@@ -164,6 +183,7 @@ export function useJobListData({
     const nextPage = lastLoadedPage + 1;
     if (nextPage > totalPagesComputed) return;
 
+    const generation = loadMoreGeneration.current;
     setIsLoadingMore(true);
     setListError(null);
     try {
@@ -179,6 +199,8 @@ export function useJobListData({
         posted_within: postedWithin,
         saved_only: savedOnly ? '1' : undefined,
       });
+
+      if (generation !== loadMoreGeneration.current) return;
 
       if (!result.ok) {
         setListError(result.error);
@@ -196,9 +218,12 @@ export function useJobListData({
       });
       setLastLoadedPage(nextPage);
     } catch {
+      if (generation !== loadMoreGeneration.current) return;
       setListError('Unable to load more jobs. Check your connection and try again.');
     } finally {
-      setIsLoadingMore(false);
+      // A stale request must not clear the flag of a newer in-flight request;
+      // the filter-change effect already reset it for the stale one.
+      if (generation === loadMoreGeneration.current) setIsLoadingMore(false);
     }
   }, [
     matched,

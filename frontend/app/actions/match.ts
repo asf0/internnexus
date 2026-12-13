@@ -4,7 +4,7 @@ import { BackendError, backendFetch, createAuthHeaders } from '@/lib/api.server'
 import { getBackendToken } from '@/lib/auth.server';
 import { BACKEND_URL } from '@/lib/config';
 import { MatchFacetsResponseSchema, MatchResponseSchema } from '@/lib/schemas';
-import type { MatchFacetsResponse, MatchResponse } from '@/lib/types/job';
+import type { MatchErrorCode, MatchFacetsResponse, MatchResponse } from '@/lib/types/job';
 
 const MATCH_REQUEST_TIMEOUT_MS = 90000;
 
@@ -18,7 +18,13 @@ type MatchFilters = {
   posted_within?: string;
 };
 
-function emptyMatch(error: string): MatchResponse {
+const SESSION_EXPIRED_MESSAGE = 'Your session has expired. Please sign in again.';
+
+function unauthorizedMatch(): MatchResponse {
+  return emptyMatch(SESSION_EXPIRED_MESSAGE, 'unauthorized');
+}
+
+function emptyMatch(error: string, code?: MatchErrorCode): MatchResponse {
   return {
     matches: [],
     total: 0,
@@ -27,6 +33,7 @@ function emptyMatch(error: string): MatchResponse {
     page_size: 20,
     total_pages: 0,
     error,
+    ...(code && { code }),
   };
 }
 
@@ -89,7 +96,7 @@ export async function matchResume(formData: FormData): Promise<MatchResponse> {
 
     const tokenResult = await getBackendToken();
     if (!tokenResult.ok) {
-      return emptyMatch('Your session has expired. Please sign in again.');
+      return unauthorizedMatch();
     }
     const token = tokenResult.token;
 
@@ -112,7 +119,7 @@ export async function matchResume(formData: FormData): Promise<MatchResponse> {
 
     if (!response.ok) {
       if (response.status === 401) {
-        return emptyMatch('Your session has expired. Please sign in again.');
+        return unauthorizedMatch();
       }
       const detail = await parseMatchError(response);
       return {
@@ -130,7 +137,7 @@ export async function matchResume(formData: FormData): Promise<MatchResponse> {
 export async function matchProfileResume(): Promise<MatchResponse> {
   const tokenResult = await getBackendToken();
   if (!tokenResult.ok) {
-    return emptyMatch('Your session has expired. Please sign in again.');
+    return unauthorizedMatch();
   }
   const token = tokenResult.token;
 
@@ -158,7 +165,7 @@ export async function matchProfileResume(): Promise<MatchResponse> {
       // no-op
     }
     if (response.status === 401) {
-      return emptyMatch('Your session has expired. Please sign in again.');
+      return unauthorizedMatch();
     }
     return emptyMatch(detail || `Failed to match profile resume (HTTP ${response.status}).`);
   }
@@ -180,17 +187,20 @@ export async function fetchMatchPage(
 
   try {
     return await backendFetch(
-      `/match/${sessionId}?${params.toString()}`,
+      `/match/${encodeURIComponent(sessionId)}?${params.toString()}`,
       { cache: 'no-store' },
       MatchResponseSchema
     );
   } catch (error) {
     if (error instanceof BackendError) {
       if (error.status === 401) {
-        return emptyMatch('Your session has expired. Please sign in again.');
+        return unauthorizedMatch();
       }
       if (error.status === 404) {
-        return emptyMatch('Match session expired. Please upload your resume again.');
+        return emptyMatch(
+          'Match session expired. Please upload your resume again.',
+          'match_expired'
+        );
       }
       return emptyMatch(error.message);
     }
@@ -206,7 +216,7 @@ export async function fetchMatchFacets(
 
   try {
     return await backendFetch(
-      `/match/${sessionId}/facets?${params.toString()}`,
+      `/match/${encodeURIComponent(sessionId)}/facets?${params.toString()}`,
       { cache: 'no-store' },
       MatchFacetsResponseSchema
     );

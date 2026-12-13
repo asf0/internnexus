@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { auth } from '@/auth';
-import { requestBackend } from '@/lib/api.server';
+import { verifyAdminAccess } from '@/lib/admin-access.server';
 import AdminLayoutClient from './AdminLayoutClient';
 
 // Defense in depth alongside the robots.txt disallow: authenticated admin
@@ -10,18 +10,6 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-/**
- * Verify if the current user has admin access by calling the admin endpoint.
- */
-async function verifyAdminAccess(): Promise<boolean> {
-  try {
-    const result = await requestBackend('/admin/jobs');
-    return !result.failure;
-  } catch {
-    return false;
-  }
-}
-
 export default async function AdminLayout({ children }: { readonly children: React.ReactNode }) {
   const session = await auth();
 
@@ -29,7 +17,7 @@ export default async function AdminLayout({ children }: { readonly children: Rea
     redirect('/?auth=required&callbackUrl=/admin');
   }
 
-  const isAdmin = await verifyAdminAccess();
+  const access = await verifyAdminAccess();
 
   return (
     <AdminLayoutClient
@@ -39,7 +27,8 @@ export default async function AdminLayout({ children }: { readonly children: Rea
         email: session.user.email,
         image: session.user.image,
       }}
-      isAdmin={isAdmin}
+      isAdmin={access === 'admin'}
+      loadFailed={access === 'error'}
     >
       {children}
     </AdminLayoutClient>

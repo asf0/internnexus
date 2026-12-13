@@ -3,6 +3,7 @@
 import { buildJobFilterParams } from '@/lib/job-filters';
 import { fetchCompanies } from '@/lib/api';
 import { BackendError, requestBackend } from '@/lib/api.server';
+import { isUuid } from '@/lib/utils';
 import { ClickResponseSchema, JobListResponseSchema } from '@/lib/schemas';
 import type { JobFilters, JobListResponse } from '@/lib/types';
 
@@ -39,6 +40,9 @@ export async function trackJobClick(
   jobId: string,
   utmData?: { utm_medium?: string; utm_campaign?: string }
 ): Promise<ClickResponse | ClickError> {
+  if (!isUuid(jobId)) {
+    return { error: 'Job not found' };
+  }
   try {
     const result = await requestBackend(
       `/jobs/${jobId}/click`,
