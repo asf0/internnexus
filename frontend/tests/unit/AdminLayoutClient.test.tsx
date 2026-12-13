@@ -46,4 +46,20 @@ describe('AdminLayoutClient', () => {
     expect(screen.getByText('Access Denied')).toBeDefined();
     expect(screen.queryByText('Admin body')).toBeNull();
   });
+
+  it('shows a retry state instead of access denied when the admin check failed', () => {
+    render(
+      <AdminLayoutClient
+        user={{ id: 'user-1', email: 'user@example.com' }}
+        isAdmin={false}
+        loadFailed
+      >
+        <main>Admin body</main>
+      </AdminLayoutClient>
+    );
+
+    expect(screen.getByText('Unable to verify access')).toBeDefined();
+    expect(screen.getByText('Retry')).toBeDefined();
+    expect(screen.queryByText('Access Denied')).toBeNull();
+  });
 });

@@ -22,6 +22,7 @@ export const SESSION_STORAGE_KEYS = {
   MATCH_SESSION: 'match_session',
   PENDING_APPLY_URL: 'pendingApplyUrl',
   PENDING_APPLY_JOB_ID: 'pendingApplyJobId',
+  PENDING_APPLY_CREATED_AT: 'pendingApplyCreatedAt',
 } as const;
 
 export const DELETE_CONFIRM_TEXT = 'DELETE';

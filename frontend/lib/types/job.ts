@@ -86,7 +86,11 @@ export interface MatchResponse {
   total_pages: number;
   reused_from_cache?: boolean;
   error?: string;
+  /** Machine-readable failure reason; set alongside `error` by match actions. */
+  code?: MatchErrorCode;
 }
+
+export type MatchErrorCode = 'unauthorized' | 'match_expired';
 
 export interface MatchPageRequest {
   session_id: string;

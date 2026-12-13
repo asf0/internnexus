@@ -6,6 +6,7 @@ import { ArrowLeft, Save, Ban, Link as LinkIcon, CheckCircle, Loader2, Trash2 } 
 import { Button, Input, Alert, LoadingSpinner } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
 import { AdminCard, AdminPopconfirm, AdminSwitch, useAdminMessage } from '@/components/admin/ui';
+import { toSafeHttpUrl } from '@/lib/utils';
 import { fetchJob, updateJob, deactivateJob, hardDeleteJob } from '@/app/actions/admin';
 
 interface AdminJob {
@@ -145,6 +146,8 @@ export default function AdminJobDetailPage() {
     );
   }
 
+  const safeApplyUrl = toSafeHttpUrl(job.apply_url);
+
   return (
     <div>
       <Button variant="ghost" onClick={() => router.push('/admin/jobs')} className="mb-4 px-0">
@@ -275,9 +278,9 @@ export default function AdminJobDetailPage() {
             <div className="md:col-span-2">
               <span className="text-foreground-muted text-sm">Apply URL</span>
               <div className="mt-1">
-                {job.apply_url ? (
+                {safeApplyUrl ? (
                   <a
-                    href={job.apply_url}
+                    href={safeApplyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-accent inline-flex items-center gap-1 hover:underline"
@@ -285,6 +288,8 @@ export default function AdminJobDetailPage() {
                     <LinkIcon className="h-4 w-4" />
                     {job.apply_url}
                   </a>
+                ) : job.apply_url ? (
+                  <span className="text-foreground break-all">{job.apply_url}</span>
                 ) : (
                   <span className="text-foreground-muted">N/A</span>
                 )}

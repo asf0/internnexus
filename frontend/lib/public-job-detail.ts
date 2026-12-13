@@ -3,6 +3,7 @@ import 'server-only';
 import { BACKEND_URL } from './config';
 import { JobDetailSchema } from './schemas';
 import { fetchRelatedJobs } from './api';
+import { isUuid } from './utils';
 import type { JobDetail } from './types/job';
 
 const JOB_DETAIL_REVALIDATE_SECONDS = 30 * 60;
@@ -14,6 +15,9 @@ const BACKEND_ERROR_RETRY_DELAY_MS = 250;
  * share between visitors.
  */
 export async function fetchPublicJobDetail(jobId: string): Promise<JobDetail | null> {
+  // Malformed IDs can never exist; skip the backend (and its cache entry).
+  if (!isUuid(jobId)) return null;
+
   const load = async (): Promise<Response> =>
     fetch(`${BACKEND_URL}/jobs/${jobId}`, {
       next: {

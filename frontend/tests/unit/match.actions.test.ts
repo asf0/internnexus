@@ -5,7 +5,7 @@ vi.mock('@/lib/auth.server', () => ({
 }));
 
 import { getBackendToken } from '@/lib/auth.server';
-import { matchResume, matchProfileResume } from '@/app/actions/match';
+import { matchResume, matchProfileResume, fetchMatchPage } from '@/app/actions/match';
 
 const mockedGetBackendToken = vi.mocked(getBackendToken);
 
@@ -132,6 +132,32 @@ describe('match actions', () => {
       const result = await matchProfileResume();
 
       expect(result).toEqual(expect.objectContaining(validMatchResponse));
+    });
+  });
+
+  describe('error codes', () => {
+    it('tags missing-token and 401 results as unauthorized', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: false, reason: 'missing' });
+      expect((await matchProfileResume()).code).toBe('unauthorized');
+      expect((await matchResume(createFormData())).code).toBe('unauthorized');
+    });
+
+    it('distinguishes 401 from an expired match session on page fetches', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(new Response(JSON.stringify({ detail: 'nope' }), { status: 401 }));
+      expect((await fetchMatchPage('session-1')).code).toBe('unauthorized');
+
+      stubFetch(new Response(JSON.stringify({ detail: 'gone' }), { status: 404 }));
+      expect((await fetchMatchPage('session-1')).code).toBe('match_expired');
+
+      stubFetch(new Response(JSON.stringify({ detail: 'boom' }), { status: 500 }));
+      expect((await fetchMatchPage('session-1')).code).toBeUndefined();
+    });
+
+    it('url-encodes the session id in the backend path', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      await fetchMatchPage('a/b?c');
+      expect(vi.mocked(fetch).mock.calls[0]![0]).toContain('/match/a%2Fb%3Fc?');
     });
   });
 });

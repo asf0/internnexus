@@ -6,22 +6,13 @@ import { Modal } from '@/components/modals';
 import { IconContainer, LoadingSpinner, Alert } from '@/components/ui';
 import { AdminCard, AdminStatistic, AdminTable } from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
+import { addUtmParams } from '@/app/admin/clicks/utils';
 import { fetchDayClickStats, type DayClickStats, type TopJobByClicks } from '@/app/actions/admin';
 
 interface DayDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   date: string | null; // YYYY-MM-DD format
-}
-
-function addUtmParams(baseUrl: string, source = 'internnexus'): string {
-  try {
-    const url = new URL(baseUrl);
-    url.searchParams.set('utm_source', source);
-    return url.toString();
-  } catch {
-    return baseUrl;
-  }
 }
 
 function formatDate(dateString: string): string {
@@ -79,17 +70,21 @@ export default function DayDetailModal({ isOpen, onClose, date }: Readonly<DayDe
       title: 'Job Title',
       dataIndex: 'title',
       key: 'title',
-      render: (_: unknown, record: TopJobByClicks) => (
-        <a
-          href={record.apply_url ? addUtmParams(record.apply_url) : '#'}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-accent flex items-center gap-1 hover:underline"
-        >
-          {record.title}
-          {record.apply_url && <ExternalLink className="h-3 w-3" />}
-        </a>
-      ),
+      render: (_: unknown, record: TopJobByClicks) => {
+        const href = record.apply_url ? addUtmParams(record.apply_url) : null;
+        if (!href) return <span className="text-foreground">{record.title}</span>;
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent flex items-center gap-1 hover:underline"
+          >
+            {record.title}
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        );
+      },
     },
     {
       title: 'Company',

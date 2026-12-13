@@ -167,3 +167,13 @@ describe('toSafeHttpUrl', () => {
     expect(toSafeHttpUrl('')).toBeNull();
   });
 });
+
+describe('isUuid', () => {
+  it('accepts UUIDs and rejects everything else', async () => {
+    const { isUuid } = await import('@/lib/utils');
+    expect(isUuid('75079d3a-4ffb-4ffb-9340-8f74cdfe73bf')).toBe(true);
+    expect(isUuid('75079d3a-4ffb-4ffb-9340-8f74cdfe73bf/../x')).toBe(false);
+    expect(isUuid('')).toBe(false);
+    expect(isUuid(undefined)).toBe(false);
+  });
+});

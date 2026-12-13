@@ -103,4 +103,80 @@ describe('useJobActions', () => {
     });
     expect(actions.markApplied).not.toHaveBeenCalled();
   });
+
+  describe('handleApply', () => {
+    const jobId = '75079d3a-4ffb-4ffb-9340-8f74cdfe73bf';
+
+    function setup() {
+      const placeholder = { closed: false, location: { href: '' }, close: vi.fn() };
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholder as unknown as Window);
+      const hook = renderHook(() =>
+        useJobActions({ isAuthenticated: true, initialSavedJobIds: [], initialAppliedJobIds: [] })
+      );
+      return { placeholder, openSpy, hook };
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('opens the tab before tracking resolves, then navigates it to the tracked URL', async () => {
+      const { placeholder, openSpy, hook } = setup();
+      let resolveTrack: (value: unknown) => void = () => {};
+      actions.trackJobClick.mockReturnValue(
+        new Promise((resolve) => {
+          resolveTrack = resolve;
+        })
+      );
+
+      let applyPromise!: Promise<void>;
+      act(() => {
+        applyPromise = hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveTrack({ apply_url: 'https://example.com/tracked', job_id: jobId });
+        await applyPromise;
+      });
+      expect(placeholder.location.href).toBe('https://example.com/tracked');
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('still applies with the original URL when tracking throws', async () => {
+      const { placeholder, hook } = setup();
+      actions.trackJobClick.mockRejectedValue(new Error('offline'));
+
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(placeholder.location.href).toBe('https://example.com/raw');
+    });
+
+    it('closes the placeholder when the apply URL is unsafe', async () => {
+      const { placeholder, hook } = setup();
+      actions.trackJobClick.mockResolvedValue({ error: 'x' });
+
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'javascript:alert(1)');
+      });
+      expect(placeholder.close).toHaveBeenCalled();
+      expect(hook.result.current.actionToast?.type).toBe('error');
+    });
+  });
+
+  it('ignores a stale pending apply when the user becomes authenticated', async () => {
+    sessionStorage.setItem('pendingApplyUrl', 'https://example.com/apply');
+    sessionStorage.setItem('pendingApplyJobId', 'job-1');
+    sessionStorage.setItem('pendingApplyCreatedAt', String(Date.now() - 11 * 60 * 1000));
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    renderHook(() =>
+      useJobActions({ isAuthenticated: true, initialSavedJobIds: [], initialAppliedJobIds: [] })
+    );
+
+    await Promise.resolve();
+    expect(actions.trackJobClick).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('pendingApplyUrl')).toBeNull();
+    openSpy.mockRestore();
+  });
 });

@@ -14,7 +14,7 @@ vi.mock('@/lib/api.server', () => ({
   },
 }));
 
-import { fetchJobPage } from '@/app/actions/jobs';
+import { fetchJobPage, trackJobClick } from '@/app/actions/jobs';
 
 describe('fetchJobPage', () => {
   beforeEach(() => mocks.requestBackend.mockReset());
@@ -47,5 +47,14 @@ describe('fetchJobPage', () => {
       expect.anything(),
       { auth: 'required' }
     );
+  });
+});
+
+describe('trackJobClick', () => {
+  beforeEach(() => mocks.requestBackend.mockReset());
+
+  it('rejects non-UUID ids before building a backend path', async () => {
+    await expect(trackJobClick('../../admin/users')).resolves.toEqual({ error: 'Job not found' });
+    expect(mocks.requestBackend).not.toHaveBeenCalled();
   });
 });

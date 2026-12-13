@@ -4,8 +4,7 @@ import Google from 'next-auth/providers/google';
 import Credentials from 'next-auth/providers/credentials';
 import type { DefaultSession } from 'next-auth';
 import { SESSION_MAX_AGE_SECONDS, SESSION_UPDATE_AGE_SECONDS } from '@/lib/constants';
-
-const backendBaseUrl = process.env.BACKEND_URL;
+import { BACKEND_URL as backendBaseUrl, ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
 
 // Fail fast at runtime when the session secret is missing; without this
 // NextAuth only errors on the first sign-in attempt. `next build` runs
@@ -19,10 +18,14 @@ export type OAuthProviderName = 'github' | 'google';
 
 type AuthToken = {
   backendToken?: string;
+  /** Expiry (epoch seconds) of backendToken, decoded from its payload. */
+  backendTokenExp?: number;
   id?: string;
   name?: string | null;
   picture?: string | null;
 };
+
+const MAX_NAME_LENGTH = 100;
 
 type OAuthAccount = {
   access_token?: string | null;
@@ -47,12 +50,43 @@ export function getEnabledOAuthProviderNames(
 
 const enabledOAuthProviders = getEnabledOAuthProviderNames();
 
-function updateSessionToken(
-  token: AuthToken,
-  session: { name?: string | null; image?: string | null }
-) {
-  if (session.name !== undefined) token.name = session.name;
-  if (session.image !== undefined) token.picture = session.image;
+/**
+ * Applies a client-initiated session update. The client is untrusted, so only a
+ * trimmed, length-capped display name is accepted; the avatar is never taken
+ * from the client.
+ */
+export function updateSessionToken(token: AuthToken, session: unknown) {
+  if (!session || typeof session !== 'object') return;
+  if (!('name' in session)) return;
+  const name = (session as { name?: unknown }).name;
+  if (name === null) {
+    token.name = null; // user cleared their name in settings
+    return;
+  }
+  if (typeof name !== 'string') return;
+  const trimmed = name.trim().slice(0, MAX_NAME_LENGTH);
+  token.name = trimmed || null;
+}
+
+/** Reads the `exp` claim (epoch seconds) from a JWT payload without verifying it. */
+export function decodeJwtExp(jwt: string | undefined): number | undefined {
+  if (!jwt) return undefined;
+  const payload = jwt.split('.')[1];
+  if (!payload) return undefined;
+  try {
+    const base64 = payload.replaceAll('-', '+').replaceAll('_', '/');
+    const exp = JSON.parse(atob(base64)).exp;
+    return typeof exp === 'number' && Number.isFinite(exp) ? exp : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isBackendTokenExpired(
+  token: { backendTokenExp?: number },
+  nowSeconds = Date.now() / 1000
+): boolean {
+  return typeof token.backendTokenExp === 'number' && token.backendTokenExp <= nowSeconds;
 }
 
 async function exchangeOAuthToken(
@@ -102,6 +136,7 @@ declare module 'next-auth' {
 
   interface JWT {
     backendToken?: string; // Our backend JWT token
+    backendTokenExp?: number;
     id?: string;
   }
 
@@ -129,48 +164,52 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           }),
         ]
       : []),
-    Credentials({
-      credentials: {
-        email: { label: 'Email', type: 'email' },
-        password: { label: 'Password', type: 'password' },
-      },
-      authorize: async (credentials) => {
-        // Call backend login endpoint
-        const email = credentials?.email as string | undefined;
-        const password = credentials?.password as string | undefined;
+    ...(ENABLE_CREDENTIAL_AUTH
+      ? [
+          Credentials({
+            credentials: {
+              email: { label: 'Email', type: 'email' },
+              password: { label: 'Password', type: 'password' },
+            },
+            authorize: async (credentials) => {
+              // Call backend login endpoint
+              const email = credentials?.email as string | undefined;
+              const password = credentials?.password as string | undefined;
 
-        if (!email || !password) {
-          return null;
-        }
+              if (!email || !password) {
+                return null;
+              }
 
-        try {
-          const response = await fetch(`${backendBaseUrl}/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, password }),
-          });
+              try {
+                const response = await fetch(`${backendBaseUrl}/auth/login`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ email, password }),
+                });
 
-          if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.detail?.message || 'Login failed');
-          }
+                if (!response.ok) {
+                  const error = await response.json();
+                  throw new Error(error.detail?.message || 'Login failed');
+                }
 
-          const data = await response.json();
+                const data = await response.json();
 
-          return {
-            id: data.user.id,
-            email: data.user.email,
-            name: data.user.name,
-            backendToken: data.access_token,
-          };
-        } catch (error) {
-          if (process.env.NODE_ENV !== 'production') {
-            console.error('Login error:', error);
-          }
-          return null;
-        }
-      },
-    }),
+                return {
+                  id: data.user.id,
+                  email: data.user.email,
+                  name: data.user.name,
+                  backendToken: data.access_token,
+                };
+              } catch (error) {
+                if (process.env.NODE_ENV !== 'production') {
+                  console.error('Login error:', error);
+                }
+                return null;
+              }
+            },
+          }),
+        ]
+      : []),
   ],
   callbacks: {
     async jwt({ token, user, account, trigger, session }) {
@@ -188,6 +227,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (user?.backendToken) {
         token.backendToken = user.backendToken;
         token.id = user.id;
+      }
+
+      // Also covers sessions issued before the expiry was recorded.
+      const authToken = token as AuthToken;
+      if (authToken.backendToken && (account || user?.backendToken || !authToken.backendTokenExp)) {
+        authToken.backendTokenExp = decodeJwtExp(authToken.backendToken);
+      }
+
+      // The backend JWT (24h) can expire while the rolling Auth.js session is
+      // still valid; every backend call would then 401 while the user still
+      // looks signed in. Returning null makes Auth.js clear the session cookie.
+      if (isBackendTokenExpired(authToken)) {
+        return null;
       }
 
       return token;

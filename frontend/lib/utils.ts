@@ -64,6 +64,13 @@ export function findJobBySlug<T extends { id: string; title: string; company: st
   return jobs.find((job) => job.id.startsWith(idSuffix));
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Job IDs are UUIDs; use before interpolating a client-supplied ID into a backend path. */
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_PATTERN.test(value);
+}
+
 export function toSafeHttpUrl(rawUrl: string | null | undefined): string | null {
   if (typeof rawUrl !== 'string') return null;
 

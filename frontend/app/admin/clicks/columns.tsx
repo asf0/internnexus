@@ -112,10 +112,11 @@ export function createRecentClicksColumns(): AdminColumn<JobClick>[] {
       ellipsis: true,
       priority: 'primary',
       render: (_title: string, record: JobClick) => {
-        if (record.apply_url) {
+        const href = record.apply_url ? addUtmParams(record.apply_url) : null;
+        if (href) {
           return (
             <a
-              href={addUtmParams(record.apply_url)}
+              href={href}
               target="_blank"
               rel="noopener noreferrer"
               className="text-accent hover:text-accent-hover hover:underline"

@@ -21,6 +21,8 @@ interface AdminLayoutClientProps {
     readonly image?: string | null;
   } | null;
   readonly isAdmin: boolean;
+  /** Admin check failed for a reason other than missing privileges (network/5xx). */
+  readonly loadFailed?: boolean;
   readonly children: React.ReactNode;
 }
 
@@ -42,7 +44,12 @@ function getSelectedKey(pathname: string): string {
   return '/admin';
 }
 
-export default function AdminLayoutClient({ user, isAdmin, children }: AdminLayoutClientProps) {
+export default function AdminLayoutClient({
+  user,
+  isAdmin,
+  loadFailed = false,
+  children,
+}: AdminLayoutClientProps) {
   const pathname = usePathname();
   const router = useRouter();
   const selectedKey = getSelectedKey(pathname);
@@ -66,6 +73,19 @@ export default function AdminLayoutClient({ user, isAdmin, children }: AdminLayo
       onClick: handleLogout,
     },
   ];
+
+  if (loadFailed) {
+    return (
+      <div className="bg-canvas flex min-h-screen items-center justify-center p-4">
+        <AdminResult
+          status="500"
+          title="Unable to verify access"
+          subTitle="We could not reach the server to check your admin access. Please try again."
+          extra={<Button onClick={() => router.refresh()}>Retry</Button>}
+        />
+      </div>
+    );
+  }
 
   if (!isAdmin) {
     return (

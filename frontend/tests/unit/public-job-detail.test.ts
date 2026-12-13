@@ -43,4 +43,12 @@ describe('fetchPublicJobDetail', () => {
 
     await expect(fetchPublicJobDetail(job.id)).resolves.toBeNull();
   });
+
+  it('rejects non-UUID ids without calling the backend', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchPublicJobDetail('../admin/jobs')).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
