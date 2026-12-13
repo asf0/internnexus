@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, ClassVar
 
@@ -12,6 +13,8 @@ from pipeline.stages.ingest.sources.utils import (
     detect_work_mode_from_text,
 )
 from pipeline.domain import JobSchema
+
+logger = logging.getLogger(__name__)
 
 
 class GreenhouseClient(PipelineATSClient):
@@ -72,39 +75,43 @@ class GreenhouseClient(PipelineATSClient):
         return len(text) < 10
 
     def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:
-        """Normalize Greenhouse jobs to JobSchema objects with all fields."""
+        """Normalize Greenhouse jobs, skipping (not failing the board on) malformed postings."""
         normalized: list[JobSchema] = []
 
         for job in jobs:
-            # Extract location (raw, no parsing)
-            location_obj = job.get("location", {}) or {}
-            location = (location_obj.get("name") or "").strip()
-
-            # Extract company name
-            company_name = job.get("company_name") or company_slug
-
-            # Detect job type and work mode from title/location (for backward compatibility)
-            title = job.get("title", "").strip()
-            job_type = detect_job_type_from_title(title)
-            work_mode = detect_work_mode_from_text(title, location)
-
-            content = job.get("content", "") or ""
-            metadata = job.get("metadata")
-            if self._is_content_empty(content) and metadata:
-                content = self._extract_description_from_metadata(metadata)
-
-            job_schema = JobSchema(
-                source="greenhouse",
-                title=title,
-                company=company_name,
-                location=location,
-                apply_url=job.get("absolute_url", ""),
-                description_text=content,
-                posted_at=parse_iso_datetime(job.get("first_published")),
-                job_type=job_type,
-                work_mode=work_mode,
-            )
-
-            normalized.append(job_schema)
+            try:
+                normalized.append(self._normalize_job(company_slug, job))
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                logger.warning("Skipping malformed greenhouse posting for %s: %s", company_slug, exc)
 
         return normalized
+
+    def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema:
+        # Extract location (raw, no parsing)
+        location_obj = job.get("location") or {}
+        location = (location_obj.get("name") or "").strip()
+
+        # Extract company name
+        company_name = job.get("company_name") or company_slug
+
+        # Detect job type and work mode from title/location (for backward compatibility)
+        title = (job.get("title") or "").strip()
+        job_type = detect_job_type_from_title(title)
+        work_mode = detect_work_mode_from_text(title, location)
+
+        content = job.get("content") or ""
+        metadata = job.get("metadata")
+        if self._is_content_empty(content) and metadata:
+            content = self._extract_description_from_metadata(metadata)
+
+        return JobSchema(
+            source="greenhouse",
+            title=title,
+            company=company_name,
+            location=location,
+            apply_url=job.get("absolute_url") or "",
+            description_text=content,
+            posted_at=parse_iso_datetime(job.get("first_published")),
+            job_type=job_type,
+            work_mode=work_mode,
+        )

@@ -50,14 +50,18 @@ class AshbyClient(PipelineATSClient):
         normalized: list[JobSchema] = []
 
         for job in jobs:
-            normalized_job = self._normalize_job(company_slug, job)
+            try:
+                normalized_job = self._normalize_job(company_slug, job)
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                logger.warning("Skipping malformed ashby posting for %s: %s", company_slug, exc)
+                continue
             if normalized_job is not None:
                 normalized.append(normalized_job)
 
         return normalized
 
     def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema | None:
-        title = job.get("title", "").strip()
+        title = (job.get("title") or "").strip()
         if not title:
             return None
         locality, region, country, location = self._location_fields(job)
@@ -69,10 +73,10 @@ class AshbyClient(PipelineATSClient):
             city=locality or None,
             state=region or None,
             country=country or None,
-            apply_url=job.get("applyUrl") or job.get("jobUrl", ""),
-            description_text=job.get("descriptionPlain") or job.get("descriptionHtml", ""),
+            apply_url=job.get("applyUrl") or job.get("jobUrl") or "",
+            description_text=job.get("descriptionPlain") or job.get("descriptionHtml") or "",
             posted_at=parse_iso_datetime(job.get("publishedAt")),
-            job_type=parse_job_type(job.get("employmentType", "")),
+            job_type=parse_job_type(job.get("employmentType") or ""),
             work_mode=self._determine_work_mode(job.get("isRemote"), location),
         )
 
@@ -81,7 +85,7 @@ class AshbyClient(PipelineATSClient):
         locality = address.get("locality", "")
         region = address.get("region", "")
         country = address.get("country", "")
-        location = f"{locality}, {region}, {country}" if all((locality, region, country)) else job.get("location", "")
+        location = f"{locality}, {region}, {country}" if all((locality, region, country)) else job.get("location") or ""
         return locality, region, country, location
 
     def _extract_address(self, job: dict[str, Any]) -> dict[str, str]:
@@ -99,9 +103,9 @@ class AshbyClient(PipelineATSClient):
             return {}
 
         return {
-            "region": postal.get("addressRegion", ""),
-            "country": postal.get("addressCountry", ""),
-            "locality": postal.get("addressLocality", ""),
+            "region": postal.get("addressRegion") or "",
+            "country": postal.get("addressCountry") or "",
+            "locality": postal.get("addressLocality") or "",
         }
 
     def _determine_work_mode(

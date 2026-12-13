@@ -323,6 +323,50 @@ def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str]]):
     )
 
 
+SKIP_REASON_PERMANENT_ERROR = "embedding_permanent_error"
+
+
+async def _embed_sub_batch(
+    embedder: EmbeddingService,
+    batch_jobs: list[Job],
+    batch_texts: list[str],
+    api_batch_size: int,
+) -> tuple[list[tuple[Job, list[float]]], list[tuple[Job, BaseException]]]:
+    """Embed one API sub-batch, isolating permanently failing items.
+
+    A permanent (non-retryable) failure of a multi-item request says nothing
+    about which item caused it, so each item is retried on its own; only the
+    items that still fail permanently are reported as failures. Retryable
+    failures are reported for the whole sub-batch and left to the retry queue.
+    """
+    try:
+        embeddings = await embedder.embed_many(batch_texts, batch_size=api_batch_size)
+        return list(zip(batch_jobs, embeddings)), []
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001  # any embedding failure is classified and recorded per job
+        _, is_retryable = _classify_error(e)
+        if is_retryable or len(batch_jobs) == 1:
+            return [], [(job, e) for job in batch_jobs]
+        logger.warning(
+            "  Sub-batch of %d failed permanently (%s); retrying items individually",
+            len(batch_jobs),
+            e,
+        )
+
+    embedded: list[tuple[Job, list[float]]] = []
+    failures: list[tuple[Job, BaseException]] = []
+    for job, text in zip(batch_jobs, batch_texts):
+        try:
+            item_embeddings = await embedder.embed_many([text], batch_size=1)
+            embedded.append((job, item_embeddings[0]))
+        except asyncio.CancelledError:
+            raise
+        except Exception as item_error:  # noqa: BLE001  # classified below like batch failures
+            failures.append((job, item_error))
+    return embedded, failures
+
+
 async def _embed_and_save(
     db: AsyncSession,
     jobs: list[Job],
@@ -331,40 +375,61 @@ async def _embed_and_save(
     batch_num: int,
     retry_attempt: int,
 ) -> tuple[int, int, list[tuple[UUID, BaseException]]]:
-    """Embed texts and save to database."""
+    """Embed texts and save to database.
+
+    The embedding call and the DB write are separate steps, and each sub-batch
+    write runs in a savepoint, so a DB failure is not mistaken for a retryable
+    embedding error and only loses that sub-batch instead of poisoning the
+    session and the final commit.
+    """
     success = 0
     errors = 0
     failed: list[tuple[UUID, BaseException]] = []
     api_batch_size = get_config().embeddings.api_batch_size
-    embeddings = None  # ensure defined even if all sub-batches error
 
     for i in range(0, len(texts), api_batch_size):
         batch_texts = texts[i : i + api_batch_size]
         batch_jobs = jobs[i : i + api_batch_size]
 
         try:
-            embeddings = await embedder.embed_many(batch_texts, batch_size=api_batch_size)
-            rows = [
-                (job.id, embedding, embedding_input_hash(job.description_text))
-                for job, embedding in zip(batch_jobs, embeddings)
-            ]
-            if rows:
-                result = await db.execute(_embedding_update_stmt(rows))
-                success += int(getattr(result, "rowcount", 0) or 0)
+            embedded, failures = await _embed_sub_batch(embedder, batch_jobs, batch_texts, api_batch_size)
         except asyncio.CancelledError:
             logger.warning(f"  Batch {batch_num} cancelled during embedding")
             raise
-        except Exception as e:  # noqa: BLE001  # any embedding failure is classified and recorded per job
-            batch_success, batch_errors, batch_failed = _handle_batch_error(batch_jobs, e, batch_num, retry_attempt)
+
+        permanent_jobs: list[Job] = []
+        for error in {id(err): err for _, err in failures}.values():
+            group = [job for job, err in failures if err is error]
+            batch_success, batch_errors, batch_failed = _handle_batch_error(group, error, batch_num, retry_attempt)
             success += batch_success
             errors += batch_errors
             failed.extend(batch_failed)
+            if batch_errors:
+                permanent_jobs.extend(group)
+
+        written = 0
+        try:
+            async with db.begin_nested():
+                if embedded:
+                    rows = [
+                        (job.id, embedding, embedding_input_hash(job.description_text)) for job, embedding in embedded
+                    ]
+                    result = await db.execute(_embedding_update_stmt(rows))
+                    written = int(getattr(result, "rowcount", 0) or 0)
+                # Only mark item-specific failures. If nothing in the sub-batch embedded,
+                # the provider itself is failing (bad key, model or URL; 401/403/404 are
+                # "permanent" too), and marking would permanently skip healthy jobs.
+                if permanent_jobs and embedded:
+                    await _mark_jobs_skipped(db, [(job.id, SKIP_REASON_PERMANENT_ERROR) for job in permanent_jobs])
+            success += written
+        except asyncio.CancelledError:
+            raise
+        except Exception as db_error:  # noqa: BLE001  # DB write failure loses only this sub-batch
+            logger.error(f"  Batch {batch_num} sub-batch DB write failed: {db_error}")
+            errors += len(embedded)
 
     await db.commit()
     db.expunge_all()  # detach Job ORM objects so they can be GC'd immediately
-
-    # Memory management: clear embedding references
-    del embeddings
 
     return success, errors, failed
 

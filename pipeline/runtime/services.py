@@ -10,7 +10,12 @@ from pipeline.stages.classification import reset_classifier_async
 from pipeline.infra.db import dispose_engines
 from internnexus_core.http_client import close_http_client
 from pipeline.stages.cleanup import close_location_cache
-from pipeline.runtime.commands import claim_next_pending_command, mark_command_completed, mark_command_failed
+from pipeline.runtime.commands import (
+    CommandLease,
+    claim_next_pending_command,
+    mark_command_completed,
+    mark_command_failed,
+)
 from pipeline.runtime.sync_lock import job_sync_lock
 
 logger = logging.getLogger(__name__)
@@ -126,21 +131,26 @@ async def run_pipeline_command(runner, command, logger) -> None:
     runner.limit = command.limit
     runner.resume_run_id = None
 
+    lease = CommandLease(command.id, getattr(command, "started_at", None))
     try:
-        if command.step:
-            args = SimpleNamespace(
-                step=command.step,
-                delete_inactive=False,
-                test=bool(command.test_mode),
-                limit=command.limit,
-            )
-            await run_selected_step(runner, args)
-            await mark_command_completed(command.id, {"step": command.step})
-        else:
-            result = await runner.run()
-            await mark_command_completed(command.id, result, getattr(runner, "resume_run_id", None))
+        async with lease:
+            if command.step:
+                args = SimpleNamespace(
+                    step=command.step,
+                    delete_inactive=False,
+                    test=bool(command.test_mode),
+                    limit=command.limit,
+                )
+                await run_selected_step(runner, args)
+                outcome, run_id = {"step": command.step}, None
+            else:
+                outcome = await runner.run()
+                run_id = getattr(runner, "resume_run_id", None)
+        await mark_command_completed(command.id, outcome, run_id, claimed_at=lease.started_at)
     except Exception as exc:  # noqa: BLE001  # record command failure, then re-raise
-        await mark_command_failed(command.id, exc, getattr(runner, "resume_run_id", None))
+        await mark_command_failed(
+            command.id, exc, getattr(runner, "resume_run_id", None), claimed_at=lease.started_at
+        )
         raise
 
 

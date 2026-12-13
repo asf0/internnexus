@@ -186,7 +186,12 @@ class QueryEmbeddingService:
                 results.extend(await self._embed_openai_compatible_many_impl(batch))
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001  # batch retry: any embedding failure falls back to per-item
+            except Exception as exc:  # noqa: BLE001  # permanent batch failure falls back to per-item
+                if _is_retryable_exception(exc):
+                    # 429s, timeouts, connection errors and 5xx are not caused by
+                    # one bad text; per-item requests would only multiply load on
+                    # a struggling provider. Let the caller's retry policy handle it.
+                    raise
                 logger.warning(
                     "OpenAI-compatible API batch embedding failed for %d texts; retrying individually: %s",
                     len(batch),

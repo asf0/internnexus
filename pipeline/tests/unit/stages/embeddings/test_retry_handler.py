@@ -49,3 +49,44 @@ def test_classify_failures_preserves_uuid_job_ids():
 
     assert retryable[0][0] == job_id
     assert permanent == set()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_retryable_failures_are_not_skip_marked(monkeypatch):
+    from types import SimpleNamespace
+
+    job_id = uuid4()
+
+    async def _fetch(_db, ids):
+        return [SimpleNamespace(id=i, company="Acme", title="T") for i in ids]
+
+    class _Db:
+        async def execute(self, *a, **k):
+            raise AssertionError("must not write a skip marker for transient exhaustion")
+
+    monkeypatch.setattr(retry_handler, "_fetch_jobs_by_ids", _fetch)
+    monkeypatch.setattr(retry_handler, "_log_failed_job", lambda *a, **k: None)
+
+    assert await retry_handler._log_exhausted_retries([(job_id, "rate_limit", "429", 2)], _Db()) == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_queue_accumulates_across_batches(monkeypatch):
+    ids = [uuid4(), uuid4()]
+
+    async def fake_sleep(_d):
+        return None
+
+    async def fake_process(_sem, batch_ids, *_a, **_k):
+        return 0, 0, 0, [(batch_ids[0], EmbeddingError("t", retryable=True))]
+
+    monkeypatch.setattr(retry_handler, "_process_with_semaphore", fake_process)
+    _, _, _, remaining = await retry_handler._process_retry_queue(
+        [(i, "x", "m", 0) for i in ids],
+        embedder=object(),
+        db=object(),
+        semaphore=asyncio.Semaphore(1),
+        batch_size=1,
+        sleep=fake_sleep,
+    )
+    assert {item[0] for item in remaining} == set(ids)

@@ -33,6 +33,13 @@ class IngestConfig(BaseModel):
     # below that, normal single-job turnover would trip the ratio constantly.
     suspicious_drop_ratio: float = Field(default=0.5, gt=0, le=1)
     suspicious_drop_min_count: int = Field(default=20, ge=1)
+    # A provider-wide 404 (API URL change) looks like every board retiring at
+    # once. When more than this fraction of a source's slugs 404 in one run
+    # (and the source has at least not_found_source_min_slugs slugs), the
+    # source is treated as incomplete: no slug is confirmed retired and no
+    # job is deactivated for it.
+    not_found_source_ratio: float = Field(default=0.5, gt=0, le=1)
+    not_found_source_min_slugs: int = Field(default=10, ge=1)
 
 
 class SyncConfig(BaseModel):

@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from pipeline.domain import JobSchema
 from pipeline.domain.job_identity import fingerprint_for
@@ -158,3 +159,26 @@ async def test_second_consecutive_miss_deactivates_and_drops_from_manifest(monke
     assert removed_fingerprint not in snapshot_params["manifest"]
     assert session.commits == 1
     assert session.rollbacks == 0
+
+
+@pytest.mark.asyncio
+async def test_deactivation_excludes_manual_jobs(monkeypatch) -> None:
+    removed = _job("https://example.com/jobs/removed")
+    changed = _job("https://example.com/jobs/changed", title="New title")
+    snapshot = build_board_snapshot([changed])
+    current = SimpleNamespace(
+        board_hash="old-hash",
+        manifest={fingerprint_for(removed): "pending:removed-hash"},
+    )
+
+    async def _load(*_args, **_kwargs):
+        return current
+
+    monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    session = _Session()
+    await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot, batch_size=100)
+
+    deactivate_sql = str(session.statements[1].compile(dialect=postgresql.dialect()))
+    assert "jobs.source !=" in deactivate_sql
+    params = session.statements[1].compile(dialect=postgresql.dialect()).params
+    assert board_snapshots.JobSource.manual in params.values()

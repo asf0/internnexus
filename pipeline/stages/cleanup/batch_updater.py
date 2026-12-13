@@ -32,6 +32,7 @@ async def _apply_batch_updates(repo: SQLAlchemyJobRepository, updates: list[dict
             state=update["state"],
             country=update["country"],
             is_remote=False,
+            expected_location=update.get("location"),
         )
         for update in updates
     ]
@@ -70,7 +71,16 @@ async def _process_production_mode_chunked(
 
     async def emit(records: list[CleanupRecord]) -> int:
         changed = [r for r in records if r.changed]
-        updates = [{"id": r.job_id, "city": r.city, "state": r.state, "country": r.country} for r in changed]
+        updates = [
+            {
+                "id": r.job_id,
+                "city": r.city,
+                "state": r.state,
+                "country": r.country,
+                "location": r.original_location,
+            }
+            for r in changed
+        ]
         if updates:
             await _apply_batch_updates(repo, updates)
         return len(changed)

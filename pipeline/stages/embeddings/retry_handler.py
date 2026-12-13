@@ -120,10 +120,10 @@ async def _process_retry_queue(
                     total_errors - len(permanent_failed_ids) + errors - retryable_failed,
                 )
 
-                retry_queue = [
+                retry_queue.extend(
                     RetryItem(job_id, error_type, message, retry_attempt)
                     for job_id, error_type, message in retryable_items
-                ]
+                )
             except asyncio.CancelledError:
                 logger.warning(f"Retry batch {batch_num} cancelled")
                 raise
@@ -168,4 +168,6 @@ async def _log_exhausted_retries(
             )
         error_count += 1
 
+    # No skip marker here: exhaustion of retryable errors (outage, rate limit)
+    # is transient, and a marker would exclude the jobs from embedding for good.
     return error_count
