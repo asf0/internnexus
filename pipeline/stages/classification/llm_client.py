@@ -102,12 +102,22 @@ class ClassificationClient:
         self._openai_batch_min_tokens = int(settings.classification_openai_batch_min_tokens)
         self._openai_batch_tokens_per_job = int(settings.classification_openai_batch_tokens_per_job)
         self._parse_retry_attempts = int(settings.classification_parse_retry_attempts)
+        self._disable_thinking = bool(settings.classification_disable_thinking)
+        secret = settings.classification_api_key
+        # Strip: a trailing newline makes h11 reject the header, and httpx's error
+        # (logged on every retry) would contain the key. A blank value, such as
+        # an empty ``${X:-}`` compose passthrough, means no key.
+        api_key = secret.get_secret_value().strip() if secret else ""
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client: httpx.AsyncClient | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create the HTTP client."""
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self._timeout, connect=10.0))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._timeout, connect=10.0),
+                headers=self._headers,
+            )
         return self._client
 
     async def close(self) -> None:
@@ -194,19 +204,19 @@ class ClassificationClient:
 
         async def request_once() -> str | None:
             client = self._get_client()
+            body: dict[str, Any] = {
+                "model": self._model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": self._temperature,
+                "max_tokens": token_budget,
+            }
+            if self._disable_thinking:
+                body["chat_template_kwargs"] = {"enable_thinking": False}
             try:
-                response = await client.post(
-                    self._endpoint_url(_CHAT_ENDPOINT),
-                    json={
-                        "model": self._model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "temperature": self._temperature,
-                        "max_tokens": token_budget,
-                    },
-                )
+                response = await client.post(self._endpoint_url(_CHAT_ENDPOINT), json=body)
                 response.raise_for_status()
                 data = response.json()
             except asyncio.CancelledError:

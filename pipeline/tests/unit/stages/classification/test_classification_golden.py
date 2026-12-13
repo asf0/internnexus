@@ -138,6 +138,8 @@ def test_http_status_mapping_golden(status: int, error_name: str, retryable: boo
         classification_openai_batch_min_tokens=256,
         classification_openai_batch_tokens_per_job=48,
         classification_parse_retry_attempts=0,
+        classification_disable_thinking=False,
+        classification_api_key=None,
     )
     client = ClassificationClient(settings=settings)
     request = httpx.Request("POST", "http://localhost/classify")
@@ -172,6 +174,8 @@ async def test_rate_limit_is_retried_then_succeeds(
         classification_openai_batch_min_tokens=256,
         classification_openai_batch_tokens_per_job=48,
         classification_parse_retry_attempts=0,
+        classification_disable_thinking=False,
+        classification_api_key=None,
     )
     client = ClassificationClient(settings=settings)
     attempts = 0

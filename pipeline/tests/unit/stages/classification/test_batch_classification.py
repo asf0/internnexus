@@ -82,6 +82,8 @@ async def test_openai_compatible_batch_classification_uses_one_request(monkeypat
             classification_openai_batch_min_tokens=256,
             classification_openai_batch_tokens_per_job=48,
             classification_parse_retry_attempts=0,
+            classification_disable_thinking=False,
+            classification_api_key=None,
         ),
     )
 
@@ -125,6 +127,8 @@ async def test_batch_classification_falls_back_to_individual_on_bad_json(monkeyp
             classification_openai_batch_min_tokens=256,
             classification_openai_batch_tokens_per_job=48,
             classification_parse_retry_attempts=0,
+            classification_disable_thinking=False,
+            classification_api_key=None,
         ),
     )
     classifier = classifier_mod.JobClassifier()

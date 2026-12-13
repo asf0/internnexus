@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from pipeline.stages.classification.llm_client import ClassificationClient
 
@@ -24,6 +25,8 @@ def _settings() -> SimpleNamespace:
         classification_openai_batch_min_tokens=256,
         classification_openai_batch_tokens_per_job=48,
         classification_parse_retry_attempts=0,
+        classification_disable_thinking=False,
+        classification_api_key=None,
     )
 
 
@@ -212,3 +215,94 @@ async def test_single_job_gives_up_after_exhausting_parse_retries(
     assert category is None
     assert reason == "no_mappable_token"
     assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disable_thinking", [True, False])
+async def test_disable_thinking_controls_chat_template_kwargs(
+    disable_thinking: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _settings()
+    settings.classification_disable_thinking = disable_thinking
+    bodies: list[dict[str, Any]] = []
+
+    class _Client:
+        async def post(self, _url: str, json: dict[str, Any]) -> _Response:
+            bodies.append(json)
+            if len(bodies) == 1:
+                return _Response({"choices": [{"message": {"content": "software_engineering"}}]})
+            return _Response(
+                {"choices": [{"message": {"content": json_module.dumps([{"id": "0", "category": "finance"}])}}]}
+            )
+
+    def get_client() -> _Client:
+        return _Client()
+
+    client = ClassificationClient(settings=settings)
+    monkeypatch.setattr(client, "_get_client", get_client)
+
+    await client.classify_job_with_reason("Software Engineer", "Build APIs")
+    await client.classify_prompt_batch_with_reasons([("Finance Analyst", "Analyze budgets")])
+
+    assert len(bodies) == 2
+    for body in bodies:
+        if disable_thinking:
+            assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        else:
+            assert "chat_template_kwargs" not in body
+
+
+@pytest.mark.asyncio
+async def test_api_key_is_sent_as_bearer_token() -> None:
+    settings = _settings()
+    settings.classification_api_key = SecretStr("s3cret")
+    client = ClassificationClient(settings=settings)
+    try:
+        assert client._get_client().headers["Authorization"] == "Bearer s3cret"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_no_api_key_sends_no_authorization_header() -> None:
+    client = ClassificationClient(settings=_settings())
+    try:
+        assert "Authorization" not in client._get_client().headers
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_blank_api_key_sends_no_authorization_header() -> None:
+    settings = _settings()
+    settings.classification_api_key = SecretStr("  ")
+    client = ClassificationClient(settings=settings)
+    try:
+        assert "Authorization" not in client._get_client().headers
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_api_key_whitespace_is_stripped_from_header() -> None:
+    settings = _settings()
+    settings.classification_api_key = SecretStr("s3cret\r\n")
+    client = ClassificationClient(settings=settings)
+    try:
+        assert client._get_client().headers["Authorization"] == "Bearer s3cret"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_api_key_survives_client_recreation_after_close() -> None:
+    settings = _settings()
+    settings.classification_api_key = SecretStr("s3cret")
+    client = ClassificationClient(settings=settings)
+    client._get_client()
+    await client.close()
+    try:
+        assert client._get_client().headers["Authorization"] == "Bearer s3cret"
+    finally:
+        await client.close()
