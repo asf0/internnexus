@@ -21,7 +21,6 @@ from app.infra.config import get_settings
 from app.infra.db import async_engine, dispose_engines
 from app.infra.http_client import close_http_client
 from app.middleware.logging import RequestLoggingMiddleware
-from app.middleware.maintenance import MaintenanceMiddleware
 from app.middleware.query_timing import setup_query_timing
 from app.middleware.security import SecurityHeadersMiddleware
 from app.middleware.upload_limit import UploadSizeLimitMiddleware
@@ -78,9 +77,6 @@ if "*" in origins:
     # allow_credentials=True with a wildcard origin would let any site read
     # authenticated responses.
     raise RuntimeError("CORS_ORIGINS must list explicit origins; '*' is not allowed")
-# Innermost: a maintenance 503 still gets security headers, request logging
-# and CORS from the middleware registered after it.
-app.add_middleware(MaintenanceMiddleware)
 app.add_middleware(UploadSizeLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestLoggingMiddleware)

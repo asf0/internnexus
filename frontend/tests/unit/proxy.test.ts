@@ -4,27 +4,50 @@ import type { NextRequest } from 'next/server';
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }));
 
 const getMaintenanceStatus = vi.fn();
+const isAdminToken = vi.fn();
 vi.mock('@/lib/maintenance.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/maintenance.server')>();
-  return { ...actual, getMaintenanceStatus: () => getMaintenanceStatus() };
+  return {
+    ...actual,
+    getMaintenanceStatus: () => getMaintenanceStatus(),
+    isAdminToken: (token: string) => isAdminToken(token),
+  };
 });
 
-import { buildCsp, middleware } from '@/proxy';
+const readBackendToken = vi.fn();
+vi.mock('@/lib/backend-token', () => ({
+  readBackendToken: (...args: unknown[]) => readBackendToken(...args),
+}));
+
+import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
+import { buildCsp, config, middleware } from '@/proxy';
 
 type Handler = (req: unknown) => Promise<Response>;
 
-function request(pathname: string, loggedIn = false) {
+function request(pathname: string, loggedIn = false, cookies: Record<string, string> = {}) {
   const url = new URL(pathname, 'https://internnexus.test');
   return {
     nextUrl: url,
     url: url.toString(),
     headers: new Headers(),
     auth: loggedIn ? { user: { id: 'u1' } } : null,
+    cookies: {
+      get: (name: string) => (name in cookies ? { name, value: cookies[name] } : undefined),
+      has: (name: string) => name in cookies,
+    },
   } as unknown as NextRequest;
 }
 
-const run = (pathname: string, loggedIn = false) =>
-  (middleware as unknown as Handler)(request(pathname, loggedIn));
+const run = (pathname: string, loggedIn = false, cookies: Record<string, string> = {}) =>
+  (middleware as unknown as Handler)(request(pathname, loggedIn, cookies));
+
+beforeEach(() => {
+  vi.stubEnv('AUTH_SECRET', 'test-auth-secret-that-is-at-least-32-chars');
+  readBackendToken.mockReset();
+  isAdminToken.mockReset();
+  readBackendToken.mockResolvedValue({ ok: true, token: 'backend-token' });
+  isAdminToken.mockResolvedValue(false);
+});
 
 describe('proxy CSP', () => {
   it('binds scripts to the per-request nonce', () => {
@@ -89,5 +112,131 @@ describe('proxy admin sign-in during maintenance', () => {
     getMaintenanceStatus.mockResolvedValue({ enabled: false, message: null });
     const response = await run('/admin');
     expect(response.headers.get('location')).toContain('auth=required');
+  });
+});
+
+describe('proxy admin preview during maintenance', () => {
+  beforeEach(() => {
+    getMaintenanceStatus.mockReset();
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: 'Migrating' });
+  });
+
+  it('lets a signed-in admin see the site, uncached, with the preview cookie', async () => {
+    isAdminToken.mockResolvedValue(true);
+    const response = await run('/jobs', true);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('set-cookie')).toContain('inx_maintenance_preview=1');
+    expect(isAdminToken).toHaveBeenCalledWith('backend-token');
+  });
+
+  it('still shows the maintenance page to signed-in non-admins', async () => {
+    const response = await run('/jobs', true);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-middleware-rewrite')).toContain('/maintenance');
+  });
+
+  it('does not ask the backend about signed-out visitors', async () => {
+    const response = await run('/jobs');
+    expect(response.status).toBe(503);
+    expect(isAdminToken).not.toHaveBeenCalled();
+  });
+
+  it('treats an unreadable session token as not an admin', async () => {
+    readBackendToken.mockResolvedValue({ ok: false, reason: 'invalid' });
+    const response = await run('/jobs', true);
+    expect(response.status).toBe(503);
+    expect(isAdminToken).not.toHaveBeenCalled();
+  });
+
+  it('answers /api with 503 JSON for non-admins', async () => {
+    const response = await run('/api/jobs/123');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('300');
+    await expect(response.json()).resolves.toEqual({
+      detail: { error: 'MAINTENANCE', message: 'Migrating' },
+    });
+  });
+
+  it('passes /api through for admins without page security headers', async () => {
+    isAdminToken.mockResolvedValue(true);
+    const response = await run('/api/jobs/123', true);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Content-Security-Policy')).toBeNull();
+  });
+
+  it('clears a leftover preview cookie once maintenance is off', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: false, message: null });
+    const response = await run('/jobs', true, { inx_maintenance_preview: '1' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toMatch(/inx_maintenance_preview=;/);
+    expect(response.headers.get('Cache-Control')).toBeNull();
+  });
+});
+
+describe('proxy matcher', () => {
+  const matches = (url: string) => unstable_doesMiddlewareMatch({ config, url });
+
+  it.each([
+    '/api/auth',
+    '/api/auth/session',
+    '/api/auth/callback/google',
+    '/api/health',
+    '/api/internal/job-cache/revalidate',
+  ])('leaves %s to its own handler', (url) => {
+    expect(matches(url)).toBe(false);
+  });
+
+  it.each([
+    '/',
+    '/jobs/123',
+    '/api/jobs/123',
+    '/api/authors',
+    '/api/healthz',
+    '/api/internal-stats',
+    '/api/ready',
+  ])('gates %s', (url) => {
+    expect(matches(url)).toBe(true);
+  });
+});
+
+describe('proxy edge cases', () => {
+  beforeEach(() => {
+    getMaintenanceStatus.mockReset();
+  });
+
+  it('leaves /api untouched when maintenance is off', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: false, message: null });
+    const response = await run('/api/jobs/123', true);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Security-Policy')).toBeNull();
+    expect(response.headers.get('Cache-Control')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(response.headers.get('x-middleware-request-x-nonce')).toBeNull();
+  });
+
+  it('keeps /api/ready and /api/maintenance reachable for uptime checks', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    for (const path of ['/api/ready', '/api/maintenance']) {
+      expect((await run(path)).status).toBe(200);
+    }
+  });
+
+  it('does not touch a leftover preview cookie inside /admin', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    const response = await run('/admin/jobs', true, { inx_maintenance_preview: '1' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie') ?? '').not.toContain('inx_maintenance_preview');
+  });
+
+  it('fails closed when AUTH_SECRET is missing', async () => {
+    vi.stubEnv('AUTH_SECRET', '');
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    isAdminToken.mockResolvedValue(true);
+    const response = await run('/jobs', true);
+    expect(response.status).toBe(503);
+    expect(readBackendToken).not.toHaveBeenCalled();
   });
 });

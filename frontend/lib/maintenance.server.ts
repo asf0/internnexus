@@ -72,12 +72,71 @@ export function adminSignInPath(callbackPath = '/admin/maintenance'): string {
   return `/api/auth/signin?callbackUrl=${encodeURIComponent(callbackPath)}`;
 }
 
+// /api/auth (NextAuth), /api/health and /api/internal are outside the proxy
+// matcher, so they never reach this check.
 const EXEMPT_PREFIXES = ['/admin', '/maintenance'];
-// Metadata routes the maintenance page itself needs.
-const EXEMPT_EXACT = new Set(['/icon', '/apple-icon', '/manifest.webmanifest']);
+// Metadata routes the maintenance page itself needs, plus the backend's
+// readiness and status endpoints so uptime checks keep working.
+const EXEMPT_EXACT = new Set([
+  '/icon',
+  '/apple-icon',
+  '/manifest.webmanifest',
+  '/api/ready',
+  '/api/maintenance',
+]);
 
 /** Paths that stay reachable while maintenance mode is on. */
 export function isMaintenanceExemptPath(pathname: string): boolean {
   if (EXEMPT_EXACT.has(pathname)) return true;
   return EXEMPT_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+/** Non-HttpOnly marker cookie the proxy sets while an admin previews the site. */
+export const MAINTENANCE_PREVIEW_COOKIE = 'inx_maintenance_preview';
+
+const ADMIN_CHECK_TTL_MS = 60_000;
+const ADMIN_CHECK_MAX_ENTRIES = 200;
+const adminChecks = new Map<string, { readonly at: number; readonly isAdmin: boolean }>();
+
+/**
+ * Whether a backend token belongs to an admin, via the backend's GET /admin/me.
+ * Only consulted while maintenance mode is on. Answers are cached per token for
+ * a minute; errors fail closed (not an admin) and are not cached.
+ */
+export async function isAdminToken(token: string): Promise<boolean> {
+  const now = Date.now();
+  const hit = adminChecks.get(token);
+  if (hit && now - hit.at < ADMIN_CHECK_TTL_MS) return hit.isAdmin;
+
+  let isAdmin: boolean;
+  try {
+    const response = await fetch(`${BACKEND_URL}/admin/me`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      isAdmin = true;
+    } else if (response.status === 401 || response.status === 403) {
+      isAdmin = false;
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  adminChecks.delete(token);
+  if (adminChecks.size >= ADMIN_CHECK_MAX_ENTRIES) {
+    // Map keeps insertion order: drop the oldest entry.
+    const oldest = adminChecks.keys().next().value;
+    if (oldest !== undefined) adminChecks.delete(oldest);
+  }
+  adminChecks.set(token, { at: now, isAdmin });
+  return isAdmin;
+}
+
+/** Test helper. */
+export function resetAdminCheckCache(): void {
+  adminChecks.clear();
 }
