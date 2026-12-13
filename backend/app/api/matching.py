@@ -222,7 +222,16 @@ def _stored_profile_embedding(user_resume: UserResume) -> tuple[str, list[float]
             detail="Stored resume has no embedding. Please upload your resume again.",
         )
     resume_embedding = list(user_resume.resume_embedding)
-    resume_text = decrypt_resume_text(user_resume.encrypted_resume_text) if user_resume.encrypted_resume_text else ""
+    resume_text = ""
+    if user_resume.encrypted_resume_text:
+        try:
+            resume_text = decrypt_resume_text(user_resume.encrypted_resume_text)
+        except ResumeProcessingError as exc:
+            logger.exception("Failed to decrypt stored resume for user %s", user_resume.user_id)
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to decrypt stored resume. Please upload again.",
+            ) from exc
     return resume_text, resume_embedding
 
 

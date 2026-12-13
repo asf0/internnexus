@@ -28,6 +28,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.infra import db as db_runtime
+from app.infra.cache.cache_service import get_redis
+from app.infra.config import get_settings
 from app.schemas.mappers import job_to_response
 from app.models import Job, User
 from app.schemas.jobs import JobListResponse, JobSummaryResponse
@@ -159,7 +161,41 @@ async def _current_user() -> User:
     return (await _current_context()).user
 
 
+_redis_rate_limit_warned_at = float("-inf")
+
+
+async def _redis_rate_limit_exceeded(user_id: UUID, limit: int) -> bool | None:
+    """Fixed-window per-user counter shared across processes via Redis.
+
+    Returns None when Redis is not configured or unavailable so the caller can
+    fall back to the per-process in-memory window.
+    """
+    if not get_settings().redis_url:
+        return None
+    try:
+        client = get_redis()
+        window = int(time.time() // 60)
+        key = f"mcp:rate:{user_id}:{window}"
+        count = await client.incr(key)
+        if count == 1:
+            await client.expire(key, 120)
+        return int(count) > limit
+    except Exception as exc:  # noqa: BLE001  # Redis outage must not take MCP down; fall back to in-memory
+        global _redis_rate_limit_warned_at
+        now = time.monotonic()
+        if now - _redis_rate_limit_warned_at >= 300:  # warn at most every 5 minutes, not per call
+            _redis_rate_limit_warned_at = now
+            logger.warning("MCP Redis rate limit unavailable, using in-memory window: %s", exc)
+        return None
+
+
 async def _enforce_rate_limit(user_id: UUID, limit: int = 120) -> None:
+    exceeded = await _redis_rate_limit_exceeded(user_id, limit)
+    if exceeded is True:
+        raise RuntimeError("MCP rate limit exceeded; retry in one minute")
+    if exceeded is False:
+        return
+
     now = time.monotonic()
     async with _rate_lock:
         window = _rate_windows[user_id]

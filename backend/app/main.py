@@ -22,6 +22,7 @@ from app.infra.http_client import close_http_client
 from app.middleware.logging import RequestLoggingMiddleware
 from app.middleware.query_timing import setup_query_timing
 from app.middleware.security import SecurityHeadersMiddleware
+from app.middleware.upload_limit import UploadSizeLimitMiddleware
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.errors import APIError
 
@@ -75,6 +76,7 @@ if "*" in origins:
     # allow_credentials=True with a wildcard origin would let any site read
     # authenticated responses.
     raise RuntimeError("CORS_ORIGINS must list explicit origins; '*' is not allowed")
+app.add_middleware(UploadSizeLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 # Middleware is executed in reverse registration order. Keep CORS last so it

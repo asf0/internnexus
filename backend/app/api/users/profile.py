@@ -38,7 +38,7 @@ async def update_user_profile(
     current_user: Annotated[User, Depends(current_user_dependency)],
     user_service: UserService = Depends(user_service_dependency),
 ) -> UserProfileResponse:
-    profile_update = cast(UpdateProfileData, data.model_dump())
+    profile_update = cast(UpdateProfileData, data.model_dump(exclude_unset=True))
     user = await user_service.update_profile(current_user, profile_update)
     return UserProfileResponse(**user_service.parse_user_profile(user))
 

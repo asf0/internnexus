@@ -29,7 +29,7 @@ backend/app/
 │   └── errors.py
 ├── repositories/       database access
 ├── auth/               security primitives: JWT, OAuth, FastAPI dependencies
-├── middleware/         logging, query timing, security headers
+├── middleware/         logging, query timing, security headers, upload size limit
 └── infra/              settings, engine, cache, HTTP client, rate limiting, paths
     └── cache/              Redis with an in-memory TTL fallback
 ```

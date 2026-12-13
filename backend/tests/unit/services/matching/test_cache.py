@@ -137,3 +137,14 @@ async def test_default_services_share_in_memory_cache(monkeypatch):
         assert cached == "session-4"
     finally:
         await close_cache_service()
+
+
+@pytest.mark.asyncio
+async def test_empty_match_list_is_stored_so_session_resolves():
+    service = MatchCacheService(cache_service=FakeRedisService())
+    user_id = uuid4()
+
+    assert await service.cache_matches(user_id, "empty-session", []) is True
+
+    assert await service.validate_match_session(user_id, "empty-session") is True
+    assert await service.get_paginated_matches(user_id, "empty-session") == ([], 0)

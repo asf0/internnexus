@@ -205,9 +205,42 @@ def test_text_fallback_rejects_oversized_printable_pdf_text(monkeypatch: pytest.
     monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
     monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
 
-    huge_printable_pdf = b"%PDF " + (b"x" * 2_000_000)
+    huge_printable_text = b"x" * 2_000_000
     with pytest.raises(ResumeProcessingError, match="too long"):
-        extract_text_from_pdf(io.BytesIO(huge_printable_pdf))
+        extract_text_from_pdf(io.BytesIO(huge_printable_text))
+
+
+def test_text_fallback_does_not_accept_pdf_object_syntax(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingPdfReader:
+        def __init__(self, _file_obj: object) -> None:
+            raise RuntimeError("pypdf cannot parse this fixture")
+
+    pypdf_module = ModuleType("pypdf")
+    pypdf_module.PdfReader = FailingPdfReader
+    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
+    pdfminer_high_level = ModuleType("pdfminer.high_level")
+    pdfminer_high_level.extract_text = lambda _file_obj, **_kwargs: ""
+    monkeypatch.setitem(sys.modules, "pdfminer", ModuleType("pdfminer"))
+    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+
+    broken_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" * 5
+    with pytest.raises(ResumeProcessingError, match="Could not extract text from PDF"):
+        extract_text_from_pdf(io.BytesIO(broken_pdf))
+
+
+def _large_payload_worker(_file_content: bytes, result_queue: object) -> None:
+    # Module level so the spawn start method can import the target.
+    result_queue.put(("ok", "x" * 1_000_000))
+
+
+@pytest.mark.asyncio
+async def test_pdf_parse_large_result_does_not_deadlock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resume_service, "_PDF_PARSE_TIMEOUT_SECONDS", 20.0)
+    monkeypatch.setattr(resume_service, "_pdf_parse_worker", _large_payload_worker)
+
+    text = await extract_resume_text("resume.pdf", b"%PDF fake content")
+
+    assert len(text) == 1_000_000
 
 
 def _slow_pdf_worker(_file_content: bytes, _result_queue: object) -> None:

@@ -81,10 +81,18 @@ def get_real_client_ip(request):
 
     forwarded = request.headers.get("X-Forwarded-For")
     if forwarded:
-        for token in forwarded.split(","):
+        # Walk right-to-left: the rightmost entries were appended by our own
+        # proxies; everything left of the first untrusted hop is client-controlled.
+        networks = _get_trusted_proxy_networks()
+        for token in reversed(forwarded.split(",")):
             parsed = _parse_ip(token)
-            if parsed:
-                return parsed
+            if not parsed:
+                # Malformed entry: cannot be attributed, stop trusting the chain.
+                break
+            addr = ipaddress.ip_address(parsed)
+            if any(addr in network for network in networks):
+                continue
+            return parsed
 
     return source_ip
 

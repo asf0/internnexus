@@ -123,3 +123,52 @@ def test_get_job_detail_keeps_description_but_removes_employer_url():
     assert payload["description_html"] == "Full description"
     assert payload["description_truncated"] is False
     assert "apply_url" not in payload
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_uses_redis_counter_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app import mcp_server
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.counts: dict[str, int] = {}
+
+        async def incr(self, key: str) -> int:
+            self.counts[key] = self.counts.get(key, 0) + 1
+            return self.counts[key]
+
+        async def expire(self, key: str, seconds: int) -> bool:
+            return True
+
+    fake = FakeRedis()
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: SimpleNamespace(redis_url="redis://x"))
+    monkeypatch.setattr(mcp_server, "get_redis", lambda: fake)
+    user_id = uuid4()
+
+    await mcp_server._enforce_rate_limit(user_id, limit=2)
+    await mcp_server._enforce_rate_limit(user_id, limit=2)
+    with pytest.raises(RuntimeError, match="rate limit"):
+        await mcp_server._enforce_rate_limit(user_id, limit=2)
+    assert not mcp_server._rate_windows.get(user_id)
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_falls_back_to_memory_when_redis_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app import mcp_server
+
+    def broken() -> object:
+        raise RuntimeError("redis down")
+
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: SimpleNamespace(redis_url="redis://x"))
+    monkeypatch.setattr(mcp_server, "get_redis", broken)
+    user_id = uuid4()
+
+    await mcp_server._enforce_rate_limit(user_id, limit=1)
+    with pytest.raises(RuntimeError, match="rate limit"):
+        await mcp_server._enforce_rate_limit(user_id, limit=1)
