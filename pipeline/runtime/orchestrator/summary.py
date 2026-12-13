@@ -39,6 +39,9 @@ class SummaryMixin(_Base):
         logger.info(f"  Embedding errors: {self.results['embeddings_errors']}")
         logger.info(f"  Jobs marked inactive: {self.results['jobs_marked_inactive']}")
         logger.info(f"  Inactive jobs deleted: {self.results['inactive_jobs_deleted']}")
+        skipped = self.results.get("ai_steps_skipped")
+        if skipped:
+            logger.warning(f"  Skipped (AI endpoint unreachable): {', '.join(skipped)}")
         logger.info("-" * 60)
         logger.info("Step timings:")
         for step, duration in self.step_times.items():
