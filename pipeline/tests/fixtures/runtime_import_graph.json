@@ -51,9 +51,18 @@
     },
     {
       "source_file": "repositories/board_snapshots.py",
+      "from_module": "collections",
+      "imported_names": [
+        "Counter"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/board_snapshots.py",
       "from_module": "dataclasses",
       "imported_names": [
-        "dataclass"
+        "dataclass",
+        "field"
       ],
       "kind": "top-level"
     },
@@ -123,7 +132,8 @@
       "from_module": "pipeline.repositories.job_upsert",
       "imported_names": [
         "build_job_rows",
-        "changed_only_job_upsert"
+        "changed_only_job_upsert",
+        "count_change_reasons"
       ],
       "kind": "top-level"
     },
@@ -252,6 +262,23 @@
     },
     {
       "source_file": "repositories/job_upsert.py",
+      "from_module": "collections",
+      "imported_names": [
+        "Counter"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/job_upsert.py",
+      "from_module": "collections.abc",
+      "imported_names": [
+        "Iterable",
+        "Sequence"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/job_upsert.py",
       "from_module": "datetime",
       "imported_names": [
         "datetime",
@@ -299,6 +326,7 @@
       "from_module": "sqlalchemy",
       "imported_names": [
         "case",
+        "literal_column",
         "or_"
       ],
       "kind": "top-level"
@@ -308,6 +336,14 @@
       "from_module": "sqlalchemy.dialects.postgresql",
       "imported_names": [
         "insert"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/job_upsert.py",
+      "from_module": "typing",
+      "imported_names": [
+        "Any"
       ],
       "kind": "top-level"
     },
