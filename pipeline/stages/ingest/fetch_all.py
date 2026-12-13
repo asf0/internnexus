@@ -166,6 +166,7 @@ async def fetch_and_ingest_streamed(
         boards_unchanged=totals.boards_unchanged,
         boards_incomplete=totals.boards_incomplete,
         change_reasons=dict(totals.change_reasons),
+        configured_sources=tuple(source for source, stats in source_stats.items() if stats.configured_slugs > 0),
     )
 
 

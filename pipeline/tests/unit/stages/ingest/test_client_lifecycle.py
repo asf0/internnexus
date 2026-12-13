@@ -150,7 +150,9 @@ async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(mo
 
     monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_complete)
 
-    await pipeline.fetch_and_ingest_streamed(
+    monkeypatch.setattr(pipeline, "get_roster_slugs", lambda _key: [])
+
+    result = await pipeline.fetch_and_ingest_streamed(
         cast(AsyncSession, object()),
         chunk_size=10,
         upsert_batch_size=10,
@@ -160,4 +162,6 @@ async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(mo
     )
 
     assert slugs_by_source["Lever"] == ["stripe", "aavelabs"]
+    # Only sources with slugs count toward the bootstrap "no jobs fetched" rule.
+    assert result.configured_sources == ("lever",)
     assert lever_kwargs == [{"eu_slugs": ["aavelabs"]}]

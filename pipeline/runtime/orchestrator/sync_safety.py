@@ -107,11 +107,13 @@ def bootstrap_handover_blockers(
     The hand-over runs no global mark-stale, so incompleteness and the
     seen-to-stale ratio (dominated by the legacy backlog this hand-over exists
     to clear) do not block it. What does: volume checks that say the fetch
-    looks broken, a source that produced nothing, or too few boards fetched
-    to describe the roster.
+    looks broken, a configured source that produced nothing, or too few
+    boards fetched to describe the roster. A source with no slugs in the
+    roster cannot produce anything and does not block.
     """
     blockers = list(assessment.volume_reasons)
-    empty_sources = sorted(source for source in SYNC_SOURCES if ingest.source_counts.get(source, 0) <= 0)
+    candidates = SYNC_SOURCES if ingest.configured_sources is None else ingest.configured_sources
+    empty_sources = sorted(source for source in candidates if ingest.source_counts.get(source, 0) <= 0)
     if empty_sources:
         blockers.append(f"no jobs fetched from: {', '.join(empty_sources)}")
     if ingest.boards_fetched <= 0:

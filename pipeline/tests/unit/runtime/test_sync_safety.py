@@ -203,6 +203,7 @@ def _bootstrap_ingest(**overrides) -> IngestResult:
         fetch_error_counts={"greenhouse": 550, "lever": 134, "ashby": 242},
         source_complete={"greenhouse": False, "lever": False, "ashby": False},
         snapshot_bootstrap=True,
+        configured_sources=("greenhouse", "lever", "ashby"),
     )
     values.update(overrides)
     return IngestResult(**values)
@@ -458,3 +459,31 @@ async def test_dry_run_or_failed_sweep_keeps_allow_large_sweep(monkeypatch) -> N
     monkeypatch.setattr(sync_safety_module, "sweep_orphaned_jobs", _boom)
     await runner.sweep_orphans(None)
     assert runner.allow_large_sweep is True
+
+
+def _configured_blockers(**overrides) -> list[str]:
+    ingest = _bootstrap_ingest(boards_fetched=1000, boards_incomplete=0, **overrides)
+    assessment = SyncSafetyAssessment(
+        safe=False,
+        reasons=(),
+        stale_count=0,
+        source_counts=ingest.source_counts,
+        previous_source_counts=None,
+    )
+    return bootstrap_handover_blockers(ingest, assessment, min_board_coverage=0.8)
+
+
+def test_unconfigured_source_does_not_block_hand_over() -> None:
+    assert _configured_blockers() == []
+
+
+def test_configured_source_without_jobs_blocks_hand_over() -> None:
+    assert _configured_blockers(configured_sources=("greenhouse", "lever", "ashby", "workable")) == [
+        "no jobs fetched from: workable"
+    ]
+
+
+def test_context_without_configured_sources_stays_strict() -> None:
+    assert _configured_blockers(configured_sources=None) == [
+        "no jobs fetched from: " + ", ".join(sorted(set(SYNC_SOURCES) - {"greenhouse", "lever", "ashby"}))
+    ]

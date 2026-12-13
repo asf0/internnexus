@@ -63,6 +63,21 @@ def test_metadata_from_older_code_treats_unknown_sources_as_incomplete() -> None
     assert restored.source_counts["smartrecruiters"] == 0
 
 
+def test_configured_sources_round_trip_and_default_to_unknown() -> None:
+    result = IngestResult(
+        sync_id=uuid4(),
+        total_fetched=0,
+        source_counts=dict.fromkeys(SYNC_SOURCES, 0),
+        fetch_error_counts=dict.fromkeys(SYNC_SOURCES, 0),
+        source_complete=dict.fromkeys(SYNC_SOURCES, True),
+        configured_sources=("greenhouse", "workable"),
+    )
+    assert IngestResult.from_metadata(result.to_metadata()) == result
+
+    legacy = IngestResult.from_metadata({"sync_id": str(uuid4())})
+    assert legacy is not None and legacy.configured_sources is None
+
+
 def test_metadata_without_completeness_is_incomplete() -> None:
     restored = IngestResult.from_metadata({"sync_id": str(uuid4())})
     assert restored is not None

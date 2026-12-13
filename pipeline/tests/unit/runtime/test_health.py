@@ -165,6 +165,11 @@ async def test_job_api_check_is_non_critical(monkeypatch: pytest.MonkeyPatch) ->
         greenhouse_api_url="http://gh",
         lever_api_url="http://lever",
         ashby_api_url="http://ashby",
+        lever_eu_api_url="http://lever-eu",
+        recruitee_api_url="http://{slug}.recruitee",
+        workable_api_url="http://workable",
+        rippling_api_url="http://rippling",
+        smartrecruiters_api_url="http://smartrecruiters",
         simplify_jobs_intern_url="http://s1",
         simplify_jobs_new_grad_url="http://s2",
     )
