@@ -26,6 +26,7 @@ class RunnerProtocol(Protocol):
     resume_run_id: UUID | None
     test_mode: bool
     limit: int | None
+    allow_large_sweep: bool
     state_manager_class: Any
     get_incomplete_run_func: Any
     get_resumable_run_func: Any

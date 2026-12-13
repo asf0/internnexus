@@ -76,6 +76,7 @@ def _build_runner(args, resume_run_id) -> _RuntimePipelineRunner:
         resume_run_id=resume_run_id,
         test_mode=args.test,
         limit=args.limit,
+        allow_large_sweep=getattr(args, "allow_large_sweep", False),
     )
 
 

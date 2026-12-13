@@ -38,3 +38,102 @@ def test_drop_below_min_count_threshold_is_not_suspicious() -> None:
 def test_boundary_at_min_count_applies_ratio_check() -> None:
     assert _is_suspicious_board_drop(20, 9, ratio=0.5, min_count=20) is True
     assert _is_suspicious_board_drop(20, 10, ratio=0.5, min_count=20) is False
+
+
+# --- last_verified_at wiring -------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+from uuid import uuid4  # noqa: E402
+
+import pytest  # noqa: E402
+
+from pipeline.domain import JobSchema  # noqa: E402
+from pipeline.repositories.board_snapshots import BoardReconcileStats  # noqa: E402
+from pipeline.stages.ingest import board_processing  # noqa: E402
+from pipeline.stages.ingest.board_processing import IngestTotals  # noqa: E402
+from pipeline.stages.ingest.source_stream import BoardFetchResult  # noqa: E402
+
+
+def _posting(n: int) -> JobSchema:
+    return JobSchema(
+        source="greenhouse",
+        title=f"Intern {n}",
+        company="Example",
+        location="Remote",
+        apply_url=f"https://example.invalid/jobs/{n}",
+        description_text="A detailed internship description for the board test.",
+    )
+
+
+def _process_kwargs(bootstrap: bool) -> dict:
+    return dict(
+        bootstrap=bootstrap,
+        sync_id=uuid4(),
+        upsert_batch_size=100,
+        suspicious_drop_ratio=0.5,
+        suspicious_drop_min_count=20,
+        totals=IngestTotals(),
+    )
+
+
+def _retired(slug: str = "gone") -> BoardFetchResult:
+    return BoardFetchResult(
+        source="greenhouse",
+        slug=slug,
+        jobs=[],
+        error={"step": "ingest", "source": "greenhouse", "slug": slug, "error_type": "http_404_confirmed"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("board", "verified"), [(BoardFetchResult("greenhouse", "ok", [_posting(1)]), True), (_retired(), False)]
+)
+async def test_reconcile_is_verified_only_for_trusted_fetches(monkeypatch, board, verified) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, _snapshot, *, batch_size, verified):
+        seen["verified"] = verified
+        return BoardReconcileStats()
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+
+    await board_processing.process_ingest_board(object(), board, **_process_kwargs(bootstrap=False))
+
+    assert seen == {"verified": verified}
+
+
+@pytest.mark.asyncio
+async def test_preserved_suspicious_drop_does_not_refresh_verification(monkeypatch) -> None:
+    async def _reconcile(*_a, **_k):
+        raise AssertionError("a preserved board must not be reconciled (or re-verified)")
+
+    async def _load(*_a, **_k):
+        return SimpleNamespace(job_count=100)
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_snapshot", _load)
+    board = BoardFetchResult("greenhouse", "shrunk", [_posting(1)])
+    kwargs = _process_kwargs(bootstrap=False)
+
+    await board_processing.process_ingest_board(object(), board, **kwargs)
+
+    assert kwargs["totals"].boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_persists_confirmed_404_unverified(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _persist(_db, _source, _slug, _snapshot, *, verified=True):
+        seen["verified"] = verified
+
+    monkeypatch.setattr(board_processing, "persist_bootstrap_snapshot", _persist)
+
+    await board_processing.process_ingest_board(object(), _retired(), **_process_kwargs(bootstrap=True))
+
+    assert seen == {"verified": False}
