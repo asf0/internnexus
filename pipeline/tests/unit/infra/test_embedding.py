@@ -95,3 +95,22 @@ async def test_openai_compatible_embed_many_uses_one_index_ordered_request(monke
             60.0,
         )
     ]
+
+
+def test_pipeline_embedding_service_never_prefixes_job_text(monkeypatch):
+    """Jobs are documents: the query-side instruction belongs to resumes only."""
+    from types import SimpleNamespace
+
+    from pipeline.infra import embedding as pipeline_embedding
+
+    settings = SimpleNamespace(
+        embedding_model="qwen3-embedding-4b",
+        embedding_dimensions=1024,
+        openai_base_url="http://embed.test/v1",
+        embedding_timeout_seconds=1.0,
+    )
+    monkeypatch.setattr(pipeline_embedding, "get_settings", lambda: settings)
+
+    service = pipeline_embedding.QueryEmbeddingService()
+
+    assert service._service._query_prefix == ""

@@ -18,7 +18,7 @@ from app.models import User, UserNotification, UserResume
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.schemas.users import UserResumeResponse
 from app.services.matching.cache import MatchCacheService, get_match_cache_service
-from app.services.users.query_embedding import QueryEmbeddingService
+from app.services.users.query_embedding import QueryEmbeddingService, resume_embedding_signature
 from app.services.users.resume import (
     RESUME_SCHEMA_ERROR_DETAIL,
     ResumeProcessingError,
@@ -151,7 +151,7 @@ async def upload_resume_metadata(
         existing.content_hash = content_hash
         existing.encrypted_resume_text = encrypted_text
         existing.resume_embedding = embedding
-        existing.embedding_model = embedder._model
+        existing.embedding_model = resume_embedding_signature()
         existing.embedding_dim = embedding_dim
         existing.last_embedded_at = datetime.now(timezone.utc)
         existing.embedding_error = None
@@ -195,7 +195,7 @@ async def upload_resume_metadata(
         content_hash=content_hash,
         encrypted_resume_text=encrypted_text,
         resume_embedding=embedding,
-        embedding_model=embedder._model,
+        embedding_model=resume_embedding_signature(),
         embedding_dim=embedding_dim,
         last_embedded_at=datetime.now(timezone.utc),
         embedding_error=None,

@@ -19,6 +19,15 @@ class Settings(PostgresSettingsMixin):
     embedding_dimensions: int = 1024
     openai_base_url: str
     embedding_timeout_seconds: float = 180.0
+    # Prepended to resume text before embedding. Qwen3-Embedding is asymmetric:
+    # queries carry a task instruction, documents (jobs) do not. Measured on
+    # production jobs, it lifted title-to-job retrieval from 34.7% to 42.9%.
+    # Must match the embedding model; set it empty for a symmetric model. A
+    # literal "\n" in the env value is read as a newline.
+    embedding_query_prefix: str = (
+        "Instruct: Given a candidate's resume, retrieve job postings that match "
+        "the candidate's skills and experience\nQuery: "
+    )
 
     # Auth/JWT configuration
     auth_secret: str
@@ -96,6 +105,12 @@ class Settings(PostgresSettingsMixin):
         if isinstance(value, str):
             return value.lower() == "true"
         return value
+
+    @field_validator("embedding_query_prefix")
+    @classmethod
+    def _decode_query_prefix_newlines(cls, value: str) -> str:
+        # .env and compose cannot carry a real newline easily.
+        return value.replace("\\n", "\n")
 
     @field_validator("embedding_dimensions")
     @classmethod

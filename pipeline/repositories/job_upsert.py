@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import case, literal_column, or_
 from sqlalchemy.dialects.postgresql import insert
 
-from internnexus_core.text import clean_job_description, embedding_input_hash, strip_control_chars
+from internnexus_core.text import clean_job_description, embedding_input_hash, job_embedding_text, strip_control_chars
 from pipeline.domain.job_identity import fingerprint_for
 from pipeline.domain.schemas import JobSchema
 from pipeline.infra.models import Job, JobSource
@@ -28,17 +28,18 @@ def build_job_rows(jobs: list[JobSchema]) -> tuple[list[dict], list[dict]]:
         fingerprint = fingerprint_for(job)
         source = JobSource(job.source)
         description_text = clean_job_description(job.description_text) or ""
+        title = strip_control_chars(job.title) or ""
         job_rows.append(
             {
                 "fingerprint": fingerprint,
                 "source": source,
-                "title": strip_control_chars(job.title) or "",
+                "title": title,
                 "company": strip_control_chars(job.company) or "",
                 "location": strip_control_chars(job.location),
                 "apply_url": strip_control_chars(job.apply_url) or "",
                 "description_text": description_text,
                 "description_embedding": job.description_embedding,
-                "embedding_input_hash": embedding_input_hash(description_text),
+                "embedding_input_hash": embedding_input_hash(job_embedding_text(title, description_text)),
                 "job_category": job.job_category,
                 "job_type": job.job_type,
                 "work_mode": job.work_mode,
@@ -119,11 +120,19 @@ def changed_only_job_upsert(rows: list[dict]):
     reactivated = Job.is_active.is_not(True)
     classification_input_changed = or_(title_changed, description_changed)
     # Legacy rows have no hash. Until they are touched by a material source
-    # update, use the old description comparison as a conservative fallback.
+    # update, compare the embedded fields directly as a conservative fallback.
     embedding_input_changed = or_(
         Job.embedding_input_hash.is_not(None)
         & Job.embedding_input_hash.is_distinct_from(excluded.embedding_input_hash),
-        Job.embedding_input_hash.is_(None) & description_changed,
+        Job.embedding_input_hash.is_(None) & classification_input_changed,
+    )
+    # empty_text and too_short are judged on the description alone, so a
+    # title-only change keeps them. embedding_permanent_error (the provider
+    # rejected the embedded text, which includes the title) is cleared on any
+    # embedded-text change. Literal mirrors stages.embeddings.batch_embedder.
+    skip_marker_stale = or_(
+        description_changed,
+        embedding_input_changed & (Job.embedding_skip_reason == "embedding_permanent_error"),
     )
 
     return stmt.on_conflict_do_update(
@@ -144,17 +153,23 @@ def changed_only_job_upsert(rows: list[dict]):
                 (description_changed, excluded.description_text),
                 else_=Job.description_text,
             ),
-            "embedding_input_hash": excluded.embedding_input_hash,
+            # The hash describes the text behind the stored vector. Relabel it only
+            # when that vector is reset or absent; otherwise a description-only
+            # vector would be stamped with a title+description hash and never redone.
+            "embedding_input_hash": case(
+                (or_(embedding_input_changed, Job.description_embedding.is_(None)), excluded.embedding_input_hash),
+                else_=Job.embedding_input_hash,
+            ),
             "description_embedding": case(
                 (embedding_input_changed, None),
                 else_=Job.description_embedding,
             ),
             "embedding_skip_reason": case(
-                (embedding_input_changed, None),
+                (skip_marker_stale, None),
                 else_=Job.embedding_skip_reason,
             ),
             "embedding_skipped_at": case(
-                (embedding_input_changed, None),
+                (skip_marker_stale, None),
                 else_=Job.embedding_skipped_at,
             ),
             "job_category": case(

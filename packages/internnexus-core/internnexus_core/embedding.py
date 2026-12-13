@@ -33,6 +33,10 @@ class EmbeddingConfig:
     # Slow self-hosted endpoints can take minutes for a full api_batch_size
     # request; services raise this when their backing model needs longer.
     timeout_seconds: float = 60.0
+    # Prepended to every text after cleaning. Asymmetric retrieval models
+    # (Qwen3-Embedding) expect an instruction on the query side only, so the
+    # backend sets this for resumes and the pipeline leaves it empty for jobs.
+    query_prefix: str = ""
 
 
 class EmbeddingError(Exception):
@@ -77,6 +81,7 @@ class QueryEmbeddingService:
         self._dimensions = cfg.dimensions
         self._base_url = cfg.base_url.rstrip("/")
         self._timeout_seconds = cfg.timeout_seconds
+        self._query_prefix = cfg.query_prefix
         self._sleep = sleep
         self._random_value = random_value
 
@@ -90,9 +95,14 @@ class QueryEmbeddingService:
             retryable=False,
         )
 
+    def _prepare(self, text: str) -> str:
+        # Prefix after cleaning: cleaning collapses whitespace, which would
+        # flatten the newline in an "Instruct: ...\nQuery: " prefix.
+        return self._query_prefix + clean_text_for_embedding(text)
+
     async def embed(self, text: str) -> list[float]:
         """Generate embedding for a single text."""
-        text = clean_text_for_embedding(text)
+        text = self._prepare(text)
 
         try:
             return await self._embed_openai_compatible(text)
@@ -102,7 +112,7 @@ class QueryEmbeddingService:
 
     async def embed_many(self, texts: Iterable[str], batch_size: int = 3) -> list[list[float]]:
         """Generate embeddings for multiple texts using API batching."""
-        texts_list = [clean_text_for_embedding(text) for text in texts]
+        texts_list = [self._prepare(text) for text in texts]
         if not texts_list:
             return []
 
@@ -274,7 +284,7 @@ class SettingsBoundQueryEmbeddingService:
     in exactly one place.
     """
 
-    def __init__(self, settings_loader, model: str | None = None) -> None:
+    def __init__(self, settings_loader, model: str | None = None, query_prefix: str = "") -> None:
         settings = settings_loader()
         self._service = QueryEmbeddingService(
             config=EmbeddingConfig(
@@ -282,6 +292,7 @@ class SettingsBoundQueryEmbeddingService:
                 dimensions=settings.embedding_dimensions,
                 base_url=settings.openai_base_url,
                 timeout_seconds=settings.embedding_timeout_seconds,
+                query_prefix=query_prefix,
             ),
             model=model,
         )

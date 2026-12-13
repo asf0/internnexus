@@ -29,7 +29,7 @@ from app.services.matching.ranking import (
     match_summaries,
     return_cached_first_page,
 )
-from app.services.users.query_embedding import QueryEmbeddingService
+from app.services.users.query_embedding import QueryEmbeddingService, resume_embedding_signature
 from app.infra.commit import commit_or_500
 from app.services.users.resume import (
     decrypt_resume_text,
@@ -160,7 +160,7 @@ async def _load_profile_resume(db: AsyncSession, user_id: UUID) -> UserResume:
 
 def _profile_resume_needs_reembed(user_resume: UserResume) -> bool:
     settings = get_settings()
-    if user_resume.embedding_model != settings.embedding_model:
+    if user_resume.embedding_model != resume_embedding_signature():
         return True
     if user_resume.embedding_dim and user_resume.embedding_dim != settings.embedding_dimensions:
         return True
@@ -206,7 +206,7 @@ async def _reembed_profile_resume(db: AsyncSession, user_resume: UserResume, use
         ) from exc
 
     user_resume.resume_embedding = resume_embedding
-    user_resume.embedding_model = get_settings().embedding_model
+    user_resume.embedding_model = resume_embedding_signature()
     user_resume.embedding_dim = len(resume_embedding)
     user_resume.last_embedded_at = datetime.now(timezone.utc)
     user_resume.status = "ready"

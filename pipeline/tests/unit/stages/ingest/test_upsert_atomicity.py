@@ -14,7 +14,7 @@ from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
 from pipeline.stages.ingest.upsert import upsert_jobs
-from internnexus_core.text import embedding_input_hash
+from internnexus_core.text import embedding_input_hash, job_embedding_text
 from pipeline.runtime.orchestrator import PipelineRunner, SyncSafetyAssessment, _assess_sync_safety
 from pipeline.runtime import services as runtime_services
 from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
@@ -146,10 +146,28 @@ def test_embedding_input_hash_ignores_html_and_whitespace_presentation() -> None
     assert embedding_input_hash("<p>Build reliable systems</p>\n") == embedding_input_hash("Build reliable systems")
 
 
-def test_upsert_uses_embedding_input_hash_for_normalized_description() -> None:
+def test_upsert_hashes_the_title_and_normalized_description() -> None:
     rows, _ = build_job_rows([_job(description_text="<p>Build reliable systems</p>")])
 
-    assert rows[0]["embedding_input_hash"] == embedding_input_hash("<p>Build reliable systems</p>")
+    assert rows[0]["embedding_input_hash"] == embedding_input_hash(
+        job_embedding_text("Software Engineer Intern", "<p>Build reliable systems</p>")
+    )
+
+
+def test_title_change_alone_changes_the_embedding_input_hash() -> None:
+    rows_a, _ = build_job_rows([_job(title="Data Analyst")])
+    rows_b, _ = build_job_rows([_job(title="Data Engineer")])
+
+    assert rows_a[0]["embedding_input_hash"] != rows_b[0]["embedding_input_hash"]
+
+
+def test_unhashed_rows_reset_embedding_when_title_changes() -> None:
+    rows, _ = build_job_rows([_job()])
+    sql = str(changed_only_job_upsert(rows).compile(dialect=postgresql.dialect()))
+
+    reset = sql.split("description_embedding = CASE", 1)[1].split("END", 1)[0]
+    assert "jobs.embedding_input_hash IS NULL" in reset
+    assert "jobs.title IS DISTINCT FROM excluded.title" in reset
 
 
 class _FakeExecuteResult:
@@ -231,3 +249,13 @@ async def test_sighting_transaction_rolls_back_when_job_upsert_fails() -> None:
     assert len(session.statements) == 2
     assert session.commits == 0
     assert session.rollbacks == 1
+
+
+def test_hash_is_relabelled_only_when_the_vector_is_reset_or_missing() -> None:
+    rows, _ = build_job_rows([_job()])
+    sql = str(changed_only_job_upsert(rows).compile(dialect=postgresql.dialect()))
+
+    relabel = sql.split("embedding_input_hash = CASE", 1)[1].split("END", 1)[0]
+    assert "jobs.description_embedding IS NULL" in relabel
+    assert "THEN excluded.embedding_input_hash" in relabel
+    assert "ELSE jobs.embedding_input_hash" in relabel

@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from internnexus_core.text import clean_text_for_embedding
+from internnexus_core.text import clean_text_for_embedding, embedding_input_hash
 from pipeline.stages.embeddings import batch_embedder
 from pipeline.repositories.job_text_sql import embedding_candidate_text_sql
 
@@ -149,6 +149,7 @@ def _jobs(n):
             company="Acme",
             title=f"T{i}",
             description_text=f"A sufficiently detailed role description number {i} for embedding.",
+            embedding_input_hash=None,
         )
         for i in range(n)
     ]
@@ -303,7 +304,10 @@ async def test_embedding_write_is_guarded_against_stale_or_inactive_jobs(monkeyp
     )
     job = SimpleNamespace(
         id=uuid4(),
+        title="Backend Engineer",
         description_text="A sufficiently detailed role description for safe embedding writes.",
+        # Hash in the pre-title format: the write must still be allowed.
+        embedding_input_hash=embedding_input_hash("A sufficiently detailed role description for safe embedding writes."),
     )
 
     success, errors, failed = await batch_embedder._embed_and_save(
@@ -321,3 +325,5 @@ async def test_embedding_write_is_guarded_against_stale_or_inactive_jobs(monkeyp
     assert "jobs.description_embedding IS NULL" in sql
     assert "jobs.embedding_skip_reason IS NULL" in sql
     assert "jobs.embedding_input_hash" in sql
+    # Unchanged-since-read is checked against the hash as read, not the new one.
+    assert "jobs.embedding_input_hash IS NOT DISTINCT FROM v.read_hash" in sql
