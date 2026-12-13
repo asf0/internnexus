@@ -33,3 +33,37 @@ def test_classification_request_parameter_defaults_are_preserved() -> None:
     assert fields["classification_openai_batch_min_tokens"].default == 256
     assert fields["classification_openai_batch_tokens_per_job"].default == 48
     assert fields["classification_parse_retry_attempts"].default == 2
+    assert fields["classification_disable_thinking"].default is False
+    assert fields["classification_api_key"].default is None
+
+
+_REQUIRED_SETTINGS: dict[str, object] = {
+    "postgres_db": "test_db",
+    "postgres_user": "test",
+    "postgres_password": "test",
+    "postgres_host": "localhost",
+    "postgres_port": 5432,
+    "embedding_model": "qwen3-embedding-4b",
+    "openai_base_url": "http://localhost:8080/v1",
+    "greenhouse_api_url": "http://localhost/greenhouse",
+    "lever_api_url": "http://localhost/lever",
+    "ashby_api_url": "http://localhost/ashby",
+    "simplify_jobs_intern_url": "http://localhost/intern",
+    "simplify_jobs_new_grad_url": "http://localhost/new-grad",
+}
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_classification_env_values_do_not_break_settings(blank: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLASSIFICATION_DISABLE_THINKING", blank)
+    monkeypatch.setenv("CLASSIFICATION_API_KEY", blank)
+    settings = Settings(**_REQUIRED_SETTINGS)  # type: ignore[arg-type]
+    assert settings.classification_disable_thinking is False
+    assert settings.classification_api_key is not None
+    assert not settings.classification_api_key.get_secret_value().strip()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("true", True), ("false", False), ("1", True)])
+def test_classification_disable_thinking_parses_env(raw: str, expected: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLASSIFICATION_DISABLE_THINKING", raw)
+    assert Settings(**_REQUIRED_SETTINGS).classification_disable_thinking is expected  # type: ignore[arg-type]

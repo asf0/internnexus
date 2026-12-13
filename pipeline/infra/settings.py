@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-from pydantic import ValidationInfo, field_validator
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
@@ -36,6 +36,13 @@ class Settings(PostgresSettingsMixin):
     classification_openai_batch_min_tokens: int = 256
     classification_openai_batch_tokens_per_job: int = 48
     classification_parse_retry_attempts: int = 2
+    # Sends ``chat_template_kwargs.enable_thinking=false``. Reasoning models
+    # (Qwen4, LFM3, MiniCPM5) ignore the prompt's ``/no_think`` and spend the
+    # whole token budget reasoning, so every answer comes back empty. Off by
+    # default: endpoints that reject unknown request fields keep working.
+    classification_disable_thinking: bool = False
+    # Bearer token for the classification endpoint; unset sends no header.
+    classification_api_key: SecretStr | None = None
 
     greenhouse_api_url: str
     lever_api_url: str
@@ -72,6 +79,15 @@ class Settings(PostgresSettingsMixin):
         if info.field_name == "recruitee_api_url" and "{slug}" not in url:
             raise ValueError("recruitee_api_url must contain {slug} (Recruitee boards are per-company subdomains)")
         return url
+
+    @field_validator("classification_disable_thinking", mode="before")
+    @classmethod
+    def _blank_disable_thinking_is_false(cls, value: object) -> object:
+        # A blank ``CLASSIFICATION_DISABLE_THINKING=`` in .env must not stop the
+        # whole pipeline from loading its settings.
+        if isinstance(value, str) and not value.strip():
+            return False
+        return value
 
     @field_validator("db_pool_size")
     @classmethod
