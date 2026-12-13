@@ -115,6 +115,7 @@ describe('credentials provider registration', () => {
     vi.stubEnv('NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH', 'false');
     const config = await loadConfig();
     expect(mocks.credentials).not.toHaveBeenCalled();
-    expect(config.providers).toEqual([]);
+    // OAuth providers may still be present, depending on which client IDs are set.
+    expect(config.providers).not.toContainEqual(expect.objectContaining({ id: 'credentials' }));
   });
 });
