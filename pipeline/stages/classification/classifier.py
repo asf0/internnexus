@@ -136,6 +136,24 @@ class JobClassifier:
                 results.append((None, "unexpected_error", ""))
         return results
 
+    async def _retry_missing_individually(
+        self,
+        chunk: list[tuple[str, str]],
+        chunk_results: list[tuple[str | None, str, str]],
+    ) -> list[tuple[str | None, str, str]]:
+        """Classify jobs the model left out of a parseable batch reply one by one."""
+        missing = [
+            index for index, (_category, reason, _raw) in enumerate(chunk_results) if reason == "missing_batch_result"
+        ]
+        if not missing:
+            return chunk_results
+        logger.info("Batch reply omitted %d of %d jobs; retrying them individually", len(missing), len(chunk))
+        retried = await self.classify_batch_individually_with_reasons([chunk[index] for index in missing])
+        results = list(chunk_results)
+        for index, result in zip(missing, retried, strict=True):
+            results[index] = result
+        return results
+
     async def _classify_chunk_with_fallback(
         self, chunk: list[tuple[str, str]], batch_size: int
     ) -> list[tuple[str | None, str, str]]:
@@ -153,7 +171,7 @@ class JobClassifier:
                     len(chunk),
                 )
                 return await self.classify_batch_individually_with_reasons(chunk)
-            return chunk_results
+            return await self._retry_missing_individually(chunk, chunk_results)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001  # batch failure falls back to individual classification

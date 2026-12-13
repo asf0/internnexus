@@ -18,9 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 # Failures that say nothing about the job itself: the request produced no
-# answer, or the model left the job out of an otherwise valid batch reply
-# (such jobs are not retried individually). They do not count towards
-# ``max_attempts``, so an LLM outage cannot retire every pending job.
+# answer, or the model left the job out of an otherwise valid batch reply.
+# (The classifier now retries omitted jobs individually, so the last reason
+# should no longer reach this step; it stays listed as a safeguard.) They do
+# not count towards ``max_attempts``, so an LLM outage cannot retire every
+# pending job.
 _TRANSIENT_REASONS = frozenset({"http_or_timeout_error", "unexpected_error", "empty_response", "missing_batch_result"})
 
 
