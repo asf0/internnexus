@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 
 from pipeline.domain import JobSchema
@@ -118,7 +118,7 @@ async def fetch_source_jobs_streamed(
     stats: SourceFetchStats | None = None,
     not_found_source_ratio: float | None = None,
     not_found_source_min_slugs: int | None = None,
-) -> AsyncIterator[BoardFetchResult]:
+) -> AsyncGenerator[BoardFetchResult, None]:
     """Fetch one source concurrently while preserving company-board boundaries.
 
     Each yielded result is authoritative only for its own slug. This lets the
@@ -171,26 +171,59 @@ async def fetch_source_jobs_streamed(
     fresh_404_count = 0
     deferred_confirmed: list[SlugFetchError] = []
 
-    for i in range(0, len(active_slugs), chunk_size):
-        batch_slugs = active_slugs[i : i + chunk_size]
-        results = await asyncio.gather(*[_fetch_one(slug) for slug in batch_slugs])
-        for slug, (source_jobs, error) in zip(batch_slugs, results, strict=True):
-            if error is not None:
-                fetch_errors.append(error)
-                if error.get("status_code") == 404:
-                    fresh_404_count += 1
-                if error.get("error_type") == "http_404_confirmed":
-                    deferred_confirmed.append(error)
-                    continue
-                stats.record_error(error.get("error_type", "unknown"))
-            stats.jobs_fetched += len(source_jobs)
-            yield BoardFetchResult(
-                source=source_name.lower(),
-                slug=slug,
-                jobs=source_jobs,
-                error=error,
-            )
-        del results
+    # Sliding window, not fixed chunks: a fixed chunk waits for its slowest
+    # board, so one large board (e.g. thousands of SmartRecruiters postings,
+    # each a detail request) idled every other fetch slot for minutes. Boards
+    # scheduled plus boards finished but not yet yielded never exceed
+    # ``chunk_size`` (plus the one board the consumer is ingesting), which
+    # bounds memory; ``api_fetch_concurrency`` still caps live requests. A slot
+    # is refilled just before each yield so fetching overlaps the consumer's
+    # database writes. Results are yielded in completion order.
+    window = max(1, chunk_size)
+    slug_order = {slug: index for index, slug in enumerate(active_slugs)}
+    pending_slugs = iter(active_slugs)
+    in_flight: dict[asyncio.Task[tuple[list[JobSchema], SlugFetchError | None]], str] = {}
+
+    def _refill(held: int) -> None:
+        """Schedule slugs until in-flight plus ``held`` unyielded results fill the window."""
+        while len(in_flight) + held < window:
+            slug = next(pending_slugs, None)
+            if slug is None:
+                return
+            in_flight[asyncio.create_task(_fetch_one(slug))] = slug
+
+    try:
+        _refill(0)
+        while in_flight:
+            done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+            finished = sorted(((in_flight.pop(task), task) for task in done), key=lambda item: slug_order[item[0]])
+            for position, (slug, task) in enumerate(finished):
+                _refill(len(finished) - position - 1)
+                source_jobs, error = task.result()
+                if error is not None:
+                    fetch_errors.append(error)
+                    if error.get("status_code") == 404:
+                        fresh_404_count += 1
+                    if error.get("error_type") == "http_404_confirmed":
+                        deferred_confirmed.append(error)
+                        continue
+                    stats.record_error(error.get("error_type", "unknown"))
+                stats.jobs_fetched += len(source_jobs)
+                yield BoardFetchResult(
+                    source=source_name.lower(),
+                    slug=slug,
+                    jobs=source_jobs,
+                    error=error,
+                )
+            del finished
+    finally:
+        # On an error or a closed generator, cancel what hasn't started. A fetch
+        # already running in a worker thread can't be interrupted; it finishes
+        # (or fails on a closed client) on its own and its result is dropped.
+        for task in in_flight:
+            task.cancel()
+        if in_flight:
+            await asyncio.gather(*in_flight, return_exceptions=True)
 
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs

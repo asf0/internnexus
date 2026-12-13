@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,7 +76,7 @@ async def fetch_and_ingest_streamed(
 
     logger.info(
         "Fetching %d Greenhouse, %d Lever (%d EU), %d Ashby, %d Recruitee, %d Workable, "
-        "%d Rippling, %d SmartRecruiters companies in streamed chunks of %d slugs...",
+        "%d Rippling, %d SmartRecruiters companies, up to %d slugs in flight per source...",
         len(gh_slugs),
         len(lever_slugs),
         len(lever_eu_slugs),
@@ -113,29 +114,34 @@ async def fetch_and_ingest_streamed(
             source_stats[source_key] = stats
             source_total = 0
             board_index = 0
-            async for board in fetch_source_jobs_streamed(
-                source_name=source_name,
-                slugs=slugs,
-                fetch_func=client.fetch_jobs,
-                chunk_size=chunk_size,
-                api_fetch_concurrency=api_fetch_concurrency,
-                not_found_cooldown_hours=not_found_cooldown_hours,
-                run_id=str(sync_id),
-                stats=stats,
-            ):
-                board_index += 1
-                source_total += await process_ingest_board(
-                    db,
-                    board,
-                    bootstrap=bootstrap,
-                    sync_id=sync_id,
-                    upsert_batch_size=upsert_batch_size,
-                    suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
-                    suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
-                    totals=totals,
+            # aclosing: if ingesting a board raises, cancel pending fetches
+            # now, before the finally below closes the clients they use.
+            async with aclosing(
+                fetch_source_jobs_streamed(
+                    source_name=source_name,
+                    slugs=slugs,
+                    fetch_func=client.fetch_jobs,
+                    chunk_size=chunk_size,
+                    api_fetch_concurrency=api_fetch_concurrency,
+                    not_found_cooldown_hours=not_found_cooldown_hours,
+                    run_id=str(sync_id),
+                    stats=stats,
                 )
-                del board
-                await asyncio.sleep(0)
+            ) as boards:
+                async for board in boards:
+                    board_index += 1
+                    source_total += await process_ingest_board(
+                        db,
+                        board,
+                        bootstrap=bootstrap,
+                        sync_id=sync_id,
+                        upsert_batch_size=upsert_batch_size,
+                        suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
+                        suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
+                        totals=totals,
+                    )
+                    del board
+                    await asyncio.sleep(0)
             logger.info(
                 "Fetched %d %s jobs from %d board(s)",
                 source_total,
