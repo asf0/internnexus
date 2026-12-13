@@ -11,6 +11,7 @@ from app.api.users.dependencies import (
     current_user_dependency,
     user_service_dependency,
 )
+from app.auth.dependencies import require_password_auth
 from app.models import User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.schemas.users import ChangePasswordRequest, UpdateUserRequest, UserProfileResponse
@@ -43,7 +44,7 @@ async def update_user_profile(
     return UserProfileResponse(**user_service.parse_user_profile(user))
 
 
-@router.put("/me/password")
+@router.put("/me/password", dependencies=[Depends(require_password_auth)])
 @limiter.limit(RATE_LIMITS["auth_set_credential"])
 async def change_password(
     request: Request,

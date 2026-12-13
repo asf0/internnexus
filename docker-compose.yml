@@ -195,6 +195,9 @@ services:
             GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
             AUTH_SECRET: ${AUTH_SECRET}
             CORS_ORIGINS: ${CORS_ORIGINS}
+            # Same flag as the frontend form: false = Google/GitHub sign-in only, and the
+            # backend's email register/login/password routes return 404.
+            PASSWORD_AUTH_ENABLED: ${NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH:-true}
             TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
             TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12}
             RESUME_ENCRYPTION_KEY: ${RESUME_ENCRYPTION_KEY}

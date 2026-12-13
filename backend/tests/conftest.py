@@ -6,6 +6,10 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+# Tests exercise the email/password routes; keep them on even when the repo
+# .env runs the deployment OAuth-only (NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH=false).
+os.environ.setdefault("PASSWORD_AUTH_ENABLED", "true")
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text

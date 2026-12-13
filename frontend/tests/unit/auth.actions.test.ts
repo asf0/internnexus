@@ -1,6 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ requestBackend: vi.fn(), signOut: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  requestBackend: vi.fn(),
+  signOut: vi.fn(),
+  credentialAuth: true,
+}));
+
+vi.mock('@/lib/config', () => ({
+  get ENABLE_CREDENTIAL_AUTH() {
+    return mocks.credentialAuth;
+  },
+}));
 
 vi.mock('@/auth', () => ({ signOut: mocks.signOut }));
 vi.mock('@/lib/api.server', () => ({
@@ -15,7 +25,7 @@ vi.mock('@/lib/api.server', () => ({
   },
 }));
 
-import { logoutUser } from '@/app/actions/auth';
+import { logoutUser, registerUser } from '@/app/actions/auth';
 
 describe('logoutUser', () => {
   beforeEach(() => {
@@ -46,5 +56,38 @@ describe('logoutUser', () => {
 
     await expect(logoutUser()).resolves.toEqual({ success: true });
     expect(mocks.signOut).toHaveBeenCalledOnce();
+  });
+});
+
+describe('registerUser', () => {
+  beforeEach(() => {
+    mocks.requestBackend.mockReset();
+    mocks.credentialAuth = true;
+  });
+
+  it('refuses to call the backend when email auth is disabled', async () => {
+    mocks.credentialAuth = false;
+
+    const result = await registerUser({
+      email: 'a@example.com',
+      password: 'Password123!',
+      name: 'A',
+    });
+
+    expect(result.success).toBe(false);
+    expect(mocks.requestBackend).not.toHaveBeenCalled();
+  });
+
+  it('forwards to the backend when email auth is enabled', async () => {
+    mocks.requestBackend.mockResolvedValue({ data: {} });
+
+    await registerUser({ email: 'a@example.com', password: 'Password123!', name: 'A' });
+
+    expect(mocks.requestBackend).toHaveBeenCalledWith(
+      '/auth/register',
+      expect.objectContaining({ method: 'POST' }),
+      undefined,
+      { auth: 'none' }
+    );
   });
 });

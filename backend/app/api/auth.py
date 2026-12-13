@@ -9,7 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import AuthenticatedSession, get_authenticated_session, get_current_user
+from app.auth.dependencies import (
+    AuthenticatedSession,
+    get_authenticated_session,
+    get_current_user,
+    require_password_auth,
+)
 from app.auth.jwt import ensure_password_strength
 from app.auth.oauth import OAuthVerificationError, verify_oauth_token
 from app.infra.db import get_db
@@ -72,7 +77,7 @@ def _get_auth_service_dependency(db: AsyncSession = Depends(get_db)) -> AuthServ
     return get_auth_service(db)
 
 
-@router.post("/register")
+@router.post("/register", dependencies=[Depends(require_password_auth)])
 @limiter.limit(RATE_LIMITS["auth_register"])
 async def register(
     request: Request,
@@ -87,7 +92,7 @@ async def register(
     return _auth_response(user, access_token)
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(require_password_auth)])
 @limiter.limit(RATE_LIMITS["auth_login"])
 async def login(
     request: Request,
@@ -143,7 +148,7 @@ async def logout(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/set-password")
+@router.post("/set-password", dependencies=[Depends(require_password_auth)])
 @limiter.limit(RATE_LIMITS["auth_set_credential"])
 async def set_password(
     request: Request,

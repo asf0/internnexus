@@ -14,6 +14,7 @@ import {
   PasswordSection,
   DangerZone,
 } from './index';
+import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
 import type { MCPApiKey, UserProfile } from '@/lib/types/user';
 import { userProfileSchema } from '@/lib/validation';
 
@@ -276,21 +277,23 @@ export default function SettingsForm({
               onChange={handlePersonalChange}
             />
 
-            <PasswordSection
-              hasPassword={profile.has_password}
-              currentPassword={passwordForm.current_password}
-              newPassword={passwordForm.new_password}
-              confirmPassword={passwordForm.confirm_password}
-              onCurrentPasswordChange={(value) =>
-                setPasswordForm((prev) => ({ ...prev, current_password: value }))
-              }
-              onNewPasswordChange={(value) =>
-                setPasswordForm((prev) => ({ ...prev, new_password: value }))
-              }
-              onConfirmPasswordChange={(value) =>
-                setPasswordForm((prev) => ({ ...prev, confirm_password: value }))
-              }
-            />
+            {ENABLE_CREDENTIAL_AUTH && (
+              <PasswordSection
+                hasPassword={profile.has_password}
+                currentPassword={passwordForm.current_password}
+                newPassword={passwordForm.new_password}
+                confirmPassword={passwordForm.confirm_password}
+                onCurrentPasswordChange={(value) =>
+                  setPasswordForm((prev) => ({ ...prev, current_password: value }))
+                }
+                onNewPasswordChange={(value) =>
+                  setPasswordForm((prev) => ({ ...prev, new_password: value }))
+                }
+                onConfirmPasswordChange={(value) =>
+                  setPasswordForm((prev) => ({ ...prev, confirm_password: value }))
+                }
+              />
+            )}
           </div>
 
           <div className="min-w-0 space-y-6 xl:col-span-8">

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.auth.jwt import decode_access_token
+from app.infra.config import get_settings
 from app.infra.db import get_db
 from app.models import Admin, AdminRole, Session, User
 
@@ -173,6 +174,12 @@ async def get_optional_user(
         return (await get_authenticated_session(credentials, db)).user
     except HTTPException:
         return None
+
+
+def require_password_auth() -> None:
+    """Hide email/password routes when the deployment is OAuth-only."""
+    if not get_settings().password_auth_enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
 async def get_current_admin(
