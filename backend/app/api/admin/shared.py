@@ -15,7 +15,7 @@ from app.models import AdminAuditLog, User
 
 T = TypeVar("T")
 
-VALID_PIPELINE_STEPS = {"discover", "ingest", "delete_inactive", "cleanup", "classify", "embed"}
+VALID_PIPELINE_STEPS = {"ingest", "cleanup", "classify", "embed"}
 
 
 async def paginate(

@@ -136,6 +136,9 @@ class MCPInvocationResponse(BaseModel):
     result_count: int | None
     error_category: str | None
     metadata: dict
+    user_email: str | None = None
+    mcp_key_name: str | None = None
+    mcp_key_prefix: str | None = None
 
 
 class ClickStatsResponse(BaseModel):
@@ -253,6 +256,7 @@ class PipelineCommandResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    requested_by_email: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -300,3 +304,135 @@ class AdminJobBulkRequest(BaseModel):
 
     job_ids: list[UUID] = Field(..., min_length=1, max_length=500)
     action: str  # "activate", "deactivate", "delete"
+
+
+# ---------------------------------------------------------------------------
+# Overview
+# ---------------------------------------------------------------------------
+
+
+class OverviewPipeline(BaseModel):
+    latest_run: PipelineRunResponse | None = None
+    last_success_at: datetime | None = None
+    pending_commands: int = 0
+    running_commands: int = 0
+
+
+class OverviewJobs(BaseModel):
+    total: int = 0
+    active: int = 0
+    companies: int = 0
+    newest_seen_at: datetime | None = None
+    newest_posted_at: datetime | None = None
+
+
+class OverviewBoards(BaseModel):
+    total: int = 0
+    unverified_3d: int = 0
+    unverified_14d: int = 0
+
+
+class OverviewUsers(BaseModel):
+    total: int = 0
+    new_7d: int = 0
+    new_prev_7d: int = 0
+
+
+class OverviewClicks(BaseModel):
+    last_7d: int = 0
+    prev_7d: int = 0
+
+
+class OverviewMCP(BaseModel):
+    calls_7d: int = 0
+    calls_prev_7d: int = 0
+    success_rate_7d: float | None = None
+
+
+class AdminOverviewResponse(BaseModel):
+    generated_at: datetime
+    maintenance_enabled: bool
+    pipeline: OverviewPipeline
+    jobs: OverviewJobs
+    boards: OverviewBoards
+    users: OverviewUsers
+    clicks: OverviewClicks
+    mcp: OverviewMCP
+
+
+class OverviewDailyPoint(BaseModel):
+    date: str
+    clicks: int = 0
+    signups: int = 0
+    mcp_calls: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Boards
+# ---------------------------------------------------------------------------
+
+
+class BoardSourceStats(BaseModel):
+    source: str
+    boards: int
+    jobs_listed: int
+    active_jobs: int
+    unverified_3d: int
+    unverified_14d: int
+    last_verified_at: datetime | None = None
+
+
+class BoardStatsResponse(BaseModel):
+    total_boards: int
+    sources: list[BoardSourceStats]
+
+
+class BoardResponse(BaseModel):
+    source: str
+    company_slug: str
+    job_count: int
+    last_verified_at: datetime
+    changed_at: datetime
+    days_since_verified: float
+
+
+# ---------------------------------------------------------------------------
+# Audit log
+# ---------------------------------------------------------------------------
+
+
+class AuditLogResponse(BaseModel):
+    id: UUID
+    actor_user_id: UUID | None = None
+    actor_email: str | None = None
+    action: str
+    target_type: str
+    target_id: UUID | None = None
+    metadata: dict
+    created_at: datetime
+
+
+class AuditFacetsResponse(BaseModel):
+    actions: list[str]
+    target_types: list[str]
+
+
+# ---------------------------------------------------------------------------
+# MCP keys
+# ---------------------------------------------------------------------------
+
+
+class AdminMCPKeyResponse(BaseModel):
+    id: UUID
+    name: str
+    key_prefix: str
+    user_id: UUID
+    user_email: str
+    user_name: str | None = None
+    created_at: datetime
+    expires_at: datetime
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    status: str
+    calls_30d: int = 0
+    failed_30d: int = 0
