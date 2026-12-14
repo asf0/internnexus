@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import 'server-only';
 import { BACKEND_URL } from './config';
+import { getClientForwardHeaders } from './client-forward-headers';
 import { createOptionalAuthHeaders } from './http';
 import {
   JobDetailSchema,
@@ -17,6 +18,18 @@ export type SitemapJobListResponse = z.infer<typeof SitemapJobListResponseSchema
 
 const API_BASE = BACKEND_URL;
 
+/**
+ * Headers for an uncached, per-render backend call: the visitor's IP and user
+ * agent, plus their token when there is one. The backend rate-limits per
+ * client IP and path (query string ignored), so without the IP every render
+ * of the homepage and every company/category hub shares this container's
+ * single `/jobs` and `/jobs/filters/locations` buckets, and one crawler
+ * walking the hubs turns them into error pages for everyone.
+ */
+async function visitorHeaders(backendToken?: string): Promise<Record<string, string>> {
+  return { ...(await getClientForwardHeaders()), ...createOptionalAuthHeaders(backendToken) };
+}
+
 export async function fetchJobs(
   filters: JobFilters = {},
   backendToken?: string
@@ -27,7 +40,7 @@ export async function fetchJobs(
   // (maxsize=1000) in-memory cache, so repeated renders still avoid the DB.
   const response = await fetch(`${API_BASE}/jobs?${buildJobFilterParams(filters).toString()}`, {
     cache: 'no-store',
-    headers: createOptionalAuthHeaders(backendToken),
+    headers: await visitorHeaders(backendToken),
   });
   if (!response.ok) {
     throw new Error(`Unable to load jobs (${response.status})`);
@@ -58,7 +71,7 @@ export async function fetchLocations(
 
   const response = await fetch(`${API_BASE}/jobs/filters/locations?${params.toString()}`, {
     cache: 'no-store',
-    headers: createOptionalAuthHeaders(backendToken),
+    headers: await visitorHeaders(backendToken),
   });
   if (!response.ok) return [];
   return z.array(LocationItemSchema).parse(await response.json());
