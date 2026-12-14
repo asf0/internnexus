@@ -50,7 +50,13 @@ export function SingleSelect({
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-controls={listboxId}
-        aria-label={ariaLabel}
+        // The accessible name must contain the visible text (WCAG 2.5.3, axe
+        // label-content-name-mismatch), so the label prefixes the shown value.
+        aria-label={
+          ariaLabel
+            ? `${ariaLabel}: ${selectedOption ? selectedOption.label : placeholder}`
+            : undefined
+        }
       >
         <span className={selectedOption ? 'text-foreground' : 'text-foreground-muted'}>
           {selectedOption ? selectedOption.label : placeholder}
