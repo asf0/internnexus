@@ -451,6 +451,29 @@ class TestPipelineStateManager:
         finally:
             state_module.AsyncSessionLocal = original
 
+    def test_resuming_a_running_run_ends_the_read_transaction(self) -> None:
+        """A plain resume must not leave the state session holding a DB connection."""
+        manager = PipelineStateManager()
+        fake = _FakeSession()
+        run_id = uuid4()
+        fake.runs[run_id] = SimpleNamespace(status=PipelineRunStatus.running)
+        commits: list[int] = []
+
+        async def _commit():
+            commits.append(1)
+
+        fake.commit = _commit
+        manager.run_id = run_id
+
+        async def run_test():
+            manager._session = fake
+            assert await manager.start_run() == run_id
+
+        import asyncio
+
+        asyncio.run(run_test())
+        assert commits == [1]
+
     def test_mark_step_complete_requires_run_id(self) -> None:
         """mark_step_complete should be a no-op when run_id is not set."""
         manager = PipelineStateManager()

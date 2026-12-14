@@ -33,8 +33,10 @@ cleanup:
     chunk_size: 5000
 
 embeddings:
-    batch_size: 50
-    parallel_batches: 2
+    # parallel_batches is a rolling window of batches in flight, each holding a DB
+    # connection while it embeds; it is capped at DB_POOL_SIZE + DB_MAX_OVERFLOW - 1.
+    batch_size: 64
+    parallel_batches: 8
     matchable_within_days: 120
 
 classify:
