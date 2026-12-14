@@ -327,3 +327,62 @@ async def test_embedding_write_is_guarded_against_stale_or_inactive_jobs(monkeyp
     assert "jobs.embedding_input_hash" in sql
     # Unchanged-since-read is checked against the hash as read, not the new one.
     assert "jobs.embedding_input_hash IS NOT DISTINCT FROM v.read_hash" in sql
+
+
+@pytest.mark.asyncio
+async def test_rejected_api_key_stops_instead_of_recording_per_job(monkeypatch):
+    """401/403 is a configuration error: raise, log nothing per job, mark nothing."""
+    from internnexus_core.embedding import EmbeddingAuthError
+
+    _config(monkeypatch)
+    logged = []
+    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: logged.append(a))
+    jobs = _jobs(4)
+
+    async def _embed_many(batch, *, batch_size):
+        raise EmbeddingAuthError("Embedding endpoint rejected the request (401)")
+
+    statements = []
+
+    class _Db(_SavepointDb):
+        async def execute(self, statement):
+            statements.append(statement)
+            return SimpleNamespace(rowcount=0)
+
+    with pytest.raises(EmbeddingAuthError):
+        await batch_embedder._embed_and_save(
+            _Db(), jobs, [j.description_text for j in jobs], SimpleNamespace(embed_many=_embed_many), 1, 0
+        )
+
+    assert statements == []
+    assert logged == []
+
+
+@pytest.mark.asyncio
+async def test_auth_error_during_per_item_fallback_never_marks_skip(monkeypatch):
+    """Even after some items embedded, a 401 on another item must not become embedding_permanent_error."""
+    from internnexus_core.embedding import EmbeddingAuthError, EmbeddingError
+
+    _config(monkeypatch)
+    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: None)
+    jobs = _jobs(3)
+    texts = [j.description_text for j in jobs]
+
+    async def _embed_many(batch, *, batch_size):
+        if len(batch) > 1:
+            raise EmbeddingError("input too long", retryable=False)
+        if batch[0] == texts[1]:
+            raise EmbeddingAuthError("403")
+        return [[0.1] * 3]
+
+    statements = []
+
+    class _Db(_SavepointDb):
+        async def execute(self, statement):
+            statements.append(statement)
+            return SimpleNamespace(rowcount=1)
+
+    with pytest.raises(EmbeddingAuthError):
+        await batch_embedder._embed_and_save(_Db(), jobs, texts, SimpleNamespace(embed_many=_embed_many), 1, 0)
+
+    assert statements == []

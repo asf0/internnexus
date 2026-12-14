@@ -7,6 +7,7 @@ import logging
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from internnexus_core.embedding import EmbeddingAuthError
 from pipeline.infra.embedding import QueryEmbeddingService as EmbeddingService
 from pipeline.stages.embeddings.batch_embedder import (
     _fetch_job_ids_batch,
@@ -257,8 +258,16 @@ def _process_results(
     retry_queue: list[tuple[UUID, str, str, int]],
     batch_size: int,
 ) -> bool:
-    """Process batch results and return if cancelled."""
+    """Process batch results and return if cancelled.
+
+    Raises ``EmbeddingAuthError`` if any batch hit one: a rejected API key fails
+    every request, so the step (and the run) stops instead of walking the
+    whole backlog. Batches gathered alongside it have already been saved.
+    """
     del retry_queue, batch_size
+    for result in results:
+        if isinstance(result, EmbeddingAuthError):
+            raise result
     for result in results:
         if isinstance(result, asyncio.CancelledError):
             return True

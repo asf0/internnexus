@@ -62,6 +62,13 @@ async def check_database(session: AsyncSession | None = None) -> HealthCheckResu
             await active_session.close()
 
 
+def _embedding_auth_headers(settings) -> dict[str, str]:
+    """Same Authorization header the embedding client sends (none when unset)."""
+    secret = settings.embedding_api_key
+    api_key = secret.get_secret_value().strip() if secret else ""
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
 async def check_embedding_service() -> HealthCheckResult:
     settings = get_settings()
     base_url = settings.openai_base_url.rstrip("/")
@@ -75,6 +82,7 @@ async def check_embedding_service() -> HealthCheckResult:
                     "input": "health check",
                     "dimensions": settings.embedding_dimensions,
                 },
+                headers=_embedding_auth_headers(settings),
             )
             response.raise_for_status()
         payload = response.json()

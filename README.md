@@ -315,6 +315,8 @@ AUTH_SECRET=your-super-secret-key-min-32-chars
 # AI Provider
 OPENAI_BASE_URL=http://your-embedding-host:8080/v1
 EMBEDDING_MODEL=qwen3-embedding-4b
+# Only if the embeddings endpoint requires a Bearer token
+EMBEDDING_API_KEY=
 ```
 
 `OPENAI_BASE_URL` must include `/v1`; the client appends the OpenAI endpoint name (for example, `embeddings`) exactly once.

@@ -207,6 +207,7 @@ services:
     networks: [default, data]
     environment:
       <<: *pooled-db-env
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
@@ -256,6 +257,7 @@ services:
       default:
     environment:
       <<: *pooled-db-env
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       DB_POOL_SIZE: ${MCP_DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${MCP_DB_MAX_OVERFLOW:-5}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
@@ -329,6 +331,7 @@ services:
     networks: [default, data]
     environment:
       <<: [*db-env, *ai-env]
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       DB_POOL_SIZE: ${PIPELINE_DB_POOL_SIZE:-2}
       DB_MAX_OVERFLOW: ${PIPELINE_DB_MAX_OVERFLOW:-2}
       OPENAI_CLASSIFICATION_URL: ${OPENAI_CLASSIFICATION_URL:-}

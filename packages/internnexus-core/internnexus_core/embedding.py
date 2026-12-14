@@ -6,7 +6,7 @@ import asyncio
 import logging
 import random
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable
 
 import httpx
@@ -37,6 +37,9 @@ class EmbeddingConfig:
     # (Qwen3-Embedding) expect an instruction on the query side only, so the
     # backend sets this for resumes and the pipeline leaves it empty for jobs.
     query_prefix: str = ""
+    # Bearer token for the embeddings endpoint; empty sends no Authorization
+    # header. Excluded from repr so it never lands in a log line.
+    api_key: str = field(default="", repr=False)
 
 
 class EmbeddingError(Exception):
@@ -45,6 +48,17 @@ class EmbeddingError(Exception):
     def __init__(self, message: str, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+
+
+class EmbeddingAuthError(EmbeddingError):
+    """The endpoint rejected our credentials (401/403).
+
+    A configuration problem, not a property of any input: callers must stop
+    rather than record it against individual jobs or retry text by text.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retryable=False)
 
 
 class RateLimitError(EmbeddingError):
@@ -82,6 +96,11 @@ class QueryEmbeddingService:
         self._base_url = cfg.base_url.rstrip("/")
         self._timeout_seconds = cfg.timeout_seconds
         self._query_prefix = cfg.query_prefix
+        # Strip: a trailing newline makes h11 reject the header, and httpx's
+        # error (logged on every retry) would contain the key. Blank means none,
+        # which is what an empty ``${EMBEDDING_API_KEY:-}`` passthrough yields.
+        api_key = cfg.api_key.strip()
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._sleep = sleep
         self._random_value = random_value
 
@@ -172,6 +191,12 @@ class QueryEmbeddingService:
                 f"OpenAI-compatible API rate limited. Base URL: {self._base_url}. Retry-After: {retry_after}",
                 retry_after=retry_after,
             ) from exc
+        if status_code in (401, 403):
+            hint = "check EMBEDDING_API_KEY" if self._headers else "no EMBEDDING_API_KEY is set"
+            raise EmbeddingAuthError(
+                f"Embedding endpoint rejected the request ({status_code}): {hint}. "
+                f"Base URL: {self._base_url}. Response: {detail}"
+            ) from exc
         if status_code >= 500:
             raise EmbeddingError(
                 f"OpenAI-compatible API server error. Status: {status_code}. "
@@ -197,10 +222,11 @@ class QueryEmbeddingService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001  # permanent batch failure falls back to per-item
-                if _is_retryable_exception(exc):
-                    # 429s, timeouts, connection errors and 5xx are not caused by
-                    # one bad text; per-item requests would only multiply load on
-                    # a struggling provider. Let the caller's retry policy handle it.
+                if isinstance(exc, EmbeddingAuthError) or _is_retryable_exception(exc):
+                    # 401/403, 429s, timeouts, connection errors and 5xx are not
+                    # caused by one bad text; per-item requests would fail the same
+                    # way or only multiply load on a struggling provider. Let the
+                    # caller stop (auth) or apply its retry policy.
                     raise
                 logger.warning(
                     "OpenAI-compatible API batch embedding failed for %d texts; retrying individually: %s",
@@ -210,6 +236,8 @@ class QueryEmbeddingService:
                 for offset, text in enumerate(batch):
                     try:
                         results.append(await self._embed_openai_compatible_impl(text))
+                    except EmbeddingAuthError:
+                        raise
                     except Exception as item_exc:  # noqa: BLE001  # wrap any per-item embedding failure as EmbeddingError
                         raise EmbeddingError(
                             f"Failed to embed text at index {i + offset}: {item_exc}",
@@ -247,6 +275,7 @@ class QueryEmbeddingService:
                     "input": texts if len(texts) > 1 else texts[0],
                     "dimensions": self._dimensions,
                 },
+                headers=self._headers,
                 timeout=self._timeout_seconds,
             )
             response.raise_for_status()
@@ -286,6 +315,7 @@ class SettingsBoundQueryEmbeddingService:
 
     def __init__(self, settings_loader, model: str | None = None, query_prefix: str = "") -> None:
         settings = settings_loader()
+        secret = getattr(settings, "embedding_api_key", None)
         self._service = QueryEmbeddingService(
             config=EmbeddingConfig(
                 model=settings.embedding_model,
@@ -293,6 +323,7 @@ class SettingsBoundQueryEmbeddingService:
                 base_url=settings.openai_base_url,
                 timeout_seconds=settings.embedding_timeout_seconds,
                 query_prefix=query_prefix,
+                api_key=secret.get_secret_value() if secret else "",
             ),
             model=model,
         )

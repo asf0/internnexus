@@ -22,7 +22,7 @@ async def test_openai_compatible_embedding_request_includes_configured_dimension
             return {"data": [{"embedding": [0.1, 0.2, 0.3]}]}
 
     class _Client:
-        async def post(self, url: str, json: dict[str, object], timeout: float):
+        async def post(self, url: str, json: dict[str, object], timeout: float, headers: dict[str, str] | None = None):
             calls.append((url, json, timeout))
             return _Response()
 
@@ -70,7 +70,7 @@ async def test_openai_compatible_embed_many_uses_one_index_ordered_request(monke
             }
 
     class _Client:
-        async def post(self, url: str, json: dict[str, object], timeout: float):
+        async def post(self, url: str, json: dict[str, object], timeout: float, headers: dict[str, str] | None = None):
             calls.append((url, json, timeout))
             return _Response()
 

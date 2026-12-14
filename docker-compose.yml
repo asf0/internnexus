@@ -182,6 +182,7 @@ services:
             - "127.0.0.1:8000:8000"
         environment:
             <<: [*db-env, *ai-env]
+            EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
             # Route through pgbouncer (transaction-mode pooling); overrides
             # the `db-env` anchor's direct-to-`db` default. `migrate` and
             # `pipeline` are excluded from this override on purpose.
@@ -233,6 +234,7 @@ services:
             - "127.0.0.1:8001:8001"
         environment:
             <<: [*db-env, *ai-env]
+            EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
             # Route through pgbouncer (transaction-mode pooling); overrides
             # the `db-env` anchor's direct-to-`db` default. `migrate` and
             # `pipeline` are excluded from this override on purpose.
@@ -282,6 +284,7 @@ services:
         cpus: ${PIPELINE_CPU_LIMIT:-2.0}
         environment:
             <<: [*db-env, *ai-env]
+            EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
             OPENAI_CLASSIFICATION_URL: ${OPENAI_CLASSIFICATION_URL}
             CLASSIFICATION_MODEL: ${CLASSIFICATION_MODEL}
             CLASSIFICATION_BATCH_SIZE: ${CLASSIFICATION_BATCH_SIZE:-10}

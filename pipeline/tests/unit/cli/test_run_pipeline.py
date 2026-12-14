@@ -298,6 +298,7 @@ async def test_health_checks_probe_embedding_and_all_configured_sources(monkeypa
         openai_base_url="http://embed/v1",
         embedding_model="model",
         embedding_dimensions=3,
+        embedding_api_key=None,
         greenhouse_api_url="http://greenhouse",
         lever_api_url="http://lever",
         lever_eu_api_url="http://lever-eu",

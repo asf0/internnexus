@@ -40,3 +40,27 @@ def test_query_embedding_service_sends_the_configured_prefix(monkeypatch: pytest
     _patch_settings(monkeypatch, "qwen3-embedding-4b", "Instruct: a\nQuery: ")
     service = query_embedding.QueryEmbeddingService()
     assert service._service._query_prefix == "Instruct: a\nQuery: "
+
+
+def test_query_embedding_service_sends_embedding_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resume and search-query embeddings authenticate with EMBEDDING_API_KEY."""
+    from pydantic import SecretStr
+
+    _patch_settings(monkeypatch, "qwen3-embedding-4b", "")
+    query_embedding.get_settings().embedding_api_key = SecretStr("abc")  # type: ignore[attr-defined]
+    service = query_embedding.QueryEmbeddingService()
+    assert service._service._headers == {"Authorization": "Bearer abc"}
+
+
+def test_query_embedding_service_without_key_sends_no_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_settings(monkeypatch, "qwen3-embedding-4b", "")
+    service = query_embedding.QueryEmbeddingService()
+    assert service._service._headers == {}
+
+
+def test_settings_read_embedding_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.infra.config import Settings
+
+    monkeypatch.setenv("EMBEDDING_API_KEY", "from-env")
+    assert Settings().embedding_api_key is not None  # type: ignore[call-arg]
+    assert Settings().embedding_api_key.get_secret_value() == "from-env"  # type: ignore[call-arg, union-attr]
