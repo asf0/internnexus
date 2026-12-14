@@ -90,3 +90,35 @@ async def test_retry_queue_accumulates_across_batches(monkeypatch):
         sleep=fake_sleep,
     )
     assert {item[0] for item in remaining} == set(ids)
+
+
+@pytest.mark.asyncio
+async def test_auth_error_during_retries_stops_instead_of_logging_jobs(monkeypatch):
+    """A key revoked mid-run surfaces from the retry queue too; nothing is logged per job."""
+    from internnexus_core.embedding import EmbeddingAuthError
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    async def fake_process(*_args, **_kwargs):
+        raise EmbeddingAuthError("401")
+
+    exhausted: list[object] = []
+
+    async def fake_exhausted(*args, **_kwargs):
+        exhausted.append(args)
+        return 0
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(retry_handler, "_process_with_semaphore", fake_process)
+    monkeypatch.setattr(retry_handler, "_log_exhausted_retries", fake_exhausted)
+
+    with pytest.raises(EmbeddingAuthError):
+        await retry_handler._process_retry_queue(
+            [(uuid4(), "transient", "failed", 0)],
+            embedder=object(),
+            db=object(),
+            semaphore=asyncio.Semaphore(1),
+            batch_size=1,
+        )
+    assert exhausted == []

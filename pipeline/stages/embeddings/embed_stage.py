@@ -61,6 +61,10 @@ def _initialize_embedder() -> EmbeddingService | None:
         embedder = EmbeddingService()
         logger.info("Using OpenAI-compatible embedding API, model: %s", embedder._model)
         return embedder
+    except EmbeddingAuthError:
+        # An unusable EMBEDDING_API_KEY is a configuration error: fail the
+        # step instead of silently skipping embeddings.
+        raise
     except Exception:  # noqa: BLE001  # embedder init failure reported as unhealthy; pipeline can still run
         logger.exception("Failed to initialize embedding service")
         return None
@@ -278,7 +282,8 @@ def _process_results(
 
     Raises ``EmbeddingAuthError`` if any batch hit one: a rejected API key fails
     every request, so the step (and the run) stops instead of walking the
-    whole backlog. Batches gathered alongside it have already been saved.
+    whole backlog. Rounds that finished earlier are committed; the failing
+    batch's own sub-batch writes are not, and are redone on the next run.
     """
     del retry_queue, batch_size
     for result in results:

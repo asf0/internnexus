@@ -27,6 +27,23 @@ def test_other_batch_exceptions_are_logged_not_raised():
     assert embed_stage._process_results([asyncio.CancelledError()], [], 50) is True
 
 
+def test_unusable_api_key_fails_the_step_instead_of_skipping(monkeypatch):
+    def _bad_service():
+        raise EmbeddingAuthError("EMBEDDING_API_KEY contains characters that cannot be sent")
+
+    monkeypatch.setattr(embed_stage, "EmbeddingService", _bad_service)
+    with pytest.raises(EmbeddingAuthError):
+        embed_stage._initialize_embedder()
+
+
+def test_other_init_failures_still_skip(monkeypatch):
+    def _broken_service():
+        raise RuntimeError("missing setting")
+
+    monkeypatch.setattr(embed_stage, "EmbeddingService", _broken_service)
+    assert embed_stage._initialize_embedder() is None
+
+
 def test_progress_is_derived_from_the_initial_estimate_without_querying(caplog):
     with caplog.at_level("INFO"):
         embed_stage._log_progress(1000, 250, 10, 40)
