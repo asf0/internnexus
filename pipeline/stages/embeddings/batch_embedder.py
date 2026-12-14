@@ -154,17 +154,51 @@ async def _fetch_jobs_by_ids(db: AsyncSession, job_ids: list[UUID]) -> list[Job]
     return list(jobs)
 
 
+def _pending_embedding_filters() -> tuple[Any, ...]:
+    """Jobs still waiting for an embedding, before the text-length check."""
+    return (
+        Job.is_active.is_(True),
+        Job.description_embedding.is_(None),
+        Job.embedding_skip_reason.is_(None),
+        _embedding_recency_filter(),
+    )
+
+
 async def _get_remaining_count(db: AsyncSession) -> int:
-    """Get the current count of jobs without embeddings."""
+    """Exact count of jobs without embeddings.
+
+    Runs the regex text cleanup over every pending job's description: about
+    3 minutes on production with ~434k pending (Dec 2026). Use it once per
+    run at most; progress lines use ``_get_pending_count_estimate`` and
+    arithmetic instead.
+    """
     cleaned_text = embedding_candidate_text_sql()
     result = await db.execute(
         select(func.count())
         .select_from(Job)
-        .where(Job.is_active.is_(True))
-        .where(Job.description_embedding.is_(None))
-        .where(Job.embedding_skip_reason.is_(None))
-        .where(_embedding_recency_filter())
+        .where(*_pending_embedding_filters())
         .where(func.length(cleaned_text) >= MIN_EMBEDDABLE_TEXT_LENGTH)
+    )
+    return result.scalar() or 0
+
+
+async def _get_pending_count_estimate(db: AsyncSession) -> int:
+    """Cheap upper bound of ``_get_remaining_count``.
+
+    ``octet_length`` reads the stored size without decompressing or cleaning
+    the text, and bytes >= characters >= cleaned characters, so this never
+    undercounts: it is 0 whenever the real count is 0. The reverse does not
+    hold. Rows whose raw text passes but cleaned text does not (an empty
+    ``<div>`` wrapper, short multibyte text) are never fetched, so they stay
+    in this count while the real count can be 0. On production
+    (Dec 2026) it took 1.6 s and returned 434,052 against the exact ~434k,
+    versus ~3 minutes for the exact count.
+    """
+    result = await db.execute(
+        select(func.count())
+        .select_from(Job)
+        .where(*_pending_embedding_filters())
+        .where(func.octet_length(Job.description_text) >= MIN_EMBEDDABLE_TEXT_LENGTH)
     )
     return result.scalar() or 0
 

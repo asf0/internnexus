@@ -52,7 +52,9 @@ async def test_embedding_pipeline_counts_golden(case: dict[str, Any], monkeypatc
         _embedder: object,
         _batch_size: int,
         _parallel_batches: int,
+        pending_estimate: int | None = None,
     ) -> tuple[int, int, int, list, bool]:
+        observed["pending_estimate"] = pending_estimate or 0
         observed["parallelism"] = semaphore._value
         success, errors, skipped = case["batch_result"]
         return success, errors, skipped, list(retry_queue), False
@@ -67,7 +69,7 @@ async def test_embedding_pipeline_counts_golden(case: dict[str, Any], monkeypatc
         observed["final_errors"] = errors
         observed["final_skipped"] = skipped
 
-    monkeypatch.setattr(embed_stage, "_get_remaining_count", get_remaining)
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", get_remaining)
     monkeypatch.setattr(embed_stage, "_process_batches", process_batches)
     monkeypatch.setattr(embed_stage, "_process_retry_queue", process_retries)
     monkeypatch.setattr(embed_stage, "_log_final_stats", log_final_stats)
@@ -81,6 +83,7 @@ async def test_embedding_pipeline_counts_golden(case: dict[str, Any], monkeypatc
     assert observed.get("final_skipped", 0) == expected["skipped"]
     if case["initial_count"]:
         assert observed["parallelism"] == 2
+        assert observed["pending_estimate"] == case["initial_count"]
 
 
 @pytest.mark.parametrize(

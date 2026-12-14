@@ -12,6 +12,7 @@ from pipeline.infra.embedding import QueryEmbeddingService as EmbeddingService
 from pipeline.stages.embeddings.batch_embedder import (
     _fetch_job_ids_batch,
     _get_failed_jobs_log_path,
+    _get_pending_count_estimate,
     _get_remaining_count,
     _process_with_semaphore,
 )
@@ -76,8 +77,10 @@ async def _run_embedding_pipeline(
     parallel_batches: int,
 ) -> tuple[int, int]:
     """Run the full embedding pipeline."""
-    initial_count = await _get_remaining_count(db)
-    logger.info(f"Found {initial_count} jobs without embeddings")
+    # Upper-bound estimate: the exact count takes minutes on production, and
+    # is only run once, for the final stats.
+    initial_count = await _get_pending_count_estimate(db)
+    logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
 
     if initial_count == 0:
         logger.info("No jobs need embeddings")
@@ -88,6 +91,7 @@ async def _run_embedding_pipeline(
     total_success, total_errors, total_skipped = 0, 0, 0
     retry_queue: list[tuple[UUID, str, str, int]] = []
 
+    completed = False
     try:
         result = await _process_batches(
             db,
@@ -95,6 +99,7 @@ async def _run_embedding_pipeline(
             embedder,
             batch_size,
             effective_parallel_batches,
+            pending_estimate=initial_count,
         )
         total_success, total_errors, total_skipped, retry_queue, _ = result
 
@@ -110,12 +115,18 @@ async def _run_embedding_pipeline(
                 total_errors,
                 total_skipped,
             )
+        completed = True
 
     except asyncio.CancelledError:
         logger.warning("Embedding generation cancelled. Saving progress...")
         raise
     finally:
-        await _log_final_stats(db, total_success, total_errors, total_skipped)
+        if completed:
+            await _log_final_stats(db, total_success, total_errors, total_skipped)
+        else:
+            # Failing or cancelled: don't spend minutes on the exact count
+            # before surfacing the error (e.g. a rejected EMBEDDING_API_KEY).
+            _log_progress(initial_count, total_success, total_errors, total_skipped)
 
         if total_errors > 0:
             logger.info(f"Failed jobs logged to: {_get_failed_jobs_log_path()}")
@@ -161,8 +172,13 @@ async def _process_batches(
     embedder: EmbeddingService,
     batch_size: int,
     parallel_batches: int,
+    pending_estimate: int | None = None,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]], bool]:
-    """Process all batches of jobs."""
+    """Process all batches of jobs.
+
+    ``pending_estimate`` is the run's initial pending count; progress lines
+    derive "remaining" from it by subtraction instead of re-counting.
+    """
     total_success, total_errors, total_skipped = 0, 0, 0
     retry_queue: list[tuple[UUID, str, str, int]] = []
     cancelled = False
@@ -211,7 +227,7 @@ async def _process_batches(
             break
         batches_since_progress_log += len(pending_batches)
         if batches_since_progress_log >= PROGRESS_LOG_EVERY_BATCHES:
-            await _log_progress(db, total_success, total_errors, total_skipped)
+            _log_progress(pending_estimate, total_success, total_errors, total_skipped)
             batches_since_progress_log = 0
 
     return total_success, total_errors, total_skipped, retry_queue, cancelled
@@ -308,9 +324,20 @@ def _accumulate_results(
     return total_success, total_errors, total_skipped
 
 
-async def _log_progress(db: AsyncSession, total_success: int, total_errors: int, total_skipped: int) -> None:
-    """Log current progress."""
-    remaining = await _get_remaining_count(db)
+def _log_progress(
+    pending_estimate: int | None, total_success: int, total_errors: int, total_skipped: int
+) -> None:
+    """Log current progress without touching the database.
+
+    Re-counting here ran the exact pending count (regex cleanup over every
+    pending description, ~3 minutes on production) every few batches, so the
+    step spent over 90% of its time counting instead of embedding.
+    """
+    if pending_estimate is None:
+        remaining = "unknown"
+    else:
+        processed = total_success + total_errors + total_skipped
+        remaining = f"~{max(0, pending_estimate - processed)}"
     logger.info(
         f"Progress: {total_success} embedded, {total_errors} errors, {total_skipped} skipped, {remaining} remaining"
     )

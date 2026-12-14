@@ -388,3 +388,31 @@ async def test_auth_error_during_per_item_fallback_never_marks_skip(monkeypatch)
 
     assert statements == []
     assert logged == []
+
+
+@pytest.mark.asyncio
+async def test_pending_estimate_skips_the_regex_cleanup_but_keeps_the_filters(monkeypatch):
+    monkeypatch.setattr(
+        batch_embedder,
+        "get_config",
+        lambda: SimpleNamespace(embeddings=SimpleNamespace(matchable_within_days=120)),
+    )
+    statements = []
+
+    class _Db:
+        async def execute(self, statement):
+            statements.append(statement)
+            return SimpleNamespace(scalar=lambda: 7)
+
+    assert await batch_embedder._get_pending_count_estimate(_Db()) == 7
+    assert await batch_embedder._get_remaining_count(_Db()) == 7
+
+    estimate_sql, exact_sql = (str(s.compile(dialect=postgresql.dialect())) for s in statements)
+    for sql in (estimate_sql, exact_sql):
+        assert "jobs.is_active IS true" in sql
+        assert "jobs.description_embedding IS NULL" in sql
+        assert "jobs.embedding_skip_reason IS NULL" in sql
+        assert "jobs.posted_at" in sql
+    assert "octet_length(jobs.description_text)" in estimate_sql
+    assert "regexp_replace" not in estimate_sql
+    assert "regexp_replace" in exact_sql
