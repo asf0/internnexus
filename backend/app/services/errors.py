@@ -51,21 +51,9 @@ class ConflictError(APIError):
 class AuthErrorMessages:
     """Standard auth error messages."""
 
-    INVALID_CREDENTIALS = "Invalid email or password."
-    EMAIL_ALREADY_REGISTERED = "An account with this email already exists. Please sign in instead."
-    REGISTRATION_FAILED = "Could not register with this email."
-    EMAIL_REGISTERED_WITH_OAUTH = (
-        "This email is already registered with {providers}. "
-        "Please sign in with that provider or set a password for your account."
-    )
-    OAUTH_ACCOUNT_NO_PASSWORD = (
-        "This account uses {providers} authentication. "
-        "Please sign in with that provider or set a password first."
-    )
     OAUTH_VERIFICATION_FAILED = "Failed to verify {provider} token: {message}"
     TOKEN_INVALID = "Invalid or expired token."
     TOKEN_EXPIRED = "Token has expired. Please log in again."
-    TOKEN_INVALIDATED = "Token invalidated by password change. Please log in again."
 
 
 def create_auth_error(

@@ -14,16 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Admin, AdminAuditLog, AdminRole
 from app.services.maintenance import invalidate_cache
+from tests.auth_helpers import oauth_sign_in
 
 
 async def _register(client, db_session: AsyncSession, *, admin: bool) -> tuple[str, UUID]:
-    response = await client.post(
-        "/auth/register",
-        json={
-            "email": f"maint_{uuid4().hex[:8]}@example.com",
-            "password": "SecurePass123!",
-            "name": "Maint User",
-        },
+    response = await oauth_sign_in(
+        client, f"maint_{uuid4().hex[:8]}@example.com", name="Maint User"
     )
     assert response.status_code == 200, response.text
     user_id = UUID(response.json()["user"]["id"])

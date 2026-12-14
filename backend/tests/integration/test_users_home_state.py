@@ -54,22 +54,24 @@ class TestHomeState:
                 AppliedJob(id=uuid4(), user_id=user.id, job_id=applied_job.id),
             ]
         )
+        user_id, saved_id, applied_id = user.id, saved_job.id, applied_job.id
         await db_session.commit()
 
-        state = await HomeStateService(db_session).get(user.id)
+        state = await HomeStateService(db_session).get(user_id)
 
         assert state.unread_count == 1
-        assert state.saved_job_ids == [saved_job.id]
-        assert state.applied_job_ids == [applied_job.id]
+        assert state.saved_job_ids == [saved_id]
+        assert state.applied_job_ids == [applied_id]
 
     async def test_empty_user_state_is_zero_and_empty_lists(
         self, db_session: AsyncSession
     ) -> None:
         user = _user()
         db_session.add(user)
+        user_id = user.id
         await db_session.commit()
 
-        state = await HomeStateService(db_session).get(user.id)
+        state = await HomeStateService(db_session).get(user_id)
 
         assert state.unread_count == 0
         assert state.saved_job_ids == []

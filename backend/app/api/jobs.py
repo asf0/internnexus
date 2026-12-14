@@ -24,6 +24,7 @@ from app.schemas.jobs import (
     SitemapJobResponse,
 )
 from app.schemas.mappers import enum_to_str, job_to_response
+from app.services.jobs.cache_invalidation import job_detail_cache_key
 from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
 from app.infra.cache.cache_service import CacheService, get_cache_service
@@ -57,7 +58,7 @@ def _hash_client_ip(client_ip: str) -> str:
 class ClickRequest(BaseModel):
     """Request body for job click tracking."""
 
-    utm_medium: str | None = Field(default=None, max_length=100)
+    utm_medium: str | None = Field(default=None, max_length=50)
     utm_campaign: str | None = Field(default=None, max_length=100)
 
 
@@ -289,7 +290,7 @@ async def list_sitemap_job_ids(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: Annotated[int, Query(ge=0, le=50000)] = 50000,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=10_000_000)] = 0,
 ) -> SitemapJobListResponse:
     """List job ids for sitemap generation.
 
@@ -319,7 +320,7 @@ async def get_job(
     """Get a single job by ID (cached 5 min)."""
     record("job_detail_requests")
     # Try cache first
-    cache_key = f"job:v2:{job_id}"
+    cache_key = job_detail_cache_key(job_id)
     cached = await cache.get(cache_key)
     if cached is not None:
         record("job_detail_response_cache_hits")
@@ -445,11 +446,14 @@ async def track_job_click(
     )
     db.add(click)
 
+    # Read ORM attributes before commit: the session expires them on commit.
+    job_apply_url = job.apply_url
+
     await commit_or_500(db, operation="track job click")
 
     # Add UTM params to apply URL
     apply_url = add_utm_params(
-        job.apply_url,
+        job_apply_url,
         source="internnexus",
         medium=utm_medium,
         campaign=utm_campaign,

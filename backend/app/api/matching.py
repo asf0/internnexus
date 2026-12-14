@@ -247,14 +247,15 @@ async def match_profile_resume(
 ) -> MatchResponse:
     min_score, page_size = _clamp_match_params(min_score, page_size)
 
-    user_resume = await _load_profile_resume(db, current_user.id)
+    user_id = current_user.id  # read before the re-embed commit expires the instance
+    user_resume = await _load_profile_resume(db, user_id)
     cache_hash = user_resume.content_hash
     if not cache_hash:
         raise HTTPException(status_code=400, detail="Stored resume is incomplete. Please upload again.")
 
     cached_response = await return_cached_first_page(
         cache_service=cache_service,
-        user_id=current_user.id,
+        user_id=user_id,
         cache_hash=cache_hash,
         min_score=min_score,
         page_size=page_size,
@@ -263,7 +264,7 @@ async def match_profile_resume(
         return cached_response
 
     if _profile_resume_needs_reembed(user_resume):
-        resume_text, resume_embedding = await _reembed_profile_resume(db, user_resume, current_user.id)
+        resume_text, resume_embedding = await _reembed_profile_resume(db, user_resume, user_id)
     else:
         resume_text, resume_embedding = _stored_profile_embedding(user_resume)
 
@@ -276,7 +277,7 @@ async def match_profile_resume(
     return await build_match_response(
         db=db,
         cache_service=cache_service,
-        user_id=current_user.id,
+        user_id=user_id,
         cache_hash=cache_hash,
         min_score=min_score,
         page_size=page_size,

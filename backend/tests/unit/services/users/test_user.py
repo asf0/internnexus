@@ -73,7 +73,6 @@ class TestUserService:
         assert profile["email"] == mock_user.email
         assert profile["skills"] == []
         assert profile["preferred_locations"] == []
-        assert profile["has_password"] is False
 
     def test_parse_user_profile_with_skills(self, user_service, mock_user):
         """Test parsing user profile with skills."""
@@ -88,7 +87,6 @@ class TestUserService:
         # Assert
         assert profile["skills"] == ["Python", "JavaScript"]
         assert profile["preferred_locations"] == ["New York", "San Francisco"]
-        assert profile["has_password"] is True
 
     @pytest.mark.asyncio
     async def test_update_profile_single_field(self, user_service, mock_user_repo, mock_user):

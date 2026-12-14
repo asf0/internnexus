@@ -60,7 +60,7 @@ routers across every module.
 | A tunable knob or secret | `infra/config.py` (pydantic-settings, reads the repo-root `.env`), and document it in `.env.example` |
 | A rate limit | `infra/rate_limiter.py` — add to `RATE_LIMITS`, then reference by key in the route decorator |
 | A cached value | `infra/cache/` — `get_cache_service()` falls back to in-memory TTL when Redis is unconfigured |
-| A schema migration | `alembic/versions/` — `uv run alembic revision --autogenerate -m "..."` |
+| A schema migration | `alembic/versions/` — `uv run alembic revision --autogenerate -m "..."`, then read the generated ops: autogenerate skips the migration-only indexes listed in `MIGRATION_ONLY_INDEXES` (`alembic/env.py`; add any new one there) and still reports a known `users.last_login_at` drift, which must not be dropped |
 | A new ORM table shared with the pipeline | `packages/internnexus-core/internnexus_core/models.py`, not here. `app/models.py` is only for backend-owned tables and relationships |
 | A test | `tests/unit/` mirrors `app/` — put it in the directory matching the module it covers |
 

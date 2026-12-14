@@ -120,10 +120,7 @@ RATE_LIMITS = {
     # multi-megabyte response from being hammered.
     "sitemap": _PER_MINUTE_60,
     "health": "1000/minute",
-    "auth_register": _PER_MINUTE_5,
-    "auth_login": "10/minute",
     "auth_oauth": _PER_MINUTE_20,
-    "auth_set_credential": _PER_MINUTE_5,
     "user_me": _PER_MINUTE_60,
     "user_update": _PER_MINUTE_20,
     "user_delete": "5/hour",

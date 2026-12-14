@@ -9,7 +9,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from app.auth.jwt import ensure_password_strength
 from app.schemas.jobs import JobSummaryResponse
 
 
@@ -29,7 +28,6 @@ class UserProfileResponse(BaseModel):
     linkedin_url: str | None
     portfolio_url: str | None
     preferred_locations: list[str]
-    has_password: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -90,16 +88,6 @@ class UpdateUserRequest(BaseModel):
                 raise ValueError(f"List values cannot exceed {max_length} characters")
             normalized.append(stripped)
         return normalized
-
-
-class ChangePasswordRequest(BaseModel):
-    current_password: str | None = None
-    new_password: str
-
-    @field_validator("new_password")
-    @classmethod
-    def validate_password_strength(cls, v: str) -> str:
-        return ensure_password_strength(v)
 
 
 class UserResumeResponse(BaseModel):

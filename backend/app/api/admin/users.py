@@ -22,12 +22,10 @@ from app.schemas.admin import (
     AdminListResponse,
     AdminUserResponse,
     JobClickResponse,
-    UserCreateRequest,
     UserNotesUpdateRequest,
 )
 from app.schemas.mappers import user_to_admin_response
 from app.auth.dependencies import AdminDep, SuperAdminDep
-from app.auth.jwt import get_password_hash
 from app.infra.db import get_db
 from app.models import Admin, AdminRole, Job, JobClick, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
@@ -80,7 +78,7 @@ async def list_users(
     request: Request,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1, description='Page number')] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000, description='Page number')] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
     search: Annotated[str | None, Query(description='Search in email and name')] = None,
     is_admin: Annotated[bool | None, Query(description='Filter by admin status')] = None,
@@ -188,7 +186,6 @@ async def export_users_csv(
             "email",
             "name",
             "is_active",
-            "has_password",
             "admin_role",
             "provider",
             "created_at",
@@ -212,7 +209,6 @@ async def export_users_csv(
                 "email": _sanitize_csv_cell(user.email),
                 "name": _sanitize_csv_cell(user.name),
                 "is_active": str(not user.is_deleted),
-                "has_password": str(user.hashed_password is not None),
                 "admin_role": _sanitize_csv_cell(admin_role),
                 "provider": _sanitize_csv_cell(provider),
                 "created_at": _sanitize_csv_cell(user.created_at.isoformat() if user.created_at else ""),
@@ -467,59 +463,6 @@ async def reactivate_user(
     return {"message": "User reactivated"}
 
 
-@router.post("/users", status_code=201, responses={400: {"description": "Bad request"}})
-@limiter.limit(RATE_LIMITS["admin_destructive"])
-async def create_user(
-    request: Request,
-    data: UserCreateRequest,
-    super_admin: SuperAdminDep,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> AdminUserResponse:
-    """Create a new user with email and password. Only super admins can create users.
-
-    Args:
-        request: FastAPI request object for rate limiting
-        data: User creation request with email, password, and optional name
-        super_admin: Authenticated super admin user
-        db: Database session
-
-    Returns:
-        Created user details
-
-    Raises:
-        HTTPException: 400 if email already exists
-    """
-    # Check if email already exists
-    existing_result = await db.execute(select(User).where(User.email == data.email))
-    existing_user = existing_result.scalar_one_or_none()
-
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-
-    # Hash password and create user
-    hashed_password = get_password_hash(data.password)
-    new_user = User(
-        email=data.email,
-        hashed_password=hashed_password,
-        name=data.name,
-        email_verified=False,
-    )
-    db.add(new_user)
-    await db.flush()
-    await _add_admin_audit_log(
-        db,
-        actor_user_id=super_admin.user_id,
-        action="user.create",
-        target_type="user",
-        target_id=new_user.id,
-        metadata={"email": new_user.email},
-    )
-    await commit_or_500(db, operation="create user", detail="Database operation failed")
-    await db.refresh(new_user)
-
-    return user_to_admin_response(new_user)
-
-
 @router.delete("/users/{user_id}/hard", responses={400: {"description": "Bad request"}, 404: {"description": "Not found"}})
 @limiter.limit(RATE_LIMITS["admin_destructive"])
 async def hard_delete_user(
@@ -564,45 +507,6 @@ async def hard_delete_user(
     return {"message": "User permanently deleted"}
 
 
-@router.post("/users/{user_id}/reset-password", responses={404: {"description": "Not found"}, 501: {"description": "Not implemented"}})
-@limiter.limit(RATE_LIMITS["admin_destructive"])
-async def reset_user_password(
-    request: Request,
-    user_id: UUID,
-    super_admin: SuperAdminDep,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> dict[str, str]:
-    """Initiate password reset for a user. Only super admins can reset passwords.
-
-    Args:
-        request: FastAPI request object for rate limiting
-        user_id: UUID of the user to reset password for
-        super_admin: Authenticated super admin user
-        db: Database session
-
-    Raises:
-        HTTPException: 404 if user not found, 501 if reset email delivery is not configured
-    """
-    # Ensure the user exists before proceeding.
-    user = await _get_user_or_404(db, user_id)
-
-    logger.info(f"Password reset requested for user {user_id} by super admin {super_admin.user_id}")
-    await _add_admin_audit_log(
-        db,
-        actor_user_id=super_admin.user_id,
-        action="user.password_reset_requested",
-        target_type="user",
-        target_id=user_id,
-        metadata={"email": user.email},
-    )
-    await commit_or_500(db, operation="request password reset", detail="Database operation failed")
-
-    raise HTTPException(
-        status_code=501,
-        detail="Password reset email delivery is not configured.",
-    )
-
-
 @router.get("/users/{user_id}/clicks", responses={404: {"description": "Not found"}})
 @limiter.limit(RATE_LIMITS["admin_read"])
 async def get_user_clicks(
@@ -610,7 +514,7 @@ async def get_user_clicks(
     user_id: UUID,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1, description='Page number')] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000, description='Page number')] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
 ) -> AdminListResponse[JobClickResponse]:
     """Get paginated list of job clicks for a specific user.

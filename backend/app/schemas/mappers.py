@@ -107,7 +107,6 @@ def user_to_admin_response(user: User) -> AdminUserResponse:
         name=user.name,
         is_active=not user.is_deleted,
         created_at=user.created_at,
-        has_password=user.hashed_password is not None,
         admin_role=enum_to_str(user.admin.role) if user.admin else None,
         provider=user.accounts[0].provider if user.accounts else None,
         notes=user.notes,

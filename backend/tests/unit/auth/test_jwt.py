@@ -1,77 +1,11 @@
-"""Unit tests for JWT module - password hashing and token management."""
+"""Unit tests for JWT module - token management."""
 
 import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 
-from app.auth.jwt import (
-    verify_password,
-    get_password_hash,
-    create_access_token,
-    decode_access_token,
-    validate_password_strength,
-)
-
-
-class TestPasswordHashing:
-    """Test suite for password hashing functions."""
-
-    def test_get_password_hash(self):
-        """Test that password hashing produces a valid hash."""
-        # Arrange
-        password = "SecurePass123!"
-
-        # Act
-        hashed = get_password_hash(password)
-
-        # Assert
-        assert hashed != password
-        assert len(hashed) > 0
-        assert "$argon2id" in hashed
-
-    def test_verify_password_correct(self):
-        """Test verifying correct password."""
-        # Arrange
-        password = "SecurePass123!"
-        hashed = get_password_hash(password)
-
-        # Act
-        result = verify_password(password, hashed)
-
-        # Assert
-        assert result is True
-
-    def test_verify_password_incorrect(self):
-        """Test verifying incorrect password."""
-        # Arrange
-        password = "SecurePass123!"
-        wrong_password = "WrongPass123!"
-        hashed = get_password_hash(password)
-
-        # Act
-        result = verify_password(wrong_password, hashed)
-
-        # Assert
-        assert result is False
-
-    def test_verify_password_different_hash(self):
-        """Test that same password produces different hashes."""
-        # Arrange
-        password = "SecurePass123!"
-
-        # Act
-        hash1 = get_password_hash(password)
-        hash2 = get_password_hash(password)
-
-        # Assert
-        assert hash1 != hash2
-        assert verify_password(password, hash1)
-        assert verify_password(password, hash2)
-
-    def test_malformed_argon_hash_is_failed_authentication(self):
-        assert verify_password("SecurePass123!", "$argon2id$unsupported") is False
-        assert verify_password("SecurePass123!", "not-an-argon-hash") is False
+from app.auth.jwt import create_access_token, decode_access_token
 
 
 class TestAccessToken:
@@ -130,21 +64,6 @@ class TestAccessToken:
         assert decoded is not None
         expiration = datetime.fromtimestamp(decoded["exp"], tz=timezone.utc)
         assert timedelta(hours=2) - timedelta(seconds=2) <= expiration - before <= timedelta(hours=2)
-
-    def test_create_access_token_with_password_changed(self, mock_settings):
-        """Test creating token with password change timestamp."""
-        # Arrange
-        data = {"sub": "user-123"}
-        password_changed_at = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-
-        # Act
-        token = create_access_token(data, password_changed_at=password_changed_at)
-        decoded = decode_access_token(token)
-
-        # Assert
-        assert decoded is not None
-        assert "pw_changed" in decoded
-        assert decoded["pw_changed"] == password_changed_at.timestamp()
 
     def test_create_access_token_includes_jti(self, mock_settings):
         """Test that token includes unique JWT ID."""
@@ -212,111 +131,3 @@ class TestAccessToken:
 
         # Assert
         assert decoded is None
-
-
-class TestValidatePasswordStrength:
-    """Test suite for password strength validation."""
-
-    def test_valid_strong_password(self):
-        """Test validation of strong password."""
-        # Arrange
-        password = "SecurePass123!"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is True
-        assert error == ""
-
-    def test_password_too_short(self):
-        """Test validation fails for short password."""
-        # Arrange
-        password = "Short1!"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        assert "8 characters" in error
-
-    def test_password_no_uppercase(self):
-        """Test validation fails for password without uppercase."""
-        # Arrange
-        password = "securepass123!"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        assert "uppercase" in error.lower()
-
-    def test_password_no_lowercase(self):
-        """Test validation fails for password without lowercase."""
-        # Arrange
-        password = "SECUREPASS123!"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        assert "lowercase" in error.lower()
-
-    def test_password_no_number(self):
-        """Test validation fails for password without number."""
-        # Arrange
-        password = "SecurePass!!!"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        assert "number" in error.lower()
-
-    def test_password_no_special_char(self):
-        """Test validation fails for password without special character."""
-        # Arrange
-        password = "SecurePass123"
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        assert "special character" in error.lower()
-
-    def test_password_multiple_requirements_missing(self):
-        """Test that only first missing requirement is reported."""
-        # Arrange
-        password = "short"  # Missing: length, uppercase, number, special
-
-        # Act
-        is_valid, error = validate_password_strength(password)
-
-        # Assert
-        assert is_valid is False
-        # Should report first issue (length)
-        assert "8 characters" in error
-
-    @pytest.mark.parametrize(
-        "password,expected_valid",
-        [
-            ("A1!aaaaa", True),  # Minimum length with all requirements
-            ("Test123!@#", True),  # Good password
-            ("MyP@ssw0rd", True),  # Good password
-            ("C0mpl3x!Pass", True),  # Complex password
-            ("a", False),  # Way too short
-            ("password", False),  # No uppercase, no number, no special
-            ("PASSWORD", False),  # No lowercase, no number, no special
-            ("12345678", False),  # Only numbers
-            ("!!!!!!!!", False),  # Only special chars
-        ],
-    )
-    def test_various_passwords(self, password, expected_valid):
-        """Test various password combinations."""
-        is_valid, _ = validate_password_strength(password)
-        assert is_valid == expected_valid

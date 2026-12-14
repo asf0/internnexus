@@ -6,16 +6,13 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import (
     AuthenticatedSession,
     get_authenticated_session,
-    get_current_user,
-    require_password_auth,
 )
-from app.auth.jwt import ensure_password_strength
 from app.auth.oauth import OAuthVerificationError, verify_oauth_token
 from app.infra.db import get_db
 from app.models import User
@@ -27,36 +24,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-class RegisterRequest(BaseModel):
-    email: EmailStr
-    password: str
-    name: str | None = None
-
-    @field_validator("password")
-    @classmethod
-    def _check_password(cls, v: str) -> str:
-        return ensure_password_strength(v)
-
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
-
-
 class OAuthCallbackRequest(BaseModel):
     provider: str = Field(..., pattern="^(google|github)$")
     access_token: str
 
     model_config = ConfigDict(extra="forbid")
-
-
-class SetPasswordRequest(BaseModel):
-    password: str
-
-    @field_validator("password")
-    @classmethod
-    def _check_password(cls, v: str) -> str:
-        return ensure_password_strength(v)
 
 
 class AuthResponse(BaseModel):
@@ -75,35 +47,6 @@ def _auth_response(user: User, access_token: str) -> AuthResponse:
 
 def _get_auth_service_dependency(db: AsyncSession = Depends(get_db)) -> AuthService:
     return get_auth_service(db)
-
-
-@router.post("/register", dependencies=[Depends(require_password_auth)])
-@limiter.limit(RATE_LIMITS["auth_register"])
-async def register(
-    request: Request,
-    data: RegisterRequest,
-    auth_service: Annotated[AuthService, Depends(_get_auth_service_dependency)],
-) -> AuthResponse:
-    user, access_token = await auth_service.register_user(
-        email=data.email,
-        password=data.password,
-        name=data.name,
-    )
-    return _auth_response(user, access_token)
-
-
-@router.post("/login", dependencies=[Depends(require_password_auth)])
-@limiter.limit(RATE_LIMITS["auth_login"])
-async def login(
-    request: Request,
-    data: LoginRequest,
-    auth_service: Annotated[AuthService, Depends(_get_auth_service_dependency)],
-) -> AuthResponse:
-    user, access_token = await auth_service.login_user(
-        email=data.email,
-        password=data.password,
-    )
-    return _auth_response(user, access_token)
 
 
 @router.post("/oauth/callback", responses={401: {"description": "Unauthorized"}})
@@ -146,15 +89,3 @@ async def logout(
     """Revoke the database session backing the current bearer token."""
     await auth_service.logout(authenticated.session)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post("/set-password", dependencies=[Depends(require_password_auth)])
-@limiter.limit(RATE_LIMITS["auth_set_credential"])
-async def set_password(
-    request: Request,
-    data: SetPasswordRequest,
-    current_user: Annotated[User, Depends(get_current_user)],
-    auth_service: Annotated[AuthService, Depends(_get_auth_service_dependency)],
-) -> AuthResponse:
-    user, access_token = await auth_service.set_password(current_user, data.password)
-    return _auth_response(user, access_token)

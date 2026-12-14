@@ -43,7 +43,6 @@ class UserProfileData(TypedDict):
     linkedin_url: str | None
     portfolio_url: str | None
     preferred_locations: list[str]
-    has_password: bool
 
 
 class UpdateProfileData(TypedDict, total=False):
@@ -101,7 +100,6 @@ class UserService:
             "linkedin_url": user.linkedin_url,
             "portfolio_url": user.portfolio_url,
             "preferred_locations": preferred_locations,
-            "has_password": user.hashed_password is not None,
         }
 
     async def update_profile(self, user: User, data: UpdateProfileData) -> User:

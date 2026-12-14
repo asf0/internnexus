@@ -292,7 +292,7 @@ async def extract_resume_text(file_name: str, file_content: bytes) -> str:
             raise ResumeProcessingError(_TEXT_DECODE_ERROR) from exc
         if not text:
             raise ResumeProcessingError(_RESUME_TEXT_IS_EMPTY)
-        return text
+        return _checked_extracted_text(text)
 
     if lower.endswith(".pdf"):
         if not file_content.startswith(b"%PDF"):

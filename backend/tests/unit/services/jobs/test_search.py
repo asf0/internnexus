@@ -242,3 +242,19 @@ def test_ranked_ids_keep_their_order_before_the_default_tiebreak() -> None:
 
     order_by = sql.split("ORDER BY", 1)[1]
     assert order_by.index("array_position") < order_by.index("jobs.posted_at DESC")
+
+
+def test_nul_bytes_are_stripped_from_free_text_params() -> None:
+    params = JobSearchParams(
+        search="a\x00b", company="a\x00b", location="a\x00b", category="c\x00", job_type="\x00internship"
+    )
+    assert (params.search, params.company, params.location) == ("ab", "ab", "ab")
+    assert (params.category, params.job_type) == ("c", "internship")
+
+
+def test_internship_filter_uses_word_boundary_title_match() -> None:
+    service = JobSearchService(session=None)  # pyright: ignore[reportArgumentType]
+    stmt = service._apply_job_type_filter(select(Job.id), "internship")
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "~*" in sql
+    assert "%intern%" not in sql

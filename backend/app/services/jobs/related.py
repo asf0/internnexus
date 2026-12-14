@@ -15,6 +15,10 @@ RELATED_CACHE_TTL_SECONDS = 900
 _RELATED_CACHE_PREFIX = "related:v1:"
 
 
+def related_cache_key(job_id: UUID) -> str:
+    return f"{_RELATED_CACHE_PREFIX}{job_id}"
+
+
 class RelatedJobsService:
     """Resolve a small, cached slice of jobs related to one job."""
 
@@ -24,7 +28,7 @@ class RelatedJobsService:
 
     async def related(self, job_id: UUID, company: str, category: str | None) -> JobListResponse:
         """Same-company jobs first, then same-category, capped and cached."""
-        cache_key = f"{_RELATED_CACHE_PREFIX}{job_id}"
+        cache_key = related_cache_key(job_id)
         if self.cache:
             cached = await self.cache.get(cache_key)
             if cached is not None:
