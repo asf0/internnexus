@@ -175,4 +175,27 @@ describe('Auth.js configuration', () => {
     expect(token).toMatchObject({ backendToken: 'backend-token', id: 'user-1' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('exchanges the Google (OIDC) sign-in for a backend token', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    const config = mocks.nextAuth.mock.calls[0]![0];
+
+    const token = await config.callbacks.jwt({
+      token: {},
+      account: {
+        type: 'oidc',
+        provider: 'google',
+        providerAccountId: 'p',
+        access_token: 'provider-token',
+      },
+    });
+
+    expect(token).toMatchObject({ backendToken: 'backend-token', id: 'user-1' });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/auth/oauth/callback'),
+      expect.objectContaining({
+        body: JSON.stringify({ provider: 'google', access_token: 'provider-token' }),
+      })
+    );
+  });
 });
