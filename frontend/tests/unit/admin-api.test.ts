@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
 import { fetchAdminEndpoint, fetchAdminText, fetchAdminData } from '@/lib/admin-api';
 
+// requestBackend forwards the visitor's headers; these tests run outside a request.
+vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/auth.server', () => ({
   getBackendToken: vi.fn(),
 }));

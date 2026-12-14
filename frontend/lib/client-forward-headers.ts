@@ -1,4 +1,5 @@
-import 'server-only';
+// No `import 'server-only'`: auth.ts imports this, and auth.ts is bundled
+// into proxy.ts too. `next/headers` already fails any client-side import.
 import { isIP } from 'node:net';
 import { headers } from 'next/headers';
 
@@ -18,14 +19,19 @@ import { headers } from 'next/headers';
  * Caveat: other containers on the `edge`/`default` Docker networks can reach
  * the frontend directly and set the header. The trust therefore rests on
  * those networks holding only our own services; the blast radius is limited
- * to the click `ip_hash` and per-IP rate-limit buckets.
+ * to the click `ip_hash`, per-IP rate-limit buckets and the login
+ * brute-force bucket.
  *
  * Call it only from request-scoped, uncached fetches: `headers()` makes the
  * caller dynamic, and the forwarded values would split a Data Cache entry per
  * visitor.
  */
 export async function getClientForwardHeaders(): Promise<Record<string, string>> {
-  const incoming = await headers();
+  return forwardHeadersFrom(await headers());
+}
+
+/** The same selection, from a request's headers already in hand. */
+export function forwardHeadersFrom(incoming: Headers): Record<string, string> {
   const out: Record<string, string> = {};
   const ip = incoming.get('cf-connecting-ip')?.trim();
   if (ip && isIP(ip) !== 0) out['CF-Connecting-IP'] = ip;

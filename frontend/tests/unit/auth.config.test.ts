@@ -20,14 +20,20 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('next-auth', () => ({ default: mocks.nextAuth }));
+vi.mock('next/headers', () => ({ headers: vi.fn() }));
 vi.mock('next-auth/providers/github', () => ({ default: mocks.github }));
 vi.mock('next-auth/providers/google', () => ({ default: mocks.google }));
 vi.mock('next-auth/providers/credentials', () => ({ default: mocks.credentials }));
 
+import { headers } from 'next/headers';
 import { getEnabledOAuthProviderNames } from '@/auth';
 
 describe('Auth.js configuration', () => {
-  beforeEach(() => vi.unstubAllGlobals());
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(headers).mockReset();
+    vi.mocked(headers).mockRejectedValue(new Error('outside a request scope'));
+  });
 
   it('fails closed for partial provider credentials and enables complete pairs only', () => {
     expect(() => getEnabledOAuthProviderNames({ GH_CLIENT_ID: 'id' })).toThrow(
@@ -75,5 +81,68 @@ describe('Auth.js configuration', () => {
         body: JSON.stringify({ provider: 'github', access_token: 'provider-token' }),
       })
     );
+  });
+
+  // The backend rate-limits sign-in per client IP. Without the visitor's IP
+  // every sign-in on the site shares this container's one bucket.
+  const backendLoginResponse = () =>
+    new Response(
+      JSON.stringify({
+        access_token: 'backend-token',
+        user: { id: 'user-1', email: 'a@example.com', name: 'A' },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  it('sends the visitor IP with the OAuth exchange', async () => {
+    vi.mocked(headers).mockResolvedValue(
+      new Headers({ 'cf-connecting-ip': '198.51.100.9' }) as never
+    );
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    const config = mocks.nextAuth.mock.calls[0]![0];
+
+    await config.callbacks.jwt({
+      token: {},
+      account: { provider: 'github', providerAccountId: 'p', access_token: 'provider-token' },
+    });
+
+    expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
+      'CF-Connecting-IP': '198.51.100.9',
+      'Content-Type': 'application/json',
+    });
+  });
+
+  it('still signs in when request headers are unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    const config = mocks.nextAuth.mock.calls[0]![0];
+
+    const token = await config.callbacks.jwt({
+      token: {},
+      account: { provider: 'github', providerAccountId: 'p', access_token: 'provider-token' },
+    });
+
+    expect(token.backendToken).toBe('backend-token');
+    expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
+      'Content-Type': 'application/json',
+    });
+  });
+
+  it('sends the visitor IP from the sign-in request with the password login', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    const { authorize } = mocks.credentials.mock.calls[0]![0];
+
+    const user = await authorize(
+      { email: 'a@example.com', password: 'pw' },
+      new Request('http://localhost/api/auth/callback/credentials', {
+        headers: { 'cf-connecting-ip': '2001:db8::1', 'user-agent': 'UA/1' },
+      })
+    );
+
+    expect(user).toMatchObject({ id: 'user-1', backendToken: 'backend-token' });
+    expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
+      'CF-Connecting-IP': '2001:db8::1',
+      'User-Agent': 'UA/1',
+      'Content-Type': 'application/json',
+    });
   });
 });

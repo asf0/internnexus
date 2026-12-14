@@ -5,6 +5,7 @@ import Credentials from 'next-auth/providers/credentials';
 import type { DefaultSession } from 'next-auth';
 import { SESSION_MAX_AGE_SECONDS, SESSION_UPDATE_AGE_SECONDS } from '@/lib/constants';
 import { BACKEND_URL as backendBaseUrl, ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
+import { forwardHeadersFrom, getClientForwardHeaders } from '@/lib/client-forward-headers';
 
 // Fail fast at runtime when the session secret is missing; without this
 // NextAuth only errors on the first sign-in attempt. `next build` runs
@@ -89,6 +90,23 @@ export function isBackendTokenExpired(
   return typeof token.backendTokenExp === 'number' && token.backendTokenExp <= nowSeconds;
 }
 
+/**
+ * The visitor's IP for the sign-in calls below. The backend rate-limits
+ * /auth/login and /auth/oauth/callback per client IP; without it every
+ * sign-in on the site shares this container's one bucket, so a handful of
+ * attempts anywhere locks everyone out and the brute-force limit never
+ * applies per attacker. Sign-in runs inside the NextAuth route handler or a
+ * server action, where headers() is available; if it ever is not, the call
+ * goes out unattributed rather than failing the sign-in.
+ */
+async function visitorHeaders(): Promise<Record<string, string>> {
+  try {
+    return await getClientForwardHeaders();
+  } catch {
+    return {};
+  }
+}
+
 async function exchangeOAuthToken(
   account: OAuthAccount
 ): Promise<{ accessToken: string; userId: string }> {
@@ -98,7 +116,7 @@ async function exchangeOAuthToken(
 
   const response = await fetch(`${backendBaseUrl}/auth/oauth/callback`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...(await visitorHeaders()), 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider: account.provider, access_token: account.access_token }),
   });
 
@@ -171,7 +189,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
               email: { label: 'Email', type: 'email' },
               password: { label: 'Password', type: 'password' },
             },
-            authorize: async (credentials) => {
+            authorize: async (credentials, request) => {
               // Call backend login endpoint
               const email = credentials?.email as string | undefined;
               const password = credentials?.password as string | undefined;
@@ -181,9 +199,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
               }
 
               try {
+                const forward =
+                  request?.headers instanceof Headers
+                    ? forwardHeadersFrom(request.headers)
+                    : await visitorHeaders();
                 const response = await fetch(`${backendBaseUrl}/auth/login`, {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: { ...forward, 'Content-Type': 'application/json' },
                   body: JSON.stringify({ email, password }),
                 });
 

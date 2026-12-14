@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getBackendToken } from './auth.server';
 import { BACKEND_URL } from './config';
+import { getClientForwardHeaders } from './client-forward-headers';
 import { createAuthHeaders } from './http';
 import { parseApiError } from './utils';
 
@@ -85,7 +86,14 @@ export async function requestBackend<T>(
     }
   }
 
-  const extraHeaders = (init.headers as Record<string, string> | undefined) ?? {};
+  // The visitor's IP goes on every call: the backend rate-limits per client IP
+  // and path, so without it all visitors share this container's one bucket
+  // per path (e.g. every signed-in homepage render on /users/me/home-state,
+  // every registration on /auth/register). Explicit caller headers win.
+  const extraHeaders = {
+    ...(await getClientForwardHeaders()),
+    ...((init.headers as Record<string, string> | undefined) ?? {}),
+  };
   const response = await fetch(`${BACKEND_URL}${path}`, {
     ...init,
     headers: token ? createAuthHeaders(token, extraHeaders) : extraHeaders,
