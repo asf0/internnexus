@@ -71,9 +71,17 @@ async def test_fetch_source_jobs_streamed_yields_chunks_and_records_errors(monke
         ):
             boards.append(board)
 
-    assert [board.slug for board in boards] == ["a", "b", "missing", "broken"]
-    assert {board.jobs[0].company for board in boards[:2]} == {"a", "b"}
-    assert all(not board.jobs for board in boards[2:])
+    # Boards are yielded in completion order (source_stream.py), so compare by
+    # slug: asserting a fixed order made this test flaky.
+    by_slug = {board.slug: board for board in boards}
+    assert len(boards) == 4
+    assert set(by_slug) == {"a", "b", "missing", "broken"}
+    assert {slug: [job.company for job in by_slug[slug].jobs] for slug in ("a", "b")} == {
+        "a": ["a"],
+        "b": ["b"],
+    }
+    assert not by_slug["missing"].jobs
+    assert not by_slug["broken"].jobs
     assert "missing" in saved_cache.get("greenhouse", {})
     # Chunk fetches are concurrent, so completion order is not a contract.
     assert set(fetched_slugs) == {"a", "b", "missing", "broken"}
