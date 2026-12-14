@@ -212,3 +212,20 @@ async def test_check_embedding_service_sends_the_embedding_api_key(
 
     assert result.healthy is True
     assert sent == [expected]
+
+
+async def test_check_embedding_service_reports_an_unusable_key_without_echoing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    settings = _settings(4)
+    settings.embedding_api_key = SecretStr("sk-line\nbreak")
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health.httpx, "AsyncClient", lambda **_kwargs: _Client([0.1] * 4))
+
+    result = await health.check_embedding_service()
+
+    assert result.healthy is False
+    assert "EMBEDDING_API_KEY" in result.message
+    assert "sk-line" not in result.message

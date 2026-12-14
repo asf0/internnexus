@@ -8,6 +8,7 @@ import pytest
 
 from internnexus_core.embedding import (
     EmbeddingAuthError,
+    embedding_auth_headers,
     EmbeddingConfig,
     EmbeddingError,
     OPENAI_COMPATIBLE_PROVIDER,
@@ -403,6 +404,8 @@ class TestAuthErrors:
         assert info.value.retryable is False
         assert "EMBEDDING_API_KEY" in str(info.value)
         assert "Bearer" not in str(info.value)
+        # The body may echo the credential; it must not reach the stored message.
+        assert "invalid api key" not in str(info.value)
 
     @pytest.mark.asyncio
     async def test_auth_failure_is_not_retried_or_split_per_item(self):
@@ -418,3 +421,46 @@ class TestAuthErrors:
         with pytest.raises(EmbeddingAuthError):
             await service.embed_many(["a", "b", "c"], batch_size=3)
         assert calls == [["a", "b", "c"]]
+
+
+class TestEmbeddingAuthHeaders:
+    @pytest.mark.parametrize("key", [None, "", "  \n"])
+    def test_no_key_means_no_header(self, key):
+        assert embedding_auth_headers(key) == {}
+
+    def test_strips_surrounding_whitespace(self):
+        assert embedding_auth_headers("  abc123\n") == {"Authorization": "Bearer abc123"}
+
+    @pytest.mark.parametrize("key", ["sk-a\nb", "sk-a\rb", "sk-a\x00b", "sk-ä", "sk a\tb"])
+    def test_rejects_values_httpx_cannot_send_without_echoing_them(self, key):
+        with pytest.raises(EmbeddingAuthError) as info:
+            embedding_auth_headers(key)
+        assert "sk-" not in str(info.value)
+
+    def test_service_construction_rejects_a_bad_key(self):
+        with pytest.raises(EmbeddingAuthError):
+            QueryEmbeddingService(config=EmbeddingConfig(api_key="line\nbreak"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_real_auth_response_through_embed_many_stops_after_one_request(monkeypatch, status):
+    import httpx
+
+    from internnexus_core import embedding as core_embedding
+
+    requests: list[object] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.headers.get("authorization"))
+        return httpx.Response(status, text="invalid api key")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    monkeypatch.setattr(core_embedding, "get_http_client", lambda: client)
+
+    service = QueryEmbeddingService(config=EmbeddingConfig(api_key="k1"))
+    with pytest.raises(EmbeddingAuthError):
+        await service.embed_many(["a", "b", "c"], batch_size=3)
+    await client.aclose()
+
+    assert requests == ["Bearer k1"]  # no retries, no per-item fallback

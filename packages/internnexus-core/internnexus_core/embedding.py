@@ -69,6 +69,27 @@ class RateLimitError(EmbeddingError):
         self.retry_after = retry_after
 
 
+def embedding_auth_headers(api_key: str | None) -> dict[str, str]:
+    """``Authorization`` header for the embeddings endpoint; ``{}`` when no key.
+
+    Surrounding whitespace is stripped (a trailing newline from a secrets file
+    is common) and blank means no key, which is what an empty
+    ``${EMBEDDING_API_KEY:-}`` passthrough yields. Anything else that cannot go
+    in a header is rejected here, once: httpx would otherwise fail every
+    request with ``Illegal header value b'Bearer <the whole key>'`` and that
+    text would be logged on each retry. The error never includes the value.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        return {}
+    if not (key.isascii() and key.isprintable()):
+        raise EmbeddingAuthError(
+            "EMBEDDING_API_KEY contains characters that cannot be sent in an HTTP header "
+            "(line breaks, control or non-ASCII characters); fix the configured value"
+        )
+    return {"Authorization": f"Bearer {key}"}
+
+
 def _is_retryable_exception(exc: BaseException) -> bool:
     """Determine if an exception is retryable."""
     if isinstance(exc, asyncio.CancelledError):
@@ -96,11 +117,7 @@ class QueryEmbeddingService:
         self._base_url = cfg.base_url.rstrip("/")
         self._timeout_seconds = cfg.timeout_seconds
         self._query_prefix = cfg.query_prefix
-        # Strip: a trailing newline makes h11 reject the header, and httpx's
-        # error (logged on every retry) would contain the key. Blank means none,
-        # which is what an empty ``${EMBEDDING_API_KEY:-}`` passthrough yields.
-        api_key = cfg.api_key.strip()
-        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._headers = embedding_auth_headers(cfg.api_key)
         self._sleep = sleep
         self._random_value = random_value
 
@@ -193,9 +210,10 @@ class QueryEmbeddingService:
             ) from exc
         if status_code in (401, 403):
             hint = "check EMBEDDING_API_KEY" if self._headers else "no EMBEDDING_API_KEY is set"
+            # No response body: a gateway may echo the presented credential, and
+            # this message is stored in pipeline_runs.error_message.
             raise EmbeddingAuthError(
-                f"Embedding endpoint rejected the request ({status_code}): {hint}. "
-                f"Base URL: {self._base_url}. Response: {detail}"
+                f"Embedding endpoint rejected the request ({status_code}): {hint}. Base URL: {self._base_url}"
             ) from exc
         if status_code >= 500:
             raise EmbeddingError(
