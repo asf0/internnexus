@@ -13,8 +13,6 @@ interface JobDetailPanelContainerProps {
   readonly isUnavailable: boolean;
   readonly onRetry: () => void;
   readonly onClose: () => void;
-  readonly isAuthenticated: boolean;
-  readonly onRequireAuthForApply: (applyUrl: string, jobId: string) => void;
   readonly isApplied?: boolean;
   readonly isAppliedPending?: boolean;
   readonly onToggleApplied?: (shouldApply: boolean) => void;
@@ -30,8 +28,6 @@ export function JobDetailPanelContainer({
   isUnavailable,
   onRetry,
   onClose,
-  isAuthenticated,
-  onRequireAuthForApply,
   isApplied,
   isAppliedPending,
   onToggleApplied,
@@ -128,8 +124,6 @@ export function JobDetailPanelContainer({
             isUnavailable={isUnavailable}
             onRetry={onRetry}
             onClose={handleClose}
-            isAuthenticated={isAuthenticated}
-            onRequireAuthForApply={onRequireAuthForApply}
             isApplied={isApplied}
             isAppliedPending={isAppliedPending}
             onToggleApplied={onToggleApplied}
@@ -147,8 +141,6 @@ export function JobDetailPanelContainer({
           isUnavailable={isUnavailable}
           onRetry={onRetry}
           onClose={handleClose}
-          isAuthenticated={isAuthenticated}
-          onRequireAuthForApply={onRequireAuthForApply}
           isApplied={isApplied}
           isAppliedPending={isAppliedPending}
           onToggleApplied={onToggleApplied}

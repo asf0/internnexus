@@ -18,5 +18,14 @@ export default function ApplyButtonWithSession({ jobId, applyUrl }: ApplyButtonW
   const { status } = useSession();
   const isAuthenticated = status === 'authenticated';
 
-  return <ApplyNowAuthButton jobId={jobId} applyUrl={applyUrl} isAuthenticated={isAuthenticated} />;
+  return (
+    <ApplyNowAuthButton
+      jobId={jobId}
+      applyUrl={applyUrl}
+      isAuthenticated={isAuthenticated}
+      // While the session is still loading, apply proceeds (anonymously) but
+      // the sign-in prompt waits so signed-in users never see it flash.
+      allowSignInPrompt={status === 'unauthenticated'}
+    />
+  );
 }

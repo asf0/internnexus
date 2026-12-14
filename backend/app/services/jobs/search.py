@@ -391,7 +391,16 @@ class JobSearchService:
         stmt: JobSelect,
         valid_ids: list[UUID],
     ) -> JobSelect:
-        """Apply ordering to the query."""
+        """Apply ordering to the query.
+
+        Match ids keep their ranked order and keyword search its relevance
+        order (applied in `build_filtered_stmt`). Every listing then falls back
+        to newest first with `id` as the tie-break: without a total order,
+        OFFSET pagination can repeat or skip jobs between pages, and crawlers
+        walk the paginated hub pages. `(posted_at DESC, id)` matches the
+        partial read indexes from migration 0017, so the default order stays
+        index-backed.
+        """
         if valid_ids and len(valid_ids) > 0:
             stmt = stmt.order_by(
                 func.array_position(
@@ -399,7 +408,7 @@ class JobSearchService:
                     Job.id,
                 )
             )
-        return stmt
+        return stmt.order_by(Job.posted_at.desc(), Job.id)
 
     @staticmethod
     def _uuid_array_parameter(name: str, values: list[UUID]):

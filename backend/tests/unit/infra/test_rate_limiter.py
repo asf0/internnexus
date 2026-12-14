@@ -119,3 +119,36 @@ def test_x_forwarded_for_all_trusted_falls_back_to_source(monkeypatch):
 
 def test_x_forwarded_for_malformed_rightmost_falls_back_to_source(monkeypatch):
     assert _xff_ip(monkeypatch, "", "203.0.113.44, unknown") == "10.0.0.5"
+
+
+def test_frontend_container_forwards_cf_ip_from_private_network(monkeypatch):
+    """The frontend container (private source) forwards the visitor's CF IP."""
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(
+            trust_proxy_headers=True,
+            trusted_proxy_ips="172.16.0.0/12,192.168.0.0/16,10.0.0.0/8",
+        ),
+    )
+    request = _request(
+        remote_ip="172.18.0.5",
+        headers={"CF-Connecting-IP": "198.51.100.9"},
+    )
+    assert rate_limiter.get_real_client_ip(request) == "198.51.100.9"
+
+
+def test_public_source_cannot_spoof_cf_ip_even_with_trust_enabled(monkeypatch):
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(
+            trust_proxy_headers=True,
+            trusted_proxy_ips="172.16.0.0/12,192.168.0.0/16,10.0.0.0/8",
+        ),
+    )
+    request = _request(
+        remote_ip="203.0.113.10",
+        headers={"CF-Connecting-IP": "198.51.100.9"},
+    )
+    assert rate_limiter.get_real_client_ip(request) == "203.0.113.10"

@@ -163,20 +163,86 @@ describe('useJobActions', () => {
     });
   });
 
-  it('ignores a stale pending apply when the user becomes authenticated', async () => {
-    sessionStorage.setItem('pendingApplyUrl', 'https://example.com/apply');
-    sessionStorage.setItem('pendingApplyJobId', 'job-1');
-    sessionStorage.setItem('pendingApplyCreatedAt', String(Date.now() - 11 * 60 * 1000));
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  describe('anonymous apply', () => {
+    const jobId = '75079d3a-4ffb-4ffb-9340-8f74cdfe73bf';
 
-    renderHook(() =>
-      useJobActions({ isAuthenticated: true, initialSavedJobIds: [], initialAppliedJobIds: [] })
-    );
+    beforeEach(() => localStorage.clear());
+    afterEach(() => vi.restoreAllMocks());
 
-    await Promise.resolve();
-    expect(actions.trackJobClick).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem('pendingApplyUrl')).toBeNull();
-    openSpy.mockRestore();
+    function setup() {
+      const placeholder = { closed: false, location: { href: '' }, close: vi.fn() };
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(placeholder as unknown as Window);
+      actions.trackJobClick.mockResolvedValue({ apply_url: 'x', job_id: jobId });
+      const hook = renderHook(() =>
+        useJobActions({ isAuthenticated: false, initialSavedJobIds: [], initialAppliedJobIds: [] })
+      );
+      return { openSpy, placeholder, hook };
+    }
+
+    it('opens the apply URL immediately, tracks, and offers the sign-in prompt', async () => {
+      const { openSpy, placeholder, hook } = setup();
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(placeholder.location.href).toBe('https://example.com/raw?utm_source=internnexus');
+      expect(openSpy).toHaveBeenCalledWith('', '_blank');
+      expect(actions.trackJobClick).toHaveBeenCalledWith(jobId);
+      expect(hook.result.current.isSignInPromptOpen).toBe(true);
+    });
+
+    it('does not delay the apply when tracking rejects', async () => {
+      const { openSpy, hook } = setup();
+      actions.trackJobClick.mockRejectedValue(new Error('offline'));
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(openSpy).toHaveBeenCalledOnce();
+    });
+
+    it('shows the popup-blocked toast once, without tracking, when the placeholder is null', async () => {
+      const { openSpy, hook } = setup();
+      openSpy.mockReturnValue(null);
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.actionToast?.message).toMatch(/Popup blocked/);
+      expect(actions.trackJobClick).not.toHaveBeenCalled();
+      expect(hook.result.current.isSignInPromptOpen).toBe(false);
+    });
+
+    it('still opens and prompts when tracking resolves to an error', async () => {
+      const { placeholder, hook } = setup();
+      actions.trackJobClick.mockResolvedValue({ error: 'Failed to track click' });
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(placeholder.location.href).toBe('https://example.com/raw?utm_source=internnexus');
+      expect(hook.result.current.isSignInPromptOpen).toBe(true);
+    });
+
+    it('stays hidden after dismissal', async () => {
+      const { hook } = setup();
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      act(() => hook.result.current.dismissSignInPrompt());
+      expect(hook.result.current.isSignInPromptOpen).toBe(false);
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'https://example.com/raw');
+      });
+      expect(hook.result.current.isSignInPromptOpen).toBe(false);
+    });
+
+    it('shows an error and no prompt for an invalid URL', async () => {
+      const { openSpy, hook } = setup();
+      await act(async () => {
+        await hook.result.current.handleApply(jobId, 'javascript:alert(1)');
+      });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(actions.trackJobClick).not.toHaveBeenCalled();
+      expect(hook.result.current.actionToast?.type).toBe('error');
+      expect(hook.result.current.isSignInPromptOpen).toBe(false);
+    });
   });
 });

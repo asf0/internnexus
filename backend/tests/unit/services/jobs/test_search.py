@@ -221,3 +221,24 @@ async def test_count_is_cached_across_pages() -> None:
 
     assert service._count_results.await_count == 1
     assert cache.data
+
+
+def test_listing_defaults_to_newest_first_with_id_tiebreak() -> None:
+    """OFFSET pagination needs a total order, or pages repeat or skip jobs."""
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+
+    stmt = service._apply_ordering(select(Job), valid_ids=[])
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+
+    assert "ORDER BY jobs.posted_at DESC, jobs.id" in sql
+
+
+def test_ranked_ids_keep_their_order_before_the_default_tiebreak() -> None:
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    ids = [UUID(int=1), UUID(int=2)]
+
+    stmt = service._apply_ordering(select(Job), valid_ids=ids)
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+
+    order_by = sql.split("ORDER BY", 1)[1]
+    assert order_by.index("array_position") < order_by.index("jobs.posted_at DESC")

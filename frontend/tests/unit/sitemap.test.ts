@@ -1,73 +1,82 @@
 import { describe, expect, it } from 'vitest';
 import {
   URLS_PER_SITEMAP,
-  sitemapChunkCount,
-  sitemapChunkSlice,
-  sitemapChunkUrls,
   buildStaticRoutes,
+  capSitemapEntries,
+  jobChunkCount,
+  resolveSitemapId,
+  sitemapIds,
+  sitemapUrls,
 } from '@/lib/sitemap';
 
-const STATIC_COUNT = buildStaticRoutes('https://example.com').length;
-
-describe('sitemap chunking', () => {
+describe('sitemap ids', () => {
   it('stays within the sitemap protocol limit of 50,000 URLs per file', () => {
     expect(URLS_PER_SITEMAP).toBeLessThanOrEqual(50000);
   });
 
-  it('covers every job across the chunk set', () => {
-    // 245,644 active jobs plus 4 static routes needs 5 chunks.
-    expect(sitemapChunkCount(245644, STATIC_COUNT)).toBe(5);
-    const capacity =
-      sitemapChunkSlice(0, STATIC_COUNT).limit +
-      (sitemapChunkCount(245644, STATIC_COUNT) - 1) * URLS_PER_SITEMAP;
-    expect(capacity).toBeGreaterThanOrEqual(245644);
+  it.each([
+    [0, 0],
+    [-1, 0],
+    [Number.NaN, 0],
+    [1, 1],
+    [50000, 1],
+    [50001, 2],
+    [100000, 2],
+    [100001, 3],
+    [245644, 5],
+  ])('total %s gives %s job chunks', (total, chunks) => {
+    expect(jobChunkCount(total)).toBe(chunks);
+    expect(sitemapIds(total)).toEqual([
+      'hubs',
+      ...Array.from({ length: chunks }, (_, i) => `${i}`),
+    ]);
   });
 
-  it('never emits a chunk that exceeds the 50,000-URL limit', () => {
-    // An exact multiple is the worst case: chunk 0 carries the static routes
-    // on top of a full job budget, which is what pushed the old file to 50,004.
-    const total = URLS_PER_SITEMAP * 3 - STATIC_COUNT;
-    const chunks = sitemapChunkCount(total, STATIC_COUNT);
-    expect(chunks).toBe(3);
+  it('always includes the hubs sitemap, even with no jobs', () => {
+    expect(sitemapIds(0)).toEqual(['hubs']);
+  });
 
-    for (let id = 0; id < chunks; id += 1) {
-      const { limit } = sitemapChunkSlice(id, STATIC_COUNT);
-      const count = id === 0 ? limit + STATIC_COUNT : limit;
-      expect(count).toBeLessThanOrEqual(URLS_PER_SITEMAP);
+  it('resolves every listed id, and nothing else', () => {
+    for (const id of sitemapIds(120000)) expect(resolveSitemapId(id)).not.toBeNull();
+    for (const bad of ['', 'abc', '-1', '1.5', '1e3', 'jobs']) {
+      expect(resolveSitemapId(bad)).toBeNull();
     }
   });
 
-  it('slices jobs contiguously with no gaps or overlaps', () => {
-    const total = 120000;
-    const chunks = sitemapChunkCount(total + 0, STATIC_COUNT);
-    let covered = 0;
-    for (let id = 0; id < chunks; id += 1) {
-      const { offset, limit } = sitemapChunkSlice(id, STATIC_COUNT);
-      expect(offset).toBe(covered);
-      covered += limit;
+  it.each([0, 1, 50000, 50001, 123456, 900000])(
+    'job slices are <= 50,000 and tile the range for total %s',
+    (total) => {
+      let covered = 0;
+      for (const id of sitemapIds(total)) {
+        const target = resolveSitemapId(id);
+        if (target?.kind !== 'jobs') continue;
+        expect(target.limit).toBeLessThanOrEqual(URLS_PER_SITEMAP);
+        expect(target.offset).toBe(covered);
+        covered += target.limit;
+      }
+      expect(covered).toBeGreaterThanOrEqual(total);
+      expect(covered - total).toBeLessThan(URLS_PER_SITEMAP);
     }
-    expect(covered).toBeGreaterThanOrEqual(total);
-  });
+  );
 
-  it('does not add an empty trailing chunk on an exact multiple', () => {
-    expect(sitemapChunkCount(URLS_PER_SITEMAP - STATIC_COUNT, STATIC_COUNT)).toBe(1);
-    expect(sitemapChunkCount(URLS_PER_SITEMAP - STATIC_COUNT + 1, STATIC_COUNT)).toBe(2);
-  });
-
-  it('always emits at least one chunk', () => {
-    // An empty catalogue must still serve the static routes, which live on
-    // chunk 0. Zero chunks would mean no sitemap at all.
-    expect(sitemapChunkCount(0, STATIC_COUNT)).toBe(1);
-    expect(sitemapChunkCount(-1, STATIC_COUNT)).toBe(1);
-    expect(sitemapChunkCount(Number.NaN, STATIC_COUNT)).toBe(1);
-  });
-
-  it('builds the chunk URLs robots.txt advertises', () => {
-    expect(sitemapChunkUrls(120000, 'https://example.com')).toEqual([
+  it('builds URLs from the same list as the ids', () => {
+    expect(sitemapUrls(120000, 'https://example.com')).toEqual([
+      'https://example.com/sitemap/hubs.xml',
       'https://example.com/sitemap/0.xml',
       'https://example.com/sitemap/1.xml',
       'https://example.com/sitemap/2.xml',
     ]);
+    expect(sitemapUrls(120000, 'https://example.com').map((u) => u.split('/sitemap/')[1])).toEqual(
+      sitemapIds(120000).map((id) => `${id}.xml`)
+    );
+  });
+
+  it('caps oversized hub sitemaps at the protocol limit', () => {
+    const big = Array.from({ length: URLS_PER_SITEMAP + 10 }, (_, i) => i);
+    const capped = capSitemapEntries(big);
+    expect(capped).toHaveLength(URLS_PER_SITEMAP);
+    expect(capped[0]).toBe(0);
+    expect(capSitemapEntries([1, 2])).toEqual([1, 2]);
   });
 });
 
@@ -94,16 +103,12 @@ describe('hub routes in the sitemap', () => {
     expect(withHubs.length).toBe(withoutHubs.length + 1);
   });
 
-  it('counts hub routes in the chunk budget', () => {
-    // Many hubs must still be accounted for by sitemapChunkCount: the static
-    // count passed to the chunk maths must come from the built routes.
+  it('keeps static pages ahead of hubs so a cap only drops hubs', () => {
     const routes = buildStaticRoutes('https://example.com', {
-      companies: Array.from({ length: 5000 }, (_, i) => `company-${i}`),
-      categories: ['a', 'b', 'c'],
+      companies: ['a'],
+      categories: ['b'],
     });
-    expect(routes.length).toBe(buildStaticRoutes('https://example.com').length + 5003);
-    expect(sitemapChunkCount(245644, routes.length)).toBeGreaterThanOrEqual(
-      sitemapChunkCount(245644, buildStaticRoutes('https://example.com').length)
-    );
+    const base = buildStaticRoutes('https://example.com');
+    expect(routes.slice(0, base.length)).toEqual(base);
   });
 });

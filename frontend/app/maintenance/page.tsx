@@ -17,7 +17,7 @@ export default async function MaintenancePage() {
   const status = await getMaintenanceStatus();
 
   // No redirect when the flag reads "off": the proxy keeps its own cached copy
-  // and could rewrite "/" straight back here, looping the browser.
+  // and could still be serving 503s, which would loop the browser.
   if (!status.enabled) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center p-6 text-center">

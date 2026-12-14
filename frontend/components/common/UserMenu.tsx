@@ -142,9 +142,11 @@ export default function UserMenu({
               <p className="text-foreground-muted truncate text-xs">{user.email}</p>
             </div>
 
-            {/* Menu Items */}
+            {/* Menu Items. Account pages use plain <a> (full page loads): the
+                AdSense script loaded on public pages cannot be unloaded by a
+                client-side navigation, and account pages must stay ad-free. */}
             <div className="py-1">
-              <Link
+              <a
                 role="menuitem"
                 href="/profile"
                 onClick={() => setIsOpen(false)}
@@ -152,9 +154,9 @@ export default function UserMenu({
               >
                 <UserCircle className="h-4 w-4" />
                 My Profile
-              </Link>
+              </a>
 
-              <Link
+              <a
                 role="menuitem"
                 href="/settings"
                 onClick={() => setIsOpen(false)}
@@ -162,7 +164,7 @@ export default function UserMenu({
               >
                 <Settings className="h-4 w-4" />
                 Account Settings
-              </Link>
+              </a>
 
               <Link
                 role="menuitem"
@@ -174,7 +176,7 @@ export default function UserMenu({
                 My Matches
               </Link>
 
-              <Link
+              <a
                 role="menuitem"
                 href="/profile#notifications"
                 onClick={() => setIsOpen(false)}
@@ -187,7 +189,7 @@ export default function UserMenu({
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
-              </Link>
+              </a>
             </div>
 
             {/* Divider */}

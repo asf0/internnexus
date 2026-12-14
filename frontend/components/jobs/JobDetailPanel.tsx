@@ -15,8 +15,6 @@ interface JobDetailPanelProps {
   readonly isUnavailable: boolean;
   readonly onRetry: () => void;
   readonly onClose: () => void;
-  readonly isAuthenticated: boolean;
-  readonly onRequireAuthForApply: (applyUrl: string, jobId: string) => void;
   readonly isApplied?: boolean;
   readonly isAppliedPending?: boolean;
   readonly onToggleApplied?: (shouldApply: boolean) => void;
@@ -31,8 +29,6 @@ export default function JobDetailPanel({
   isUnavailable,
   onRetry,
   onClose,
-  isAuthenticated,
-  onRequireAuthForApply,
   isApplied = false,
   isAppliedPending = false,
   onToggleApplied,
@@ -153,30 +149,15 @@ export default function JobDetailPanel({
               )}
             </button>
           )}
-          {isAuthenticated ? (
-            <Button
-              type="button"
-              size="lg"
-              onClick={() => onApply?.(job.id, job.apply_url)}
-              className="w-full"
-            >
-              Apply Now
-              <ExternalLink className="h-4 w-4" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="lg"
-              onClick={() => {
-                if (!job.apply_url) return;
-                onRequireAuthForApply(job.apply_url, job.id);
-              }}
-              className="w-full"
-            >
-              Apply Now
-              <ExternalLink className="h-4 w-4" />
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="lg"
+            onClick={() => onApply?.(job.id, job.apply_url)}
+            className="w-full"
+          >
+            Apply Now
+            <ExternalLink className="h-4 w-4" />
+          </Button>
         </div>
       )}
     </div>

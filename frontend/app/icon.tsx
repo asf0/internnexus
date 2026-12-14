@@ -1,13 +1,20 @@
 import { ImageResponse } from 'next/og';
-
-export const size = {
-  width: 32,
-  height: 32,
-};
+import { APP_ICONS, iconGlyphSize } from '@/lib/manifest-icons';
 
 export const contentType = 'image/png';
 
-export default function Icon() {
+// Served at /icon/<id> (32, 192, 512, maskable); the manifest links the same URLs.
+export function generateImageMetadata() {
+  return APP_ICONS.map((spec) => ({
+    id: spec.id,
+    contentType,
+    size: { width: spec.size, height: spec.size },
+  }));
+}
+
+export default async function Icon({ id }: { id: Promise<string | number> }) {
+  const iconId = String(await id);
+  const spec = APP_ICONS.find((s) => s.id === iconId) ?? APP_ICONS[0];
   return new ImageResponse(
     <div
       style={{
@@ -18,13 +25,13 @@ export default function Icon() {
         justifyContent: 'center',
         background: '#2563eb',
         color: '#ffffff',
-        fontSize: 20,
+        fontSize: iconGlyphSize(spec),
         fontWeight: 700,
-        letterSpacing: -1,
+        letterSpacing: -Math.round(spec.size / 32),
       }}
     >
       IN
     </div>,
-    { ...size }
+    { width: spec.size, height: spec.size }
   );
 }
