@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 
@@ -116,7 +117,7 @@ describe('admin route helpers', () => {
     expect(getSelectedKey('/admin')).toBe('/admin');
     expect(getSelectedKey('/admin/jobs')).toBe('/admin/jobs');
     expect(getSelectedKey('/admin/jobs/abc')).toBe('/admin/jobs');
-    expect(getSelectedKey('/admin/mcp-keys')).toBe('/admin/mcp-keys');
+    expect(getSelectedKey('/admin/agent-keys')).toBe('/admin/agent-keys');
     // A shared prefix is not a match: /admin/jobsx is not the jobs section.
     expect(getSelectedKey('/admin/jobsx')).toBe('/admin');
   });
@@ -128,5 +129,17 @@ describe('admin route helpers', () => {
       { label: 'Users', href: '/admin/users' },
       { label: 'Details' },
     ]);
+  });
+});
+
+describe('route paths', () => {
+  it('has no page route containing "mcp", which production routes to the MCP server', () => {
+    // The Cloudflare tunnel matches "mcp" anywhere in the path, so a page like
+    // /admin/mcp-keys answers with the MCP server's plain "Not Found".
+    const segments = readdirSync('app', { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .filter((name) => !name.startsWith('(') && !name.startsWith('_'));
+    expect(segments.filter((name) => name.toLowerCase().includes('mcp'))).toEqual([]);
   });
 });

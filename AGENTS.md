@@ -168,6 +168,10 @@ cd frontend && pnpm run lint && pnpm test
   `sync.board_stale_days` and deactivates jobs no live board lists. The sweep
   refuses to deactivate more than `sync.max_sweep_ratio` of active jobs
   without `--allow-large-sweep`. The pipeline never deletes jobs.
+- No frontend page path may contain `mcp`: the production Cloudflare tunnel sends
+  any such path to the MCP server (plain-text `Not Found`). MCP admin pages live at
+  `/admin/agent-usage` and `/admin/agent-keys`; `tests/unit/AdminLayoutClient.test.tsx`
+  enforces this. Backend API paths are unaffected (the frontend calls them internally).
 - Prefer `docker compose` commands; `docker-compose` is compatibility-only.
 
 

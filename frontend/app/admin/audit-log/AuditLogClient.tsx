@@ -53,7 +53,7 @@ function targetHref(entry: AuditLogEntry): string | null {
     case 'pipeline_command':
       return '/admin/pipeline';
     case 'mcp_key':
-      return '/admin/mcp-keys';
+      return '/admin/agent-keys';
     default:
       return null;
   }

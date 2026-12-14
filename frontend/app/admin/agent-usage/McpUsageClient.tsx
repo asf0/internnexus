@@ -243,7 +243,7 @@ export default function McpUsageClient({
           title="People using MCP"
           value={stats.unique_users}
           footer={
-            <Link href="/admin/mcp-keys" className="text-accent-text text-xs hover:underline">
+            <Link href="/admin/agent-keys" className="text-accent-text text-xs hover:underline">
               {stats.unique_keys.toLocaleString('en-US')} keys used
             </Link>
           }

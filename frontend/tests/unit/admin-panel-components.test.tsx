@@ -16,7 +16,7 @@ import { RankedBars } from '@/components/admin/charts/RankedBars';
 import { KpiTile } from '@/components/admin/KpiTile';
 import { HealthStrip } from '@/components/admin/HealthStrip';
 import RunPipelineModal from '@/app/admin/pipeline/RunPipelineModal';
-import McpKeysClient from '@/app/admin/mcp-keys/McpKeysClient';
+import McpKeysClient from '@/app/admin/agent-keys/McpKeysClient';
 import type { AdminMcpKey } from '@/app/actions/admin';
 
 afterEach(cleanup);

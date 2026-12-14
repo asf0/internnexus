@@ -46,6 +46,9 @@ interface AdminLayoutClientProps {
   readonly children: React.ReactNode;
 }
 
+// No admin page path may contain "mcp": the production Cloudflare tunnel
+// routes any such path to the MCP server, which answers a plain "Not Found".
+// That is why MCP pages live at /admin/agent-usage and /admin/agent-keys.
 const menuSections: readonly AdminMenuSection[] = [
   { items: [{ key: '/admin', icon: LayoutDashboard, label: 'Dashboard' }] },
   {
@@ -59,7 +62,7 @@ const menuSections: readonly AdminMenuSection[] = [
     label: 'People',
     items: [
       { key: '/admin/users', icon: User, label: 'Users' },
-      { key: '/admin/mcp-keys', icon: KeyRound, label: 'MCP keys' },
+      { key: '/admin/agent-keys', icon: KeyRound, label: 'MCP keys' },
     ],
   },
   {

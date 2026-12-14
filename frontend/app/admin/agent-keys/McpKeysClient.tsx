@@ -50,7 +50,7 @@ function keysUrl(filters: McpKeysFilters, page: number): string {
   if (filters.status) params.set('status', filters.status);
   if (page > 1) params.set('page', String(page));
   const query = params.toString();
-  return query ? `/admin/mcp-keys?${query}` : '/admin/mcp-keys';
+  return query ? `/admin/agent-keys?${query}` : '/admin/agent-keys';
 }
 
 export default function McpKeysClient({ keys, filters, pageSize }: McpKeysClientProps) {
@@ -195,7 +195,7 @@ export default function McpKeysClient({ keys, filters, pageSize }: McpKeysClient
       />
       <AdminCard flush>
         <div className="border-border border-b px-5 py-4">
-          <FilterForm action="/admin/mcp-keys" active={filtered}>
+          <FilterForm action="/admin/agent-keys" active={filtered}>
             <FilterText
               name="search"
               label="Search"
