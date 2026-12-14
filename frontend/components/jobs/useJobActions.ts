@@ -3,12 +3,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { markApplied, saveJob, unmarkApplied, unsaveJob } from '@/app/actions/user';
 import { trackJobClick } from '@/app/actions/jobs';
-import {
-  clearPendingApplyStorage,
-  openPlaceholderWindow,
-  readPendingApply,
-  storePendingApply,
-} from '@/lib/pending-apply';
+import { openPlaceholderWindow, withUtmSource } from '@/lib/apply-window';
+import { dismissSignInPrompt, shouldShowSignInPrompt } from '@/lib/signin-prompt';
 import { toSafeHttpUrl } from '@/lib/utils';
 
 interface UseJobActionsProps {
@@ -30,9 +26,7 @@ export function useJobActions({
   const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set(initialSavedJobIds));
   const [appliedJobIds, setAppliedJobIds] = useState<Set<string>>(new Set(initialAppliedJobIds));
 
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [pendingApplyUrl, setPendingApplyUrl] = useState<string | null>(null);
-  const [pendingApplyJobId, setPendingApplyJobId] = useState<string | null>(null);
+  const [isSignInPromptOpen, setIsSignInPromptOpen] = useState(false);
   const [actionToast, setActionToast] = useState<JobActionToast | null>(null);
   const [pendingSaveJobIds, setPendingSaveJobIds] = useState<Set<string>>(new Set());
   const [pendingAppliedJobIds, setPendingAppliedJobIds] = useState<Set<string>>(new Set());
@@ -160,104 +154,35 @@ export function useJobActions({
       return true;
     }
 
-    const openedWindow = window.open(safeUrl, '_blank', 'noopener,noreferrer');
-    if (!openedWindow) {
-      setActionToast({
-        type: 'warning',
-        message: 'Popup blocked. Please allow popups for this site, then try Apply again.',
-      });
-      return false;
-    }
-    return true;
+    // No usable placeholder tab: the browser blocked the popup. Do not retry
+    // with window.open(..., 'noopener'), which always returns null.
+    setActionToast({
+      type: 'warning',
+      message: 'Popup blocked. Please allow popups for this site, then try Apply again.',
+    });
+    return false;
   }, []);
 
-  const handleRequireAuthForApply = useCallback((applyUrl: string, jobId: string) => {
-    const safeApplyUrl = toSafeHttpUrl(applyUrl);
-    if (!safeApplyUrl) {
-      setActionToast({ type: 'error', message: 'This apply link is invalid or unsupported.' });
-      return;
-    }
-
-    setPendingApplyUrl(safeApplyUrl);
-    setPendingApplyJobId(jobId);
-    storePendingApply(safeApplyUrl, jobId);
-    setIsAuthModalOpen(true);
+  const dismissSignInPromptNow = useCallback(() => {
+    dismissSignInPrompt();
+    setIsSignInPromptOpen(false);
   }, []);
-
-  const clearPendingApply = useCallback(() => {
-    clearPendingApplyStorage();
-    setPendingApplyUrl(null);
-    setPendingApplyJobId(null);
-  }, []);
-
-  const handleApplyAfterAuth = useCallback(
-    async (applyWindow?: Window | null) => {
-      const stored = pendingApplyUrl ? null : readPendingApply();
-      const urlToOpen = pendingApplyUrl || stored?.url;
-      const jobIdToTrack = pendingApplyJobId || stored?.jobId;
-
-      if (!urlToOpen) {
-        setIsAuthModalOpen(false);
-        return;
-      }
-
-      if (jobIdToTrack) {
-        try {
-          const result = await trackJobClick(jobIdToTrack);
-          if (!('error' in result)) {
-            openApplyUrl(result.apply_url, applyWindow);
-            promptAppliedConfirmation(jobIdToTrack);
-            clearPendingApply();
-            setIsAuthModalOpen(false);
-            return;
-          }
-        } catch {
-          // Fall through to use original URL
-        }
-      }
-
-      openApplyUrl(urlToOpen, applyWindow);
-      clearPendingApply();
-      setIsAuthModalOpen(false);
-    },
-    [openApplyUrl, pendingApplyUrl, pendingApplyJobId, promptAppliedConfirmation, clearPendingApply]
-  );
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-
-    const pending = readPendingApply();
-    if (!pending) return;
-    const { url: storedApplyUrl, jobId: storedJobId } = pending;
-
-    const openAfterAuth = async () => {
-      if (storedJobId) {
-        try {
-          const result = await trackJobClick(storedJobId);
-          if (!('error' in result)) {
-            openApplyUrl(result.apply_url);
-            promptAppliedConfirmation(storedJobId);
-            clearPendingApply();
-            setIsAuthModalOpen(false);
-            return;
-          }
-        } catch {
-          // Fall through to use original URL
-        }
-      }
-
-      openApplyUrl(storedApplyUrl);
-      clearPendingApply();
-      setIsAuthModalOpen(false);
-    };
-
-    openAfterAuth();
-  }, [isAuthenticated, openApplyUrl, promptAppliedConfirmation, clearPendingApply]);
 
   const handleApply = useCallback(
     async (jobId: string, applyUrl: string) => {
       if (!isAuthenticated) {
-        handleRequireAuthForApply(applyUrl, jobId);
+        // Anonymous visitors go straight to the employer; sign-in is only
+        // offered afterwards. Tracking is fire-and-forget (the backend
+        // accepts anonymous clicks).
+        // Placeholder first: window.open with noopener always returns null,
+        // which would be misread as a blocked popup.
+        if (!toSafeHttpUrl(applyUrl)) {
+          setActionToast({ type: 'error', message: 'This apply link is invalid or unsupported.' });
+          return;
+        }
+        if (!openApplyUrl(withUtmSource(applyUrl), openPlaceholderWindow())) return;
+        trackJobClick(jobId).catch(() => {});
+        if (shouldShowSignInPrompt()) setIsSignInPromptOpen(true);
         return;
       }
       // Open the tab synchronously: awaiting the tracking call first would lose
@@ -273,7 +198,7 @@ export function useJobActions({
       openApplyUrl(targetUrl, applyWindow);
       promptAppliedConfirmation(jobId);
     },
-    [isAuthenticated, handleRequireAuthForApply, openApplyUrl, promptAppliedConfirmation]
+    [isAuthenticated, openApplyUrl, promptAppliedConfirmation]
   );
 
   useEffect(() => {
@@ -287,28 +212,22 @@ export function useJobActions({
     appliedJobIds,
     pendingSaveJobIds,
     pendingAppliedJobIds,
-    isAuthModalOpen,
+    isSignInPromptOpen,
     saveAuthModalOpen,
     actionToast,
     pendingAppliedConfirmJobId,
     pendingSaveJobId,
     pendingSaveState,
-    pendingApplyUrl,
-    pendingApplyJobId,
     setSavedJobIds,
     setAppliedJobIds,
-    setIsAuthModalOpen,
+    dismissSignInPrompt: dismissSignInPromptNow,
     setSaveAuthModalOpen,
     setPendingSaveJobId,
     setPendingSaveState,
-    setPendingApplyUrl,
-    setPendingApplyJobId,
     setActionToast,
     setPendingAppliedConfirmJobId,
     handleToggleSave,
     handleToggleApplied,
-    handleRequireAuthForApply,
-    handleApplyAfterAuth,
     handleApply,
   };
 }

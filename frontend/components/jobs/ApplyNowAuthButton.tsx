@@ -1,33 +1,29 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { ExternalLink } from 'lucide-react';
 import { Button, Toast } from '@/components/ui';
-import {
-  clearPendingApplyStorage,
-  openPlaceholderWindow,
-  readPendingApply,
-  storePendingApply,
-} from '@/lib/pending-apply';
+import { openPlaceholderWindow, withUtmSource } from '@/lib/apply-window';
+import { dismissSignInPrompt, shouldShowSignInPrompt } from '@/lib/signin-prompt';
 import { toSafeHttpUrl } from '@/lib/utils';
 import { trackJobClick } from '@/app/actions/jobs';
-
-const AuthModal = dynamic(() => import('@/components/auth/AuthModal'), { ssr: false });
+import { SignInPrompt } from './SignInPrompt';
 
 interface ApplyNowAuthButtonProps {
   readonly jobId: string;
   readonly applyUrl: string;
   readonly isAuthenticated: boolean;
+  /** Set false while the session state is unknown; defaults to true. */
+  readonly allowSignInPrompt?: boolean;
 }
 
 export default function ApplyNowAuthButton({
   jobId,
   applyUrl,
   isAuthenticated,
+  allowSignInPrompt = true,
 }: ApplyNowAuthButtonProps) {
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [pendingApplyUrl, setPendingApplyUrl] = useState<string | null>(null);
+  const [isSignInPromptOpen, setIsSignInPromptOpen] = useState(false);
   const [applyToastMessage, setApplyToastMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -44,14 +40,10 @@ export default function ApplyNowAuthButton({
       return true;
     }
 
-    const openedWindow = window.open(safeUrl, '_blank', 'noopener,noreferrer');
-    if (!openedWindow) {
-      setApplyToastMessage(
-        'Popup blocked. Please allow popups for this site, then try Apply again.'
-      );
-      return false;
-    }
-    return true;
+    // No usable placeholder tab: the browser blocked the popup. Do not retry
+    // with window.open(..., 'noopener'), which always returns null.
+    setApplyToastMessage('Popup blocked. Please allow popups for this site, then try Apply again.');
+    return false;
   }, []);
 
   const handleAuthenticatedClick = useCallback(async () => {
@@ -73,90 +65,25 @@ export default function ApplyNowAuthButton({
     openApplyUrl(targetUrl, applyWindow);
   }, [jobId, applyUrl, isLoading, openApplyUrl]);
 
-  const handleClick = useCallback(() => {
-    if (isAuthenticated) {
-      handleAuthenticatedClick();
-      return;
-    }
-
-    const safeApplyUrl = toSafeHttpUrl(applyUrl);
-    if (!safeApplyUrl) {
+  const handleAnonymousClick = useCallback(() => {
+    // Anonymous visitors go straight to the employer; sign-in is only offered
+    // afterwards and never blocks the apply.
+    // Placeholder first: window.open with noopener always returns null, which
+    // would be misread as a blocked popup.
+    if (!toSafeHttpUrl(applyUrl)) {
       setApplyToastMessage('This apply link is invalid or unsupported.');
       return;
     }
+    if (!openApplyUrl(withUtmSource(applyUrl), openPlaceholderWindow())) return;
+    // Fire-and-forget: the backend accepts anonymous clicks.
+    trackJobClick(jobId).catch(() => {});
+    if (allowSignInPrompt && shouldShowSignInPrompt()) setIsSignInPromptOpen(true);
+  }, [applyUrl, jobId, openApplyUrl, allowSignInPrompt]);
 
-    setPendingApplyUrl(safeApplyUrl);
-    storePendingApply(safeApplyUrl, jobId);
-    setIsAuthModalOpen(true);
-  }, [applyUrl, jobId, isAuthenticated, handleAuthenticatedClick]);
-
-  const handleAuthSuccess = useCallback(
-    async (applyWindow?: Window | null) => {
-      const stored = readPendingApply();
-      const urlToOpen = pendingApplyUrl || stored?.url;
-      const storedJobId = stored?.jobId ?? (pendingApplyUrl ? jobId : null);
-
-      if (!urlToOpen) {
-        setIsAuthModalOpen(false);
-        return;
-      }
-
-      // Track the click after auth
-      if (storedJobId) {
-        try {
-          const result = await trackJobClick(storedJobId);
-          if (!('error' in result)) {
-            openApplyUrl(result.apply_url, applyWindow);
-            clearPendingApplyStorage();
-            setPendingApplyUrl(null);
-            setIsAuthModalOpen(false);
-            return;
-          }
-        } catch {
-          // Fall through to use original URL
-        }
-      }
-
-      openApplyUrl(urlToOpen, applyWindow);
-      clearPendingApplyStorage();
-      setPendingApplyUrl(null);
-      setIsAuthModalOpen(false);
-    },
-    [openApplyUrl, pendingApplyUrl, jobId]
-  );
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-
-    const pending = readPendingApply();
-    if (!pending) return;
-    const { url: storedApplyUrl, jobId: storedJobId } = pending;
-
-    // Track click and open URL after auth
-    const openAfterAuth = async () => {
-      if (storedJobId) {
-        try {
-          const result = await trackJobClick(storedJobId);
-          if (!('error' in result)) {
-            openApplyUrl(result.apply_url);
-            clearPendingApplyStorage();
-            setPendingApplyUrl(null);
-            setIsAuthModalOpen(false);
-            return;
-          }
-        } catch {
-          // Fall through to use original URL
-        }
-      }
-
-      openApplyUrl(storedApplyUrl);
-      clearPendingApplyStorage();
-      setPendingApplyUrl(null);
-      setIsAuthModalOpen(false);
-    };
-
-    openAfterAuth();
-  }, [isAuthenticated, openApplyUrl]);
+  const handleDismissPrompt = useCallback(() => {
+    dismissSignInPrompt();
+    setIsSignInPromptOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!applyToastMessage) return;
@@ -166,31 +93,17 @@ export default function ApplyNowAuthButton({
 
   return (
     <>
-      {isAuthenticated ? (
-        <Button type="button" size="lg" onClick={handleAuthenticatedClick} disabled={isLoading}>
-          {isLoading ? 'Opening…' : 'Apply Now'}
-          <ExternalLink className="h-4 w-4" />
-        </Button>
-      ) : (
-        <Button type="button" size="lg" onClick={handleClick}>
-          Apply Now
-          <ExternalLink className="h-4 w-4" />
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="lg"
+        onClick={isAuthenticated ? handleAuthenticatedClick : handleAnonymousClick}
+        disabled={isAuthenticated && isLoading}
+      >
+        {isAuthenticated && isLoading ? 'Opening…' : 'Apply Now'}
+        <ExternalLink className="h-4 w-4" />
+      </Button>
 
-      {isAuthModalOpen && (
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => {
-            setIsAuthModalOpen(false);
-            setPendingApplyUrl(null);
-            clearPendingApplyStorage();
-          }}
-          defaultMode="login"
-          onAuthSuccess={handleAuthSuccess}
-          intent="apply"
-        />
-      )}
+      {isSignInPromptOpen && !isAuthenticated && <SignInPrompt onDismiss={handleDismissPrompt} />}
 
       {applyToastMessage && (
         <Toast

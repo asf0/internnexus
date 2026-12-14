@@ -40,8 +40,6 @@ describe('JobDetailPanel', () => {
         isUnavailable={false}
         onRetry={vi.fn()}
         onClose={onClose}
-        isAuthenticated={false}
-        onRequireAuthForApply={vi.fn()}
       />
     );
 
@@ -62,8 +60,6 @@ describe('JobDetailPanel', () => {
         isUnavailable={false}
         onRetry={vi.fn()}
         onClose={vi.fn()}
-        isAuthenticated={false}
-        onRequireAuthForApply={vi.fn()}
       />
     );
 
@@ -81,8 +77,6 @@ describe('JobDetailPanel', () => {
         isUnavailable={false}
         onRetry={onRetry}
         onClose={vi.fn()}
-        isAuthenticated={false}
-        onRequireAuthForApply={vi.fn()}
       />
     );
 
@@ -101,8 +95,6 @@ describe('JobDetailPanel', () => {
         isUnavailable
         onRetry={vi.fn()}
         onClose={vi.fn()}
-        isAuthenticated={false}
-        onRequireAuthForApply={vi.fn()}
       />
     );
 

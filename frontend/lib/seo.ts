@@ -5,8 +5,8 @@
  * view through query parameters (`?company=google&page=3`). Those variants
  * are useful to visitors but would explode into effectively infinite
  * duplicate URLs for crawlers, so only the clean first page is indexable.
- * Every other variant canonicalises to the clean homepage and is marked
- * `noindex, follow` so crawlers still traverse its links.
+ * Every other variant is marked `noindex, follow` so crawlers still traverse
+ * its links.
  */
 
 import type { Metadata } from 'next';
@@ -29,7 +29,9 @@ export const OG_IMAGE_ALT = 'InternNexus — Search internships and entry-level 
 export const OG_IMAGE_WIDTH = 1200;
 export const OG_IMAGE_HEIGHT = 630;
 
-export function siteOpenGraphImage(): NonNullable<NonNullable<Metadata['openGraph']>['images']> {
+type OpenGraphImages = NonNullable<NonNullable<Metadata['openGraph']>['images']>;
+
+export function siteOpenGraphImage(): OpenGraphImages {
   return [
     {
       url: OG_IMAGE_URL,
@@ -69,51 +71,62 @@ export function hasActiveHomeFilters(searchParams: Record<string, string | undef
 /**
  * Build the homepage metadata for a given set of search parameters.
  *
- * When filters are active the canonical still points at the clean homepage
- * (consolidating signals) and the page is kept out of the index. On the clean
- * homepage `robots` is omitted so the site-wide default applies.
+ * Filtered and paginated variants are `noindex, follow` and deliberately carry
+ * NO canonical: a canonical to the clean homepage would contradict the noindex
+ * (one says "consolidate into that page", the other "drop this page"). Only
+ * the clean homepage declares its canonical; there `robots` is omitted so the
+ * site-wide default applies.
  */
 export function homeMetadata(
   searchParams: Record<string, string | undefined>,
   baseUrl: string
 ): Metadata {
-  const filtered = hasActiveHomeFilters(searchParams);
+  if (hasActiveHomeFilters(searchParams)) {
+    return { robots: { index: false, follow: true } };
+  }
+  return { alternates: { canonical: baseUrl } };
+}
 
-  return {
-    alternates: {
-      canonical: baseUrl,
-    },
-    ...(filtered ? { robots: { index: false, follow: true } } : {}),
-  };
+/** Title/description suffix for hub pages beyond the first. */
+export function hubPageSuffix(page: number): string {
+  return page > 1 ? ` \u2013 Page ${page}` : '';
 }
 
 /**
  * Metadata for hub pages (company and category listings).
  *
- * The clean first page is indexable; deeper pages are `noindex, follow` with
- * the canonical pinned to page 1, mirroring the homepage's treatment of
- * paginated variants.
+ * Every page is indexable and self-canonical: page 1 is the clean path, page
+ * N is `?page=N`. Deeper pages get a "Page N" title/description suffix so they
+ * are not duplicates of page 1 in the index.
  */
 export function hubMetadata(
   hubPath: string,
   page: number,
   title: string,
-  description: string
+  description: string,
+  /** Social card; pass `pageOpenGraphImage(...)` for a hub-specific one. */
+  images: OpenGraphImages = siteOpenGraphImage()
 ): Metadata {
-  const canonical = page > 1 ? `${hubPath}?page=1` : hubPath;
+  const url = `${BASE_URL}${page > 1 ? `${hubPath}?page=${page}` : hubPath}`;
+  const pagedTitle = `${title}${hubPageSuffix(page)}`;
+  const pagedDescription = `${description}${page > 1 ? ` Page ${page}.` : ''}`;
 
   return {
-    title,
-    description,
-    alternates: {
-      canonical: `${BASE_URL}${canonical}`,
-    },
+    title: pagedTitle,
+    description: pagedDescription,
+    alternates: { canonical: url },
     openGraph: {
-      title,
-      description,
-      url: `${BASE_URL}${canonical}`,
-      images: siteOpenGraphImage(),
+      title: pagedTitle,
+      description: pagedDescription,
+      url,
+      images,
     },
-    ...(page > 1 ? { robots: { index: false, follow: true } } : {}),
+    // Without this the root layout's Twitter card (site-wide title) applies.
+    twitter: {
+      card: 'summary_large_image',
+      title: pagedTitle,
+      description: pagedDescription,
+      images,
+    },
   };
 }

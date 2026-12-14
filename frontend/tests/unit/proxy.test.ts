@@ -56,6 +56,17 @@ describe('proxy CSP', () => {
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");
   });
+
+  it('allows AdSense frames and connections without widening default-src', () => {
+    const csp = buildCsp('n');
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toMatch(/frame-src [^;]*https:\/\/googleads\.g\.doubleclick\.net/);
+    expect(csp).toMatch(/frame-src [^;]*https:\/\/tpc\.googlesyndication\.com/);
+    // Same-origin frames keep working now that frame-src no longer falls back to default-src.
+    expect(csp).toMatch(/frame-src 'self' /);
+    expect(csp).toMatch(/connect-src [^;]*https:\/\/pagead2\.googlesyndication\.com/);
+    expect(csp).toMatch(/script-src [^;]*https:\/\/\*\.adtrafficquality\.google/);
+  });
 });
 
 describe('proxy maintenance gate', () => {
@@ -63,13 +74,59 @@ describe('proxy maintenance gate', () => {
     getMaintenanceStatus.mockReset();
   });
 
-  it('rewrites public pages to /maintenance with 503 when enabled', async () => {
+  it('serves a real 503 HTML page (no rewrite) when enabled', async () => {
     getMaintenanceStatus.mockResolvedValue({ enabled: true, message: 'Migrating' });
     const response = await run('/jobs');
     expect(response.status).toBe(503);
+    expect(response.headers.get('Content-Type')).toContain('text/html');
     expect(response.headers.get('Retry-After')).toBe('300');
-    expect(response.headers.get('x-middleware-rewrite')).toContain('/maintenance');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
     expect(response.headers.get('Content-Security-Policy')).toBeTruthy();
+    const html = await response.text();
+    expect(html).toContain('Migrating');
+    expect(html).toContain('/api/auth/signin');
+    expect(html).toContain('Admin sign-in');
+    expect(html.toLowerCase()).not.toContain('noindex');
+    expect(html).not.toContain('<script');
+  });
+
+  it('escapes the admin-supplied message and keeps newlines', async () => {
+    getMaintenanceStatus.mockResolvedValue({
+      enabled: true,
+      message: '<img src=x onerror=alert(1)> & "q"\nline two',
+    });
+    const html = await (await run('/jobs')).text();
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;\nline two');
+    expect(html).toContain('white-space:pre-line');
+  });
+
+  it('falls back to a default message', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    expect(await (await run('/jobs')).text()).toContain('scheduled maintenance');
+  });
+
+  it.each([
+    '/robots.txt',
+    '/sitemap-index.xml',
+    '/sitemap/0.xml',
+    '/og',
+    '/manifest.webmanifest',
+    '/ads.txt',
+    '/sitemap/hubs.xml',
+    '/icon/192',
+    '/apple-icon',
+  ])('keeps %s reachable during maintenance', async (path) => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    const response = await run(path);
+    expect(response.status).toBe(200);
+    expect(getMaintenanceStatus).not.toHaveBeenCalled();
+  });
+
+  it('still gates lookalike paths', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
+    expect((await run('/iconography')).status).toBe(503);
   });
 
   it('passes through when disabled', async () => {
@@ -134,7 +191,7 @@ describe('proxy admin preview during maintenance', () => {
   it('still shows the maintenance page to signed-in non-admins', async () => {
     const response = await run('/jobs', true);
     expect(response.status).toBe(503);
-    expect(response.headers.get('x-middleware-rewrite')).toContain('/maintenance');
+    expect(await response.text()).toContain('Down for maintenance');
   });
 
   it('does not ask the backend about signed-out visitors', async () => {

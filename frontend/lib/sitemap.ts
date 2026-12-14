@@ -12,7 +12,7 @@ import { categorySlug, companySlug } from './hub-slugs';
 /** The sitemap protocol caps a single file at 50,000 URLs. */
 export const URLS_PER_SITEMAP = 50000;
 
-/** Static, non-job pages. Always emitted in chunk 0. */
+/** Static pages plus hub pages; all of it goes in the `hubs` sitemap. */
 export function buildStaticRoutes(
   baseUrl: string,
   hubs: { companies: string[]; categories: string[] } = { companies: [], categories: [] }
@@ -73,37 +73,55 @@ export function buildStaticRoutes(
   return routes;
 }
 
+/** Id of the sitemap holding the static pages and every hub page. */
+export const HUBS_SITEMAP_ID = 'hubs';
+
 /**
- * Number of chunks needed to cover every job plus the static pages.
- *
- * Static pages share chunk 0 with jobs, and that shared budget is what keeps
- * every file at or under the 50,000-URL protocol limit. Counting them here is
- * why `total` alone would under-estimate and push chunk 0 over.
+ * Number of job sitemaps needed for `total` jobs. Zero jobs means zero job
+ * sitemaps: the hubs sitemap always exists, so the set is never empty.
  */
-export function sitemapChunkCount(total: number, staticCount = 0): number {
-  if (!Number.isFinite(total) || total <= 0) return 1;
-  return Math.ceil((total + staticCount) / URLS_PER_SITEMAP);
+export function jobChunkCount(total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.ceil(total / URLS_PER_SITEMAP);
 }
 
 /**
- * Job slice for one chunk.
+ * Every sitemap id, in order: `hubs`, then `0..n-1` for job chunks.
  *
- * Chunk 0 spends part of its budget on the static pages, so it takes fewer
- * jobs and starts at offset 0. Later chunks start after the static-shifted
- * boundary. The two halves must agree or a chunk will straddle another's
- * range, duplicating some jobs and dropping others.
+ * The single source of truth. `generateSitemaps`, the sitemap index and
+ * robots.txt all derive from this, so they cannot advertise different sets.
+ * Job chunks are independent of the hubs sitemap: chunk k is always jobs
+ * [k * 50,000, (k + 1) * 50,000).
  */
-export function sitemapChunkSlice(id: number, staticCount = 0): { offset: number; limit: number } {
-  if (id <= 0) {
-    return { offset: 0, limit: URLS_PER_SITEMAP - staticCount };
-  }
-  return { offset: id * URLS_PER_SITEMAP - staticCount, limit: URLS_PER_SITEMAP };
+export function sitemapIds(total: number): string[] {
+  return [HUBS_SITEMAP_ID, ...Array.from({ length: jobChunkCount(total) }, (_, k) => String(k))];
 }
 
-/** Public URLs of every generated chunk, for robots.txt to advertise. */
-export function sitemapChunkUrls(total: number, baseUrl: string, staticCount = 0): string[] {
-  return Array.from(
-    { length: sitemapChunkCount(total, staticCount) },
-    (_, id) => `${baseUrl}/sitemap/${id}.xml`
-  );
+/** Public URL of every sitemap, for the index and robots.txt. */
+export function sitemapUrls(total: number, baseUrl: string): string[] {
+  return sitemapIds(total).map((id) => `${baseUrl}/sitemap/${id}.xml`);
+}
+
+/**
+ * What one sitemap id contains: the hubs sitemap, or a job slice. Null for an
+ * id that `sitemapIds` could never produce.
+ */
+export function resolveSitemapId(
+  id: string
+): { kind: 'hubs' } | { kind: 'jobs'; offset: number; limit: number } | null {
+  if (id === HUBS_SITEMAP_ID) return { kind: 'hubs' };
+  if (!/^\d+$/.test(id)) return null;
+  const chunk = Number(id);
+  if (!Number.isSafeInteger(chunk)) return null;
+  return { kind: 'jobs', offset: chunk * URLS_PER_SITEMAP, limit: URLS_PER_SITEMAP };
+}
+
+/**
+ * Keep the hubs sitemap within the protocol limit. Static pages come first in
+ * `routes`, so truncation only ever drops the tail of the hub pages. Reaching
+ * 50,000 distinct companies and categories is not expected; splitting the
+ * hubs sitemap would be the next step if it happens.
+ */
+export function capSitemapEntries<T>(routes: T[]): T[] {
+  return routes.length > URLS_PER_SITEMAP ? routes.slice(0, URLS_PER_SITEMAP) : routes;
 }

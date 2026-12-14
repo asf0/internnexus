@@ -5,9 +5,10 @@ import dynamic from 'next/dynamic';
 import { markApplied, saveJob, unsaveJob } from '@/app/actions/user';
 import Pagination from '@/components/ui/Pagination';
 import { Alert, Button, Toast } from '@/components/ui';
-import { DEFAULT_PAGE_SIZE, SESSION_STORAGE_KEYS } from '@/lib/constants';
+import { DEFAULT_PAGE_SIZE } from '@/lib/constants';
 import { JobDetailPanelContainer } from './JobDetailPanelContainer';
 import { JobCard } from './JobCard';
+import { SignInPrompt } from './SignInPrompt';
 import { useJobList } from './useJobList';
 import { SHOW_JOB_COUNT } from '@/lib/config';
 import type { JobSummary } from '@/lib/types/job';
@@ -134,18 +135,16 @@ export default function JobList({
     appliedJobIds,
     pendingSaveJobIds,
     pendingAppliedJobIds,
-    isAuthModalOpen,
+    isSignInPromptOpen,
     saveAuthModalOpen,
     actionToast,
     pendingAppliedConfirmJobId,
     pendingSaveJobId,
     pendingSaveState,
-    setIsAuthModalOpen,
+    dismissSignInPrompt,
     setSaveAuthModalOpen,
     setPendingSaveJobId,
     setPendingSaveState,
-    setPendingApplyUrl,
-    setPendingApplyJobId,
     setSavedJobIds,
     setAppliedJobIds,
     setPendingAppliedConfirmJobId,
@@ -155,8 +154,6 @@ export default function JobList({
     handleClose,
     handleToggleSave,
     handleToggleApplied,
-    handleRequireAuthForApply,
-    handleApplyAfterAuth,
     handleApply,
     buildPageUrl,
   } = useJobList({
@@ -251,8 +248,6 @@ export default function JobList({
             isUnavailable={isJobUnavailable}
             onRetry={retryJobDetail}
             onClose={handleClose}
-            isAuthenticated={isAuthenticated}
-            onRequireAuthForApply={handleRequireAuthForApply}
             isApplied={selectedJob ? appliedJobIds.has(selectedJob.id) : false}
             isAppliedPending={selectedJob ? pendingAppliedJobIds.has(selectedJob.id) : false}
             onToggleApplied={(shouldApply) => {
@@ -264,21 +259,7 @@ export default function JobList({
         )}
       </div>
 
-      {isAuthModalOpen && (
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => {
-            setIsAuthModalOpen(false);
-            setPendingApplyUrl(null);
-            setPendingApplyJobId(null);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_URL);
-            sessionStorage.removeItem(SESSION_STORAGE_KEYS.PENDING_APPLY_JOB_ID);
-          }}
-          defaultMode="login"
-          onAuthSuccess={handleApplyAfterAuth}
-          intent="apply"
-        />
-      )}
+      {isSignInPromptOpen && !isAuthenticated && <SignInPrompt onDismiss={dismissSignInPrompt} />}
 
       {actionToast && (
         <Toast

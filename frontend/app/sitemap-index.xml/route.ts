@@ -1,41 +1,35 @@
-import { fetchCompanies, fetchCategories, fetchSitemapJobIds } from '@/lib/api';
+import { fetchSitemapJobIds } from '@/lib/api';
 import { BASE_URL } from '@/lib/config';
-import { buildStaticRoutes, sitemapChunkCount } from '@/lib/sitemap';
-import { categorySlug, companySlug } from '@/lib/hub-slugs';
+import { sitemapUrls } from '@/lib/sitemap';
 
-// Match the per-chunk sitemap's daily cadence; this file is tiny.
-export const revalidate = 86400;
+// Same short window as robots.txt, not the sitemaps' 24h: `docker build` has
+// no backend, so this route is prerendered with the 0-jobs fallback and would
+// otherwise advertise no job chunks for a day after every deploy. It is one
+// count query, so revalidating every few minutes costs nothing.
+export const revalidate = 300;
 
 /**
- * Sitemap index for the chunked sitemaps published by `app/sitemap.ts`.
+ * Sitemap index for the sitemaps published by `app/sitemap.ts`.
  *
- * `generateSitemaps` serves chunks at `/sitemap/{id}.xml`, which leaves no
+ * `generateSitemaps` serves them at `/sitemap/{id}.xml`, which leaves no
  * `/sitemap.xml` for crawlers to guess at. `app/sitemap.xml` is reserved by
  * Next's metadata loader, so this index lives at `/sitemap-index.xml` and is
  * advertised from robots.txt.
+ *
+ * Entries carry no `<lastmod>` (optional in the protocol): a regeneration
+ * timestamp would claim every sitemap changed on every run, and a truthful
+ * per-sitemap value would need an extra query per chunk.
  */
 export async function GET(): Promise<Response> {
-  // On failure fall back to one chunk, the always-present chunk 0. The next
-  // revalidation lists the rest once the backend is reachable.
-  const [total, companies, categories] = await Promise.all([
-    fetchSitemapJobIds({ limit: 0 })
-      .then((r) => r.total)
-      .catch(() => 0),
-    fetchCompanies().catch(() => [] as string[]),
-    fetchCategories().catch(() => [] as string[]),
-  ]);
+  // On failure fall back to 0 jobs, leaving the always-present hubs sitemap.
+  // The next revalidation lists the rest once the backend is reachable.
+  const total = await fetchSitemapJobIds({ limit: 0 })
+    .then((r) => r.total)
+    .catch(() => 0);
 
-  const staticCount = buildStaticRoutes(BASE_URL, {
-    companies: companies.map(companySlug),
-    categories: categories.map(categorySlug),
-  }).length;
-
-  const lastmod = new Date().toISOString();
-  const entries = Array.from(
-    { length: sitemapChunkCount(total, staticCount) },
-    (_, id) =>
-      `  <sitemap>\n    <loc>${BASE_URL}/sitemap/${id}.xml</loc>\n    <lastmod>${lastmod}</lastmod>\n  </sitemap>`
-  ).join('\n');
+  const entries = sitemapUrls(total, BASE_URL)
+    .map((loc) => `  <sitemap>\n    <loc>${loc}</loc>\n  </sitemap>`)
+    .join('\n');
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

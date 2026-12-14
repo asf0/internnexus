@@ -1,4 +1,5 @@
 import type { MetadataRoute } from 'next';
+import { APP_ICONS, iconUrl } from '@/lib/manifest-icons';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -11,11 +12,12 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: '#0f172a',
     theme_color: '#2563eb',
     icons: [
-      {
-        src: '/icon',
-        sizes: '32x32',
+      ...APP_ICONS.map((spec) => ({
+        src: iconUrl(spec),
+        sizes: `${spec.size}x${spec.size}`,
         type: 'image/png',
-      },
+        ...(spec.maskable ? { purpose: 'maskable' as const } : {}),
+      })),
       {
         src: '/apple-icon',
         sizes: '180x180',

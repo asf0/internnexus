@@ -1,52 +1,79 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
-import { fetchCompanies, fetchJobs } from '@/lib/api';
+import { headers } from 'next/headers';
+import { notFound, permanentRedirect } from 'next/navigation';
+import { fetchCompanies } from '@/lib/api';
+import { BASE_URL } from '@/lib/config';
 import { hubMetadata } from '@/lib/seo';
-import { companySlug, fromHubSlug } from '@/lib/hub-slugs';
+import { pageOpenGraphImage } from '@/lib/og-image';
+import { loadHub } from '@/lib/hub-data';
+import { buildCompanyHubSection, parseHubPage } from '@/lib/hub-content';
+import { breadcrumbListJsonLd } from '@/lib/structured-data';
+import { toSafeJsonLd } from '@/lib/security/jsonld';
+import { HubSections } from '@/components/hubs/HubSections';
+import { categorySlug, companySlug, fromHubSlug } from '@/lib/hub-slugs';
 
 interface CompanyHubPageProps {
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ page?: string }>;
 }
 
-const JOBS_PER_PAGE = 20;
-
-export async function generateMetadata({ params }: CompanyHubPageProps): Promise<Metadata> {
+// Resolve the request once for both generateMetadata and the page (loadHub is
+// request-memoised). `?page=1` redirects to the clean URL; malformed or
+// out-of-range pages 404 so every indexable URL is a real, unique page.
+async function resolveHub({ params, searchParams }: CompanyHubPageProps) {
   const { slug } = await params;
-  const companies = await fetchCompanies();
-  const company = fromHubSlug(slug, companies);
-  if (!company) {
-    return { title: 'Company not found' };
-  }
+  const parsed = parseHubPage((await searchParams).page);
+  if (parsed.status === 'invalid') notFound();
+
+  const company = fromHubSlug(slug, await fetchCompanies());
+  if (!company) notFound();
+
+  const hubPath = `/companies/${companySlug(company)}`;
+  if (parsed.status === 'clean') permanentRedirect(hubPath);
+
+  const page = parsed.page;
+  const data = await loadHub('company', company, page);
+  if (page > data.totalPages) notFound();
+  return { company, hubPath, page, data };
+}
+
+export async function generateMetadata(props: CompanyHubPageProps): Promise<Metadata> {
+  const { company, hubPath, page } = await resolveHub(props);
 
   return hubMetadata(
-    `/companies/${companySlug(company)}`,
-    1,
+    hubPath,
+    page,
     `${company} internships & entry-level jobs`,
-    `Current internships and entry-level openings at ${company}, aggregated from its official careers site.`
+    `Current internships and entry-level openings at ${company}, aggregated from its official careers site.`,
+    pageOpenGraphImage({ title: company, subtitle: 'Internships & entry-level jobs' })
   );
 }
 
-export default async function CompanyHubPage({ params, searchParams }: CompanyHubPageProps) {
-  const { slug } = await params;
-  const { page: pageParam } = await searchParams;
-  const parsedPage = Number.parseInt(pageParam || '1', 10);
-  const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
-
-  const companies = await fetchCompanies();
-  const company = fromHubSlug(slug, companies);
-  if (!company) {
-    notFound();
-  }
-
-  // fetchJobs is no-store; the hub leans on the backend's own listing cache,
-  // so a modest per-request cost is accepted for always-fresh totals.
-  const data = await fetchJobs({ company, page, page_size: JOBS_PER_PAGE });
-  const totalPages = Math.max(1, Math.ceil(data.total / JOBS_PER_PAGE));
+export default async function CompanyHubPage(props: CompanyHubPageProps) {
+  const { company, hubPath, page, data: hub } = await resolveHub(props);
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
+  const data = hub.list;
+  const totalPages = hub.totalPages;
+  const section = buildCompanyHubSection(company, {
+    total: data.total,
+    sample: hub.sample,
+    locations: hub.locations,
+  });
+  const breadcrumbs = breadcrumbListJsonLd([
+    { name: 'Jobs', url: `${BASE_URL}/` },
+    { name: 'Companies', url: `${BASE_URL}/companies` },
+    { name: company, url: `${BASE_URL}${hubPath}` },
+  ]);
 
   return (
     <div className="space-y-6">
+      <script
+        suppressHydrationWarning
+        nonce={nonce}
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: toSafeJsonLd(breadcrumbs) }}
+      />
       <nav aria-label="Breadcrumb" className="text-sm">
         <ol className="flex flex-wrap items-center gap-1">
           <li>
@@ -68,6 +95,12 @@ export default async function CompanyHubPage({ params, searchParams }: CompanyHu
               Companies
             </Link>
           </li>
+          <li aria-hidden="true" className="text-foreground-muted">
+            /
+          </li>
+          <li aria-current="page" className="text-foreground-muted">
+            {company}
+          </li>
         </ol>
       </nav>
 
@@ -76,6 +109,7 @@ export default async function CompanyHubPage({ params, searchParams }: CompanyHu
         <p className="text-foreground-secondary text-sm">
           {data.total} current {data.total === 1 ? 'opening' : 'openings'}
         </p>
+        {section && <p className="text-foreground-secondary max-w-3xl text-sm">{section.intro}</p>}
       </header>
 
       <ul className="space-y-3">
@@ -96,7 +130,7 @@ export default async function CompanyHubPage({ params, searchParams }: CompanyHu
         <nav aria-label="Pagination" className="flex items-center gap-4">
           {page > 1 && (
             <Link
-              href={`/companies/${slug}?page=${page - 1}`}
+              href={page - 1 > 1 ? `${hubPath}?page=${page - 1}` : hubPath}
               className="text-foreground-secondary hover:text-foreground text-sm underline-offset-4 hover:underline"
             >
               ← Previous
@@ -107,13 +141,21 @@ export default async function CompanyHubPage({ params, searchParams }: CompanyHu
           </span>
           {page < totalPages && (
             <Link
-              href={`/companies/${slug}?page=${page + 1}`}
+              href={`${hubPath}?page=${page + 1}`}
               className="text-foreground-secondary hover:text-foreground text-sm underline-offset-4 hover:underline"
             >
               Next →
             </Link>
           )}
         </nav>
+      )}
+
+      {section && (
+        <HubSections
+          section={section}
+          relatedHeading="Roles by category"
+          relatedHref={(value) => `/categories/${categorySlug(value)}`}
+        />
       )}
     </div>
   );

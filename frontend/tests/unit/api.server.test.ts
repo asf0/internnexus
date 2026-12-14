@@ -7,7 +7,11 @@ import {
   requestBackend,
   backendFetch,
   BackendError,
+  getClientForwardHeaders,
 } from '@/lib/api.server';
+import { headers } from 'next/headers';
+
+vi.mock('next/headers', () => ({ headers: vi.fn() }));
 
 vi.mock('@/lib/auth.server', () => ({
   getBackendToken: vi.fn(),
@@ -188,5 +192,30 @@ describe('api.server helpers', () => {
         expect.objectContaining({ headers: { Authorization: 'Bearer token' } })
       );
     });
+  });
+});
+
+describe('getClientForwardHeaders', () => {
+  const withHeaders = (init: Record<string, string>) =>
+    vi.mocked(headers).mockResolvedValue(new Headers(init) as never);
+
+  it('forwards a valid CF-Connecting-IP and the user agent', async () => {
+    withHeaders({ 'cf-connecting-ip': '198.51.100.9', 'user-agent': 'UA/1' });
+    await expect(getClientForwardHeaders()).resolves.toEqual({
+      'CF-Connecting-IP': '198.51.100.9',
+      'User-Agent': 'UA/1',
+    });
+  });
+
+  it('ignores X-Forwarded-For and malformed CF-Connecting-IP values', async () => {
+    withHeaders({ 'x-forwarded-for': '203.0.113.5', 'cf-connecting-ip': 'not-an-ip' });
+    await expect(getClientForwardHeaders()).resolves.toEqual({});
+  });
+
+  it('accepts IPv6 and truncates long user agents', async () => {
+    withHeaders({ 'cf-connecting-ip': '2001:db8::1', 'user-agent': 'a'.repeat(900) });
+    const out = await getClientForwardHeaders();
+    expect(out['CF-Connecting-IP']).toBe('2001:db8::1');
+    expect(out['User-Agent']).toHaveLength(500);
   });
 });

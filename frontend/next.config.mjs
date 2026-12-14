@@ -19,6 +19,7 @@ const allowedDevOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
 
 const nextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   output: 'standalone',
   // Cloudflare's edge compresses responses. Next's own gzip streams produced
   // the repeated `MaxListenersExceededWarning: 11 drain listeners added to

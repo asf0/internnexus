@@ -2,7 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { BASE_URL } from '@/lib/config';
-import { siteOpenGraphImage } from '@/lib/seo';
+import { pageOpenGraphImage } from '@/lib/og-image';
+import { buildJobMetaDescription } from '@/lib/meta-description';
+import { breadcrumbListJsonLd } from '@/lib/structured-data';
 import { fetchPublicJobDetail, fetchRelatedJobs } from '@/lib/public-job-detail';
 import { Badge } from '@/components/ui';
 import { ApplyButtonWithSession, RelatedJobs } from '@/components/jobs';
@@ -11,7 +13,7 @@ import { formatCategoryLabel } from '@/lib/utils';
 import { headers } from 'next/headers';
 import { toSafeJsonLd } from '@/lib/security/jsonld';
 import { cache } from 'react';
-import { jobPostingEmploymentType, jobPostingValidThrough } from '@/lib/job-posting-schema';
+import { buildJobPostingJsonLd } from '@/lib/job-posting-schema';
 import { companySlug, categorySlug } from '@/lib/hub-slugs';
 
 interface JobPageProps {
@@ -23,17 +25,6 @@ interface JobPageProps {
 const getJob = cache(fetchPublicJobDetail);
 const getRelated = cache(fetchRelatedJobs);
 
-function stripHtmlTags(value: string): string {
-  let plainText = '';
-  let insideTag = false;
-  for (const character of value) {
-    if (character === '<') insideTag = true;
-    else if (character === '>') insideTag = false;
-    else if (!insideTag) plainText += character;
-  }
-  return plainText;
-}
-
 export async function generateMetadata({ params }: JobPageProps): Promise<Metadata> {
   const { id } = await params;
   const job = await getJob(id);
@@ -44,27 +35,38 @@ export async function generateMetadata({ params }: JobPageProps): Promise<Metada
     };
   }
 
-  // Strip HTML tags for plain text meta description
-  const cleanDescription = stripHtmlTags(job.description_html);
+  const title = `${job.title} at ${job.company}`;
+  const description = buildJobMetaDescription({
+    title: job.title,
+    company: job.company,
+    location: job.location,
+    typeLabel: job.job_type ? JOB_TYPE_LABEL_MAP[job.job_type] || job.job_type : null,
+    modeLabel: job.work_mode ? WORK_MODE_LABEL_MAP[job.work_mode] || job.work_mode : null,
+    descriptionHtml: job.description_html,
+  });
+  const images = pageOpenGraphImage({
+    title: job.title,
+    subtitle: [job.company, job.location].filter(Boolean).join(' · '),
+  });
 
   return {
-    title: `${job.title} at ${job.company}`,
-    description: cleanDescription.slice(0, 140),
+    title,
+    description,
     alternates: {
       canonical: `${BASE_URL}/jobs/${id}`,
     },
     openGraph: {
       type: 'article',
       url: `${BASE_URL}/jobs/${id}`,
-      title: `${job.title} at ${job.company}`,
-      description: cleanDescription.slice(0, 140),
-      images: siteOpenGraphImage(),
+      title,
+      description,
+      images,
     },
     twitter: {
       card: 'summary_large_image',
-      title: `${job.title} at ${job.company}`,
-      description: cleanDescription.slice(0, 140),
-      images: siteOpenGraphImage(),
+      title,
+      description,
+      images,
     },
   };
 }
@@ -80,45 +82,36 @@ export default async function JobDetailPage({ params }: Readonly<JobPageProps>) 
 
   const related = await getRelated(id);
 
-  const cleanDescription = stripHtmlTags(job.description_html);
-
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'JobPosting',
-    title: job.title,
-    hiringOrganization: {
-      '@type': 'Organization',
-      name: job.company,
-    },
-    jobLocation: {
-      '@type': 'Place',
-      address: {
-        '@type': 'PostalAddress',
-        addressLocality: job.city || job.location,
-        addressRegion: job.state,
-        addressCountry: job.country || 'US',
-      },
-    },
-    datePosted: job.posted_at,
-    validThrough: jobPostingValidThrough(job.posted_at),
-    description: cleanDescription,
-    employmentType: jobPostingEmploymentType(job.job_type),
-    identifier: {
-      '@type': 'PropertyValue',
-      name: job.source,
-      value: job.id,
-    },
-    directApply: true,
-    url: `${BASE_URL}/jobs/${job.id}`,
-  };
+  const jsonLd = buildJobPostingJsonLd(job);
+  const breadcrumbJsonLd = breadcrumbListJsonLd([
+    { name: 'Jobs', url: BASE_URL },
+    { name: job.company, url: `${BASE_URL}/companies/${companySlug(job.company)}` },
+    ...(job.job_category
+      ? [
+          {
+            name: formatCategoryLabel(job.job_category),
+            url: `${BASE_URL}/categories/${categorySlug(job.job_category)}`,
+          },
+        ]
+      : []),
+    { name: job.title },
+  ]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
+      {jsonLd && (
+        <script
+          suppressHydrationWarning
+          nonce={nonce}
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: toSafeJsonLd(jsonLd) }}
+        />
+      )}
       <script
         suppressHydrationWarning
         nonce={nonce}
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: toSafeJsonLd(jsonLd) }}
+        dangerouslySetInnerHTML={{ __html: toSafeJsonLd(breadcrumbJsonLd) }}
       />
 
       <nav aria-label="Breadcrumb" className="text-sm">

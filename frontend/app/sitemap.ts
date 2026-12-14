@@ -1,7 +1,8 @@
 import { MetadataRoute } from 'next';
+import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { fetchCompanies, fetchCategories, fetchSitemapJobIds } from '../lib/api';
 import { BASE_URL } from '../lib/config';
-import { buildStaticRoutes, sitemapChunkCount, sitemapChunkSlice } from '../lib/sitemap';
+import { buildStaticRoutes, capSitemapEntries, resolveSitemapId, sitemapIds } from '../lib/sitemap';
 import { categorySlug, companySlug } from '../lib/hub-slugs';
 
 // Sitemaps are regenerated once a day rather than on every crawler hit. The
@@ -14,35 +15,38 @@ export const revalidate = 86400;
 // image build without a backend; see the fallback in generateSitemaps.
 export const dynamicParams = true;
 
-// Facet fetches return [] on backend failure, so the hub portion of chunk 0
-// degrades to the static pages alone instead of failing the whole sitemap.
-const STATIC_ROUTES = buildStaticRoutes(BASE_URL);
-
-export async function generateSitemaps(): Promise<{ id: number }[]> {
+// Layout: `hubs` holds the static pages and every company/category hub; job
+// chunks `0..n-1` hold exactly 50,000 jobs each, independent of the hubs. The
+// id list itself comes from sitemapIds, shared with the index and robots.txt.
+export async function generateSitemaps(): Promise<{ id: string }[]> {
   try {
     // limit=0 asks the backend for the count alone, skipping the id query.
     const { total } = await fetchSitemapJobIds({ limit: 0 });
-    return Array.from({ length: sitemapChunkCount(total, STATIC_ROUTES.length) }, (_, id) => ({
-      id,
-    }));
-  } catch {
+    return sitemapIds(total).map((id) => ({ id }));
+  } catch (error) {
     // `next build` runs inside `docker build`, where the backend container is
-    // not on the network. Prerendering nothing keeps the build green;
-    // dynamicParams then generates each chunk on its first request instead.
-    return [];
+    // not on the network. Prerendering nothing keeps the build green, and
+    // every sitemap (hubs included) is generated on its first request via
+    // dynamicParams. Prerendering the hubs sitemap here instead would bake a
+    // hub-less copy into each image and serve it for a full revalidate window
+    // after every deploy.
+    if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD) return [];
+    // At runtime Next calls this on every request and regeneration, and 404s
+    // (then caches the 404 for the revalidate window) any id missing from the
+    // list. Failing instead keeps the previous good copy during revalidation,
+    // e.g. while the backend is down mid-migration under maintenance mode.
+    throw error;
   }
 }
 
 export default async function sitemap(props: {
   id: Promise<string>;
 }): Promise<MetadataRoute.Sitemap> {
-  const id = Number(await props.id);
-  // Chunk 0 also carries the static pages, so it fetches fewer jobs and the
-  // remaining chunks are offset past that shared budget. See sitemapChunkSlice.
-  const { offset, limit } = sitemapChunkSlice(id, STATIC_ROUTES.length);
+  const target = resolveSitemapId(await props.id);
+  if (!target) return [];
 
-  if (id !== 0) {
-    const { items } = await fetchSitemapJobIds({ limit, offset });
+  if (target.kind === 'jobs') {
+    const { items } = await fetchSitemapJobIds({ limit: target.limit, offset: target.offset });
     return items.map((job) => ({
       url: `${BASE_URL}/jobs/${job.id}`,
       // The job's own posting date, not `new Date()`. Stamping today onto every
@@ -54,27 +58,25 @@ export default async function sitemap(props: {
     }));
   }
 
-  // Facet fetches resolve to [] on any failure, connection refused included,
-  // so chunk 0 always publishes: the hub URLs drop out and return once the
-  // backend is reachable again.
-  const [{ items }, companies, categories] = await Promise.all([
-    fetchSitemapJobIds({ limit, offset }),
-    fetchCompanies().catch(() => [] as string[]),
-    fetchCategories().catch(() => [] as string[]),
+  // The facet fetches resolve to [] on a backend error response, which is
+  // indistinguishable from "no hubs". This sitemap is cached for a day, so a
+  // hub-less copy rendered during a backend hiccup (or mid-migration while
+  // maintenance mode is on, when crawlers can still reach sitemaps) would
+  // stick. When jobs exist but either facet came back empty, fail instead: during
+  // revalidation Next keeps serving the previous good copy.
+  const [companies, categories, jobTotal] = await Promise.all([
+    fetchCompanies(),
+    fetchCategories(),
+    fetchSitemapJobIds({ limit: 0 }).then((r) => r.total),
   ]);
+  if (jobTotal > 0 && (companies.length === 0 || categories.length === 0)) {
+    throw new Error('Hub sitemap: backend returned no companies or categories while jobs exist');
+  }
 
-  const jobUrls: MetadataRoute.Sitemap = items.map((job) => ({
-    url: `${BASE_URL}/jobs/${job.id}`,
-    lastModified: job.posted_at ? new Date(job.posted_at) : undefined,
-    changeFrequency: 'weekly',
-    priority: 0.8,
-  }));
-
-  return [
-    ...buildStaticRoutes(BASE_URL, {
+  return capSitemapEntries(
+    buildStaticRoutes(BASE_URL, {
       companies: companies.map(companySlug),
       categories: categories.map(categorySlug),
-    }),
-    ...jobUrls,
-  ];
+    })
+  );
 }

@@ -16,34 +16,22 @@ interface AuthModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly defaultMode?: 'login' | 'register';
-  readonly onAuthSuccess?: (applyWindow?: Window | null) => void;
-  readonly intent?: 'default' | 'apply';
+  readonly onAuthSuccess?: () => void;
   readonly callbackUrl?: string;
 }
 
 type AuthMode = 'login' | 'register';
 
-function getAuthCopy(mode: AuthMode, isApplyIntent: boolean) {
-  const subtitle = isApplyIntent
-    ? 'We will open the job application in a new tab right after sign in.'
-    : 'Sign in to continue your job search';
-  const continuation = isApplyIntent ? ' and continue' : '';
+function getAuthCopy(mode: AuthMode) {
+  const subtitle = 'Sign in to continue your job search';
 
   if (!ENABLE_CREDENTIAL_AUTH) {
-    return { title: isApplyIntent ? 'Sign in to apply' : 'Welcome to InternNexus', subtitle };
+    return { title: 'Welcome to InternNexus', subtitle };
   }
   if (mode === 'login') {
-    return {
-      title: isApplyIntent ? 'Sign in to apply' : 'Welcome to InternNexus',
-      subtitle,
-      submitLabel: `Sign in${continuation}`,
-    };
+    return { title: 'Welcome to InternNexus', subtitle, submitLabel: 'Sign in' };
   }
-  return {
-    title: isApplyIntent ? 'Create an account to apply' : 'Create your account',
-    subtitle,
-    submitLabel: `Create account${continuation}`,
-  };
+  return { title: 'Create your account', subtitle, submitLabel: 'Create account' };
 }
 
 async function loadOAuthProviders(): Promise<OAuthProviderName[]> {
@@ -58,7 +46,6 @@ export default function AuthModal({
   onClose,
   defaultMode = 'login',
   onAuthSuccess,
-  intent = 'default',
   callbackUrl,
 }: AuthModalProps) {
   const [mode, setMode] = useState<AuthMode>(defaultMode);
@@ -115,8 +102,6 @@ export default function AuthModal({
     e.preventDefault();
     setError(null);
     setIsLoading(true);
-    const continuationWindow =
-      intent === 'apply' ? window.open('', '_blank', 'noopener,noreferrer') : null;
 
     const formData = new FormData(e.currentTarget);
     const data = {
@@ -126,7 +111,6 @@ export default function AuthModal({
 
     const result = loginSchema.safeParse(data);
     if (!result.success) {
-      continuationWindow?.close();
       setError(result.error.issues[0].message);
       setIsLoading(false);
       return;
@@ -140,17 +124,15 @@ export default function AuthModal({
       });
 
       if (authResult?.error) {
-        continuationWindow?.close();
         setError('Invalid email or password');
         setIsLoading(false);
         return;
       }
 
-      onAuthSuccess?.(continuationWindow);
+      onAuthSuccess?.();
       router.refresh();
       onClose();
     } catch {
-      continuationWindow?.close();
       setError('An unexpected error occurred. Please try again.');
       setIsLoading(false);
     }
@@ -159,8 +141,6 @@ export default function AuthModal({
   const handleRegisterSubmit = async (e: React.SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
     e.preventDefault();
     setError(null);
-    const continuationWindow =
-      intent === 'apply' ? window.open('', '_blank', 'noopener,noreferrer') : null;
 
     const formData = new FormData(e.currentTarget);
     const data = {
@@ -172,7 +152,6 @@ export default function AuthModal({
 
     const validationResult = registrationSchema.safeParse(data);
     if (!validationResult.success) {
-      continuationWindow?.close();
       setError(validationResult.error.issues[0].message);
       return;
     }
@@ -187,7 +166,6 @@ export default function AuthModal({
       });
 
       if (!registerResult.success) {
-        continuationWindow?.close();
         if (registerResult.errorType === 'EMAIL_REGISTERED_WITH_OAUTH') {
           setError(
             `${registerResult.error} Please sign in with your OAuth provider or go to Settings to set a password.`
@@ -206,17 +184,15 @@ export default function AuthModal({
       });
 
       if (authResult?.error) {
-        continuationWindow?.close();
         setError('Account created but sign in failed. Please try signing in.');
         setIsLoading(false);
         return;
       }
 
-      onAuthSuccess?.(continuationWindow);
+      onAuthSuccess?.();
       router.refresh();
       onClose();
     } catch {
-      continuationWindow?.close();
       setError('An unexpected error occurred. Please try again.');
       setIsLoading(false);
     }
@@ -228,8 +204,7 @@ export default function AuthModal({
     setError(null);
   };
 
-  const isApplyIntent = intent === 'apply';
-  const authCopy = getAuthCopy(mode, isApplyIntent);
+  const authCopy = getAuthCopy(mode);
 
   return (
     <Modal

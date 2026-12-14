@@ -4,7 +4,8 @@ import { Toolbar } from '@/components/toolbar';
 import { JobList } from '@/components/jobs';
 import { fetchJobs, fetchLocations, fetchCategories } from '@/lib/api';
 import { BASE_URL } from '@/lib/config';
-import { homeMetadata } from '@/lib/seo';
+import { hasActiveHomeFilters, homeMetadata } from '@/lib/seo';
+import { homeJsonLd } from '@/lib/home-jsonld';
 import Link from 'next/link';
 import { auth } from '@/auth';
 import { headers } from 'next/headers';
@@ -94,33 +95,34 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
     redirect(`/?${normalizedParams.toString()}`);
   }
 
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'ItemList',
-    name: 'Internship Listings',
-    numberOfItems: data.total,
-    itemListElement: data.items.map((job, index) => ({
-      '@type': 'ListItem',
-      position: index + 1,
-      url: `${BASE_URL}/jobs/${job.id}`,
-    })),
-  };
+  // WebSite + Organization only on the clean homepage, never on filtered variants.
+  const jsonLd = hasActiveHomeFilters(params) ? [] : homeJsonLd();
 
   return (
     <div className="space-y-6">
-      <script
-        suppressHydrationWarning
-        nonce={nonce}
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: toSafeJsonLd(jsonLd) }}
-      />
+      {jsonLd.map((block) => (
+        <script
+          key={block['@type']}
+          suppressHydrationWarning
+          nonce={nonce}
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: toSafeJsonLd(block) }}
+        />
+      ))}
       <header className="flex items-center justify-between gap-4">
         <div>
-          <Link href="/" className="transition-opacity hover:opacity-80">
-            <h1 className="text-foreground text-2xl font-bold tracking-tight">InternNexus</h1>
+          <Link
+            href="/"
+            className="text-foreground text-2xl font-bold tracking-tight transition-opacity hover:opacity-80"
+          >
+            InternNexus
           </Link>
-          <p className="text-foreground-muted text-sm">
-            Search current opportunities from company career sites.
+          <h1 className="text-foreground-secondary text-base font-semibold">
+            Internships &amp; entry-level jobs from company career sites
+          </h1>
+          <p className="text-foreground-muted max-w-2xl text-sm">
+            InternNexus aggregates current internships and entry-level roles straight from company
+            career sites and applicant tracking boards, so you can search them in one place.
           </p>
         </div>
         <div className="flex items-center gap-4">

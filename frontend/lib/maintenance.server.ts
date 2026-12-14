@@ -74,13 +74,30 @@ export function adminSignInPath(callbackPath = '/admin/maintenance'): string {
 
 // /api/auth (NextAuth), /api/health and /api/internal are outside the proxy
 // matcher, so they never reach this check.
-const EXEMPT_PREFIXES = ['/admin', '/maintenance'];
-// Metadata routes the maintenance page itself needs, plus the backend's
-// readiness and status endpoints so uptime checks keep working.
-const EXEMPT_EXACT = new Set([
+//
+// Prefixes match whole path segments only ("/icon" and "/icon/192", never
+// "/iconography").
+const EXEMPT_PREFIXES = [
+  '/admin',
+  '/maintenance',
+  // Chunked sitemaps (/sitemap/0.xml, /sitemap/hubs.xml, ...).
+  '/sitemap',
+  // Generated icons (/icon, /icon/192, /apple-icon, ...), which the
+  // maintenance page itself needs.
   '/icon',
   '/apple-icon',
+];
+// Crawler-facing files must keep answering during maintenance: a 5xx
+// robots.txt makes Google stop crawling the whole site. Plus the OG image,
+// the web manifest, and the backend's readiness and status endpoints so
+// uptime checks keep working.
+const EXEMPT_EXACT = new Set([
+  '/robots.txt',
+  '/sitemap-index.xml',
+  '/og',
   '/manifest.webmanifest',
+  // AdSense's crawler checks the authorized-sellers file.
+  '/ads.txt',
   '/api/ready',
   '/api/maintenance',
 ]);

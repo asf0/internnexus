@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasActiveHomeFilters, homeMetadata } from '@/lib/seo';
+import { hasActiveHomeFilters, homeMetadata, hubMetadata } from '@/lib/seo';
 
 const BASE_URL = 'https://example.com';
 
@@ -38,9 +38,27 @@ describe('homepage indexability', () => {
     expect(metadata.robots).toBeUndefined();
   });
 
-  it('canonicalises filtered views to the clean homepage and noindexes them', () => {
+  it('noindexes filtered views without a conflicting canonical', () => {
     const metadata = homeMetadata({ company: 'google', page: '3' }, BASE_URL);
-    expect(metadata.alternates?.canonical).toBe(BASE_URL);
+    expect(metadata.alternates).toBeUndefined();
     expect(metadata.robots).toEqual({ index: false, follow: true });
+  });
+});
+
+describe('hubMetadata', () => {
+  const args = ['Acme internships', 'Openings at Acme.'] as const;
+
+  it('page 1 is the clean, indexable canonical', () => {
+    const m = hubMetadata('/companies/acme', 1, ...args);
+    expect(m.alternates?.canonical).toMatch(/\/companies\/acme$/);
+    expect(m.title).toBe('Acme internships');
+    expect(m.robots).toBeUndefined();
+  });
+
+  it('page N is self-canonical, indexable and has a unique title', () => {
+    const m = hubMetadata('/companies/acme', 3, ...args);
+    expect(m.alternates?.canonical).toMatch(/\/companies\/acme\?page=3$/);
+    expect(m.title).toBe('Acme internships \u2013 Page 3');
+    expect(m.robots).toBeUndefined();
   });
 });
