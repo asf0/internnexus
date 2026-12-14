@@ -12,7 +12,13 @@ test.describe('representative UI quality gates', () => {
   test('public job listings are readable and contained', async ({ page }, testInfo) => {
     await page.goto('/');
 
-    await expect(page.getByRole('heading', { name: 'InternNexus' })).toBeVisible();
+    await expect(
+      page.getByRole('heading', {
+        level: 1,
+        name: 'Internships & entry-level jobs from company career sites',
+      })
+    ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'InternNexus', exact: true })).toBeVisible();
     await expect(page.getByRole('article', { name: /Frontend Engineering Intern/ })).toBeVisible();
     await page.getByRole('link', { name: 'Frontend Engineering Intern' }).click();
     await expect(
