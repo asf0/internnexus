@@ -29,7 +29,6 @@ export default function UserMenu({
 }: UserMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const hasAutoOpened = useRef(false);
   const menuId = useId();
@@ -38,7 +37,6 @@ export default function UserMenu({
   useEffect(() => {
     if (!user && autoOpenAuthModal && !hasAutoOpened.current) {
       hasAutoOpened.current = true;
-      setAuthModalMode('login');
       setIsAuthModalOpen(true);
     }
   }, [user, autoOpenAuthModal]);
@@ -73,7 +71,6 @@ export default function UserMenu({
         <button
           type="button"
           onClick={() => {
-            setAuthModalMode('login');
             setIsAuthModalOpen(true);
           }}
           className="bg-accent text-on-accent hover:bg-accent-hover focus-visible:ring-focus-ring rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:outline-none"
@@ -84,12 +81,6 @@ export default function UserMenu({
           <AuthModal
             isOpen={isAuthModalOpen}
             onClose={() => setIsAuthModalOpen(false)}
-            defaultMode={authModalMode}
-            onAuthSuccess={() => {
-              if (isSafeInternalPath(postAuthRedirectPath)) {
-                router.push(postAuthRedirectPath);
-              }
-            }}
             callbackUrl={
               isSafeInternalPath(postAuthRedirectPath) ? postAuthRedirectPath : undefined
             }

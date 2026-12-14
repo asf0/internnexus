@@ -23,8 +23,3 @@ const parseBooleanFlag = (value: string | undefined, defaultValue: boolean): boo
 };
 
 export const SHOW_JOB_COUNT = parseBooleanFlag(process.env.NEXT_PUBLIC_SHOW_JOB_COUNT, true);
-
-export const ENABLE_CREDENTIAL_AUTH = parseBooleanFlag(
-  process.env.NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH,
-  true
-);

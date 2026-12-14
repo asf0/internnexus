@@ -2,46 +2,16 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useSession } from 'next-auth/react';
+import { signOut, useSession } from 'next-auth/react';
 import { ArrowLeft, Save, Loader2 } from 'lucide-react';
-import { updateUserProfile, changePassword, deleteAccount } from '@/app/actions/user';
-import { calculateStrength } from '@/components/common';
+import { updateUserProfile, deleteAccount } from '@/app/actions/user';
 import { Button, Alert, PageHeader } from '@/components/ui';
-import {
-  AgentAccessSection,
-  PersonalSection,
-  ProfessionalSection,
-  PasswordSection,
-  DangerZone,
-} from './index';
-import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
+import { AgentAccessSection, PersonalSection, ProfessionalSection, DangerZone } from './index';
 import type { MCPApiKey, UserProfile } from '@/lib/types/user';
 import { userProfileSchema } from '@/lib/validation';
 
 const normalizeOptional = (value: string | null | undefined): string | null =>
   value?.trim() || null;
-
-function getPasswordError(
-  passwordForm: { current_password: string; new_password: string; confirm_password: string },
-  hasExistingPassword: boolean
-): string | null {
-  if (!passwordForm.new_password || !passwordForm.confirm_password) {
-    return 'Enter and confirm your new password';
-  }
-  if (hasExistingPassword && !passwordForm.current_password) {
-    return 'Enter your current password';
-  }
-  if (passwordForm.new_password !== passwordForm.confirm_password) {
-    return 'New passwords do not match';
-  }
-  if (calculateStrength(passwordForm.new_password).score < 100) {
-    return 'Password does not meet all requirements';
-  }
-  if (passwordForm.new_password === passwordForm.current_password) {
-    return 'New password cannot be the same as current password';
-  }
-  return null;
-}
 
 interface SettingsFormProps {
   readonly profile: UserProfile;
@@ -57,6 +27,8 @@ export default function SettingsForm({
   const router = useRouter();
   const { update: updateSession } = useSession();
   const [isSaving, setIsSaving] = useState(false);
+  // Set before a forced sign-out so the unsaved-changes prompt does not block it.
+  const [isLeaving, setIsLeaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -79,12 +51,6 @@ export default function SettingsForm({
   const [preferredLocations, setPreferredLocations] = useState<string[]>(
     profile.preferred_locations || []
   );
-
-  const [passwordForm, setPasswordForm] = useState({
-    current_password: '',
-    new_password: '',
-    confirm_password: '',
-  });
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -119,18 +85,17 @@ export default function SettingsForm({
       preferred_locations: profile.preferred_locations || [],
     })
   );
-  const hasPasswordChanges = Object.values(passwordForm).some(Boolean);
-  const isDirty = JSON.stringify(profilePayload) !== savedProfileSnapshot || hasPasswordChanges;
+  const isDirty = JSON.stringify(profilePayload) !== savedProfileSnapshot;
 
   useEffect(() => {
-    if (!isDirty) return;
+    if (!isDirty || isLeaving) return;
 
     const warnAboutUnsavedChanges = (event: BeforeUnloadEvent) => {
       event.preventDefault();
     };
     window.addEventListener('beforeunload', warnAboutUnsavedChanges);
     return () => window.removeEventListener('beforeunload', warnAboutUnsavedChanges);
-  }, [isDirty]);
+  }, [isDirty, isLeaving]);
 
   const handleSaveAll = async () => {
     setIsSaving(true);
@@ -146,16 +111,18 @@ export default function SettingsForm({
       return;
     }
 
-    if (hasPasswordChanges) {
-      const passwordError = getPasswordError(passwordForm, profile.has_password);
-      if (passwordError) {
-        setMessage({ type: 'error', text: passwordError });
-        setIsSaving(false);
-        return;
-      }
-    }
-
     const profileResult = await updateUserProfile(profileValidation.data);
+
+    if (profileResult.unauthorized) {
+      // The backend revoked this session; clear it and prompt to sign in again.
+      setIsLeaving(true);
+      try {
+        await signOut({ redirectTo: '/?auth=required' });
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
 
     if (!profileResult.success) {
       setMessage({ type: 'error', text: profileResult.error || 'Failed to save profile changes' });
@@ -170,25 +137,6 @@ export default function SettingsForm({
       await updateSession({ name: profileResult.name });
     } catch (err) {
       console.error('Failed to refresh session after profile update', err);
-    }
-
-    if (hasPasswordChanges) {
-      const passwordResult = await changePassword({
-        current_password: passwordForm.current_password,
-        new_password: passwordForm.new_password,
-      });
-
-      if (!passwordResult.success) {
-        setMessage({ type: 'error', text: passwordResult.error || 'Failed to change password' });
-        setIsSaving(false);
-        return;
-      }
-
-      setPasswordForm({ current_password: '', new_password: '', confirm_password: '' });
-      setIsSaving(false);
-      router.push('/?auth=required');
-      router.refresh();
-      return;
     }
 
     setMessage({ type: 'success', text: 'All changes saved successfully!' });
@@ -276,24 +224,6 @@ export default function SettingsForm({
               location={personalForm.location}
               onChange={handlePersonalChange}
             />
-
-            {ENABLE_CREDENTIAL_AUTH && (
-              <PasswordSection
-                hasPassword={profile.has_password}
-                currentPassword={passwordForm.current_password}
-                newPassword={passwordForm.new_password}
-                confirmPassword={passwordForm.confirm_password}
-                onCurrentPasswordChange={(value) =>
-                  setPasswordForm((prev) => ({ ...prev, current_password: value }))
-                }
-                onNewPasswordChange={(value) =>
-                  setPasswordForm((prev) => ({ ...prev, new_password: value }))
-                }
-                onConfirmPasswordChange={(value) =>
-                  setPasswordForm((prev) => ({ ...prev, confirm_password: value }))
-                }
-              />
-            )}
           </div>
 
           <div className="min-w-0 space-y-6 xl:col-span-8">

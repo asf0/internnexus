@@ -1,4 +1,5 @@
 import { getBackendToken } from '@/lib/auth.server';
+import { firstParam } from '@/lib/search-params';
 import {
   PipelineRunSchema,
   PipelineRunsListResponseSchema,
@@ -39,7 +40,7 @@ interface PipelineRunsListResponse {
 export default async function PipelineRunsPage({
   searchParams,
 }: Readonly<{
-  searchParams: Promise<{ status?: string; page?: string }>;
+  searchParams: Promise<{ status?: string | string[]; page?: string | string[] }>;
 }>) {
   const tokenResult = await getBackendToken();
   if (!tokenResult.ok) {
@@ -52,8 +53,8 @@ export default async function PipelineRunsPage({
 
   // Get query params
   const params = await searchParams;
-  const statusFilter = params.status || '';
-  const currentPage = Number.parseInt(params.page || '1', 10);
+  const statusFilter = firstParam(params.status) || '';
+  const currentPage = Math.max(1, Number.parseInt(firstParam(params.page) || '1', 10) || 1);
 
   // Fetch all data in parallel
   const [pipelineStats, latestRun, pipelineRuns] = await Promise.all([

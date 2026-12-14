@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { markApplied, saveJob, unsaveJob } from '@/app/actions/user';
+import { markApplied } from '@/app/actions/user';
 import Pagination from '@/components/ui/Pagination';
 import { Alert, Button, Toast } from '@/components/ui';
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants';
@@ -139,13 +139,10 @@ export default function JobList({
     saveAuthModalOpen,
     actionToast,
     pendingAppliedConfirmJobId,
-    pendingSaveJobId,
-    pendingSaveState,
     dismissSignInPrompt,
     setSaveAuthModalOpen,
     setPendingSaveJobId,
     setPendingSaveState,
-    setSavedJobIds,
     setAppliedJobIds,
     setPendingAppliedConfirmJobId,
     setActionToast,
@@ -312,34 +309,6 @@ export default function JobList({
         <AuthModal
           isOpen={saveAuthModalOpen}
           onClose={() => {
-            setSaveAuthModalOpen(false);
-            setPendingSaveJobId(null);
-            setPendingSaveState(null);
-          }}
-          defaultMode="login"
-          onAuthSuccess={async () => {
-            const jobId = pendingSaveJobId;
-            const shouldSave = pendingSaveState;
-            if (jobId && shouldSave !== null) {
-              const result = shouldSave ? await saveJob(jobId) : await unsaveJob(jobId);
-              if (result.success) {
-                setSavedJobIds((prev) => {
-                  const next = new Set(prev);
-                  if (shouldSave) next.add(jobId);
-                  else next.delete(jobId);
-                  return next;
-                });
-                setActionToast({
-                  type: 'success',
-                  message: shouldSave ? 'Job saved.' : 'Job removed from saved jobs.',
-                });
-              } else {
-                setActionToast({
-                  type: 'error',
-                  message: result.error || 'Unable to update this saved job. Please try again.',
-                });
-              }
-            }
             setSaveAuthModalOpen(false);
             setPendingSaveJobId(null);
             setPendingSaveState(null);

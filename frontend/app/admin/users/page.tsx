@@ -2,10 +2,9 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Eye, Search, UserPlus, Download, Loader2 } from 'lucide-react';
+import { Eye, Search, Download, Loader2 } from 'lucide-react';
 import { Button, Input, LoadingSpinner, PageHeader } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
-import CreateUserModal from '@/components/admin/CreateUserModal';
 import {
   fetchUsers,
   exportUsers,
@@ -28,7 +27,6 @@ export default function AdminUsersPage() {
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<PaginatedResponse<AdminUser> | null>(null);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   const page = Number.parseInt(searchParams.get('page') || '1', 10);
@@ -110,10 +108,6 @@ export default function AdminUsersPage() {
     setIsExporting(false);
   };
 
-  const handleUserCreated = () => {
-    loadUsers();
-  };
-
   const columns: AdminColumn<AdminUser>[] = [
     {
       title: 'Email',
@@ -172,16 +166,6 @@ export default function AdminUsersPage() {
       ),
     },
     {
-      title: 'Has Password',
-      dataIndex: 'has_password',
-      key: 'has_password',
-      width: 110,
-      priority: 'detail',
-      render: (hasPassword: boolean) => (
-        <AdminTag color={hasPassword ? 'green' : 'default'}>{hasPassword ? 'Yes' : 'No'}</AdminTag>
-      ),
-    },
-    {
       title: 'Created At',
       dataIndex: 'created_at',
       key: 'created_at',
@@ -227,10 +211,6 @@ export default function AdminUsersPage() {
                 <Download className="h-4 w-4" />
               )}
               {isExporting ? 'Exporting...' : 'Export CSV'}
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => setIsCreateModalOpen(true)}>
-              <UserPlus className="h-4 w-4" />
-              Create User
             </Button>
           </>
         }
@@ -285,12 +265,6 @@ export default function AdminUsersPage() {
           emptyText="No users found"
         />
       )}
-
-      <CreateUserModal
-        isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
-        onSuccess={handleUserCreated}
-      />
     </div>
   );
 }

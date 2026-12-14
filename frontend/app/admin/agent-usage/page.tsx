@@ -1,15 +1,16 @@
 import { getBackendToken } from '@/lib/auth.server';
+import { normalizeSearchParams } from '@/lib/search-params';
 import { fetchAdminData } from '@/lib/admin-api';
 import McpUsageClient from './McpUsageClient';
 import type { McpDailyUsage, McpToolUsage, McpUsageEventsResponse, McpUsageStats } from './types';
 
-interface SearchParams {
-  readonly tool?: string;
-  readonly status?: string;
-  readonly date_from?: string;
-  readonly date_to?: string;
-  readonly page?: string;
-}
+type SearchParams = {
+  readonly tool?: string | string[];
+  readonly status?: string | string[];
+  readonly date_from?: string | string[];
+  readonly date_to?: string | string[];
+  readonly page?: string | string[];
+};
 
 export default async function McpUsagePage({
   searchParams,
@@ -25,7 +26,7 @@ export default async function McpUsagePage({
     );
   }
 
-  const params = await searchParams;
+  const params = normalizeSearchParams(await searchParams);
   const page = Math.max(1, Number.parseInt(params.page || '1', 10) || 1);
   const eventQuery = new URLSearchParams({ page: String(page), page_size: '50' });
   if (params.tool) eventQuery.set('tool', params.tool);

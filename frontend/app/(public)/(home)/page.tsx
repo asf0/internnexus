@@ -13,35 +13,23 @@ import { toSafeJsonLd } from '@/lib/security/jsonld';
 import { fetchHomeState } from '@/app/actions/user';
 import { getBackendToken } from '@/lib/auth.server';
 import { redirect } from 'next/navigation';
+import { normalizeSearchParams, parsePageParam, sanitizeSavedOnly } from '@/lib/search-params';
 
 interface HomePageProps {
-  searchParams: Promise<{
-    page?: string;
-    search?: string;
-    company?: string;
-    location?: string;
-    category?: string;
-    job_type?: string;
-    work_mode?: string;
-    posted_within?: string;
-    saved_only?: string;
-    matched?: string;
-    auth?: string;
-    callbackUrl?: string;
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
 export async function generateMetadata({
   searchParams,
 }: Readonly<HomePageProps>): Promise<Metadata> {
-  return homeMetadata(await searchParams, BASE_URL);
+  return homeMetadata(normalizeSearchParams(await searchParams), BASE_URL);
 }
 
 export default async function HomePage({ searchParams }: Readonly<HomePageProps>) {
-  const params = await searchParams;
+  const params = normalizeSearchParams(await searchParams);
   const nonce = (await headers()).get('x-nonce') ?? undefined;
-  const parsedPage = Number.parseInt(params.page || '1', 10);
-  const currentPage = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const currentPage = parsePageParam(params.page);
+  const savedOnly = sanitizeSavedOnly(params.saved_only);
   const isMatched = params.matched === 'true';
   const session = await auth();
   const tokenResult = session?.user ? await getBackendToken() : null;
@@ -60,7 +48,7 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
             job_type: params.job_type,
             work_mode: params.work_mode,
             posted_within: params.posted_within,
-            saved_only: params.saved_only,
+            saved_only: savedOnly,
           },
           backendToken
         ),
@@ -73,7 +61,7 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
         work_mode: params.work_mode,
         posted_within: params.posted_within,
         match_ids: undefined,
-        saved_only: params.saved_only,
+        saved_only: savedOnly,
       },
       backendToken
     ),

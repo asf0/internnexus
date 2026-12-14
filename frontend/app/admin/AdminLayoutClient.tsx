@@ -71,11 +71,10 @@ export default function AdminLayoutClient({
   const userLabel = user?.name || user?.email || 'Admin';
 
   const handleLogout = async () => {
-    const result = await logoutUser();
-    if (result.success) {
-      router.push('/');
-      router.refresh();
-    }
+    // The session is cleared locally even if backend revocation fails.
+    await logoutUser();
+    router.push('/');
+    router.refresh();
   };
 
   const userMenuItems = [

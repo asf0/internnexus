@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDisplayDate } from '@/lib/format-date';
 import { useState } from 'react';
 import { Bot, Copy, KeyRound, Loader2, Trash2 } from 'lucide-react';
 import { createMCPApiKey, revokeMCPApiKey } from '@/app/actions/user';
@@ -122,11 +123,8 @@ export function AgentAccessSection({ initialKeys, mcpEndpoint }: AgentAccessSect
                 <div className="min-w-0">
                   <p className="truncate font-medium">{key.name}</p>
                   <p className="text-foreground-muted text-xs">
-                    <code>{key.key_prefix}…</code> · expires{' '}
-                    {new Date(key.expires_at).toLocaleDateString()}
-                    {key.last_used_at
-                      ? ` · last used ${new Date(key.last_used_at).toLocaleDateString()}`
-                      : ''}
+                    <code>{key.key_prefix}…</code> · expires {formatDisplayDate(key.expires_at)}
+                    {key.last_used_at ? ` · last used ${formatDisplayDate(key.last_used_at)}` : ''}
                   </p>
                 </div>
                 {key.revoked_at ? (

@@ -26,6 +26,17 @@ export function useJobActions({
   const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set(initialSavedJobIds));
   const [appliedJobIds, setAppliedJobIds] = useState<Set<string>>(new Set(initialAppliedJobIds));
 
+  // The server re-sends these after sign-in/out (router.refresh()); useState
+  // only seeds once, so resync when the incoming props change.
+  const savedKey = initialSavedJobIds.join('|');
+  const appliedKey = initialAppliedJobIds.join('|');
+  const [syncedKeys, setSyncedKeys] = useState({ savedKey, appliedKey });
+  if (syncedKeys.savedKey !== savedKey || syncedKeys.appliedKey !== appliedKey) {
+    setSyncedKeys({ savedKey, appliedKey });
+    if (syncedKeys.savedKey !== savedKey) setSavedJobIds(new Set(initialSavedJobIds));
+    if (syncedKeys.appliedKey !== appliedKey) setAppliedJobIds(new Set(initialAppliedJobIds));
+  }
+
   const [isSignInPromptOpen, setIsSignInPromptOpen] = useState(false);
   const [actionToast, setActionToast] = useState<JobActionToast | null>(null);
   const [pendingSaveJobIds, setPendingSaveJobIds] = useState<Set<string>>(new Set());
@@ -195,8 +206,7 @@ export function useJobActions({
       } catch {
         // Tracking must never block the apply; use the original URL.
       }
-      openApplyUrl(targetUrl, applyWindow);
-      promptAppliedConfirmation(jobId);
+      if (openApplyUrl(targetUrl, applyWindow)) promptAppliedConfirmation(jobId);
     },
     [isAuthenticated, openApplyUrl, promptAppliedConfirmation]
   );

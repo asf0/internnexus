@@ -1,11 +1,10 @@
 import NextAuth from 'next-auth';
 import GitHub from 'next-auth/providers/github';
 import Google from 'next-auth/providers/google';
-import Credentials from 'next-auth/providers/credentials';
 import type { DefaultSession } from 'next-auth';
 import { SESSION_MAX_AGE_SECONDS, SESSION_UPDATE_AGE_SECONDS } from '@/lib/constants';
-import { BACKEND_URL as backendBaseUrl, ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
-import { forwardHeadersFrom, getClientForwardHeaders } from '@/lib/client-forward-headers';
+import { BACKEND_URL as backendBaseUrl } from '@/lib/config';
+import { getClientForwardHeaders } from '@/lib/client-forward-headers';
 
 // Fail fast at runtime when the session secret is missing; without this
 // NextAuth only errors on the first sign-in attempt. `next build` runs
@@ -92,7 +91,7 @@ export function isBackendTokenExpired(
 
 /**
  * The visitor's IP for the sign-in calls below. The backend rate-limits
- * /auth/login and /auth/oauth/callback per client IP; without it every
+ * /auth/oauth/callback per client IP; without it every
  * sign-in on the site shares this container's one bucket, so a handful of
  * attempts anywhere locks everyone out and the brute-force limit never
  * applies per attacker. Sign-in runs inside the NextAuth route handler or a
@@ -157,10 +156,6 @@ declare module 'next-auth' {
     backendTokenExp?: number;
     id?: string;
   }
-
-  interface User {
-    backendToken?: string;
-  }
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
@@ -182,80 +177,22 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           }),
         ]
       : []),
-    ...(ENABLE_CREDENTIAL_AUTH
-      ? [
-          Credentials({
-            credentials: {
-              email: { label: 'Email', type: 'email' },
-              password: { label: 'Password', type: 'password' },
-            },
-            authorize: async (credentials, request) => {
-              // Call backend login endpoint
-              const email = credentials?.email as string | undefined;
-              const password = credentials?.password as string | undefined;
-
-              if (!email || !password) {
-                return null;
-              }
-
-              try {
-                const forward =
-                  request?.headers instanceof Headers
-                    ? forwardHeadersFrom(request.headers)
-                    : await visitorHeaders();
-                const response = await fetch(`${backendBaseUrl}/auth/login`, {
-                  method: 'POST',
-                  headers: { ...forward, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ email, password }),
-                });
-
-                if (!response.ok) {
-                  const error = await response.json();
-                  throw new Error(error.detail?.message || 'Login failed');
-                }
-
-                const data = await response.json();
-
-                return {
-                  id: data.user.id,
-                  email: data.user.email,
-                  name: data.user.name,
-                  backendToken: data.access_token,
-                };
-              } catch (error) {
-                if (process.env.NODE_ENV !== 'production') {
-                  console.error('Login error:', error);
-                }
-                return null;
-              }
-            },
-          }),
-        ]
-      : []),
   ],
   callbacks: {
-    async jwt({ token, user, account, trigger, session }) {
+    async jwt({ token, account, trigger, session }) {
       // Handle session update (after profile save)
       if (trigger === 'update' && session) {
         updateSessionToken(token, session);
       }
 
-      // Handle OAuth sign-in. Auth.js also passes an account (type
-      // 'credentials', no provider token) on a password sign-in, whose backend
-      // token arrives on `user` below instead.
+      // Handle OAuth sign-in: exchange the provider token for a backend JWT.
       if (account && (account.type === 'oauth' || account.type === 'oidc')) {
         await attachOAuthToken(token, account);
       }
 
-      // Handle credentials sign-in
-      if (user?.backendToken) {
-        token.backendToken = user.backendToken;
-        token.id = user.id;
-      }
-
       // Also covers sessions issued before the expiry was recorded.
       const authToken = token as AuthToken;
-      if (authToken.backendToken && (account || user?.backendToken || !authToken.backendTokenExp)) {
+      if (authToken.backendToken && (account || !authToken.backendTokenExp)) {
         authToken.backendTokenExp = decodeJwtExp(authToken.backendToken);
       }
 

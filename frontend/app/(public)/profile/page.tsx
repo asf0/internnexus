@@ -18,7 +18,7 @@ export default async function ProfilePage() {
     redirect('/');
   }
 
-  const profile = await getUserProfile();
+  const profile = await getUserProfile('/?auth=required');
   const [resumeResult, notifications, savedJobs] = await Promise.all([
     fetchUserResume(),
     fetchNotifications(),

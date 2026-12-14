@@ -63,7 +63,6 @@ export function SignInPrompt({ onDismiss }: SignInPromptProps) {
             setIsAuthModalOpen(false);
             onDismiss();
           }}
-          defaultMode="login"
         />
       )}
     </>

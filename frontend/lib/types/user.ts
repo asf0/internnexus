@@ -16,7 +16,6 @@ export interface UserProfile {
   linkedin_url: string | null;
   portfolio_url: string | null;
   preferred_locations: string[];
-  has_password: boolean;
 }
 
 export interface UpdateUserData {

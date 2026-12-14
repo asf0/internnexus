@@ -1,5 +1,11 @@
-export function isSafeInternalPath(path: string | undefined): path is string {
-  if (!path || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
+export function isSafeInternalPath(path: unknown): path is string {
+  if (
+    typeof path !== 'string' ||
+    !path ||
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('\\')
+  ) {
     return false;
   }
 

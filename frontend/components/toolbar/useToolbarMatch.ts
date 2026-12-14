@@ -3,11 +3,17 @@
 import { useState, useEffect, useRef, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { matchProfileResume, matchResume, fetchMatchFacets } from '@/app/actions/match';
+import { resumeSizeError } from '@/lib/resume-upload';
 import { useMatchState } from '@/lib/hooks/useMatchState';
 import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@/lib/constants';
 import type { MatchResponse, MatchFacetsResponse } from '@/lib/types/job';
 
 const MATCH_STATE_UPDATED_EVENT = 'internnexus:match-state-updated';
+const MATCH_FAILED_MESSAGE = 'Unable to match your resume. Please try again.';
+
+function failedMatch(error: string): MatchResponse {
+  return { matches: [], total: 0, session_id: '', page: 1, page_size: 20, total_pages: 0, error };
+}
 
 export function useToolbarMatch() {
   const router = useRouter();
@@ -146,10 +152,20 @@ export function useToolbarMatch() {
   };
 
   const handleResumeSubmit = async (formData: FormData) => {
+    const file = formData.get('resume');
+    if (file instanceof File) {
+      const sizeError = resumeSizeError(file);
+      if (sizeError) {
+        setMatchResult(failedMatch(sizeError));
+        return;
+      }
+    }
     setIsMatching(true);
     try {
       const response = await matchResume(formData);
       applyMatchResponse(response);
+    } catch {
+      setMatchResult(failedMatch(MATCH_FAILED_MESSAGE));
     } finally {
       setIsMatching(false);
     }
@@ -160,6 +176,8 @@ export function useToolbarMatch() {
     try {
       const response = await matchProfileResume();
       applyMatchResponse(response);
+    } catch {
+      setMatchResult(failedMatch(MATCH_FAILED_MESSAGE));
     } finally {
       setIsMatching(false);
     }

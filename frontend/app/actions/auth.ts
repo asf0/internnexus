@@ -1,65 +1,35 @@
 'use server';
 
-import { BackendError, requestBackend } from '@/lib/api.server';
-import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
-import type { RegisterRequest } from '@/lib/types/auth';
+import { requestBackend } from '@/lib/api.server';
 
 export type LogoutResult = { success: true } | { success: false; error: string };
 
-export async function registerUser(data: RegisterRequest): Promise<{
-  success: boolean;
-  error?: string;
-  errorType?: string;
-}> {
-  // Server actions are callable directly even when the form is hidden.
-  if (!ENABLE_CREDENTIAL_AUTH) {
-    return { success: false, error: 'Email registration is disabled.' };
-  }
-  try {
-    const result = await requestBackend(
-      '/auth/register',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      },
-      undefined,
-      { auth: 'none' }
-    );
-
-    if (result.failure) {
-      const detail = (
-        result.failure.body as { detail?: { message?: string; error?: string } } | undefined
-      )?.detail;
-      return {
-        success: false,
-        error: detail?.message || 'Registration failed. Please try again.',
-        errorType: detail?.error,
-      };
-    }
-
-    return { success: true };
-  } catch (error) {
-    if (process.env.NODE_ENV !== 'production') {
-      console.error('Registration error:', error);
-    }
-    return { success: false, error: 'An unexpected error occurred. Please try again.' };
-  }
-}
-
+/**
+ * Backend revocation is best-effort: if the backend is down, rate-limiting or
+ * rejects the token, the local session is still cleared. Otherwise a user
+ * could never sign out during an outage, and the token would stay usable
+ * until it expires on its own.
+ */
 export async function logoutUser(): Promise<LogoutResult> {
   try {
     const result = await requestBackend('/auth/logout', { method: 'POST' });
-    if (result.failure && result.failure.status !== 401) {
-      return { success: false, error: result.failure.message || 'Failed to sign out' };
+    if (result.failure && result.failure.status !== 401 && process.env.NODE_ENV !== 'production') {
+      console.error('Backend logout failed:', result.failure.status, result.failure.message);
     }
   } catch (error) {
-    if (!(error instanceof BackendError && error.status === 401)) {
-      return { success: false, error: 'Failed to sign out. Please try again.' };
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('Backend logout error:', error);
     }
   }
 
-  const { signOut } = await import('@/auth');
-  await signOut({ redirect: false });
+  try {
+    const { signOut } = await import('@/auth');
+    await signOut({ redirect: false });
+  } catch (error) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('Sign-out error:', error);
+    }
+    return { success: false, error: 'Failed to sign out. Please try again.' };
+  }
   return { success: true };
 }

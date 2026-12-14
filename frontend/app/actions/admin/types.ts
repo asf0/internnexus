@@ -25,7 +25,6 @@ export interface AdminUser {
   name: string | null;
   is_active: boolean;
   created_at: string;
-  has_password: boolean;
   admin_role: string | null;
   provider: string | null;
   notes: string | null;

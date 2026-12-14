@@ -1,6 +1,6 @@
 import { Mail, User, Shield, Key, Calendar, CheckCircle } from 'lucide-react';
 import { Badge } from '@/components/ui';
-import { AdminCard, AdminTag } from '@/components/admin/ui';
+import { AdminCard } from '@/components/admin/ui';
 import { type AdminUser } from '@/app/actions/admin';
 import { formatDate, getAdminRoleBadgeVariant } from './types';
 
@@ -60,19 +60,6 @@ export function UserOverviewTab({ user }: UserOverviewTabProps) {
               <Badge variant="success">Active</Badge>
             ) : (
               <Badge variant="danger">Deactivated</Badge>
-            )}
-          </dd>
-        </div>
-        <div className="bg-surface-subtle rounded-lg p-3">
-          <dt className="text-foreground-muted mb-1 flex items-center gap-2 text-sm">
-            <Key className="h-4 w-4" />
-            Has Password
-          </dt>
-          <dd className="text-foreground">
-            {user.has_password ? (
-              <AdminTag color="green">Yes</AdminTag>
-            ) : (
-              <AdminTag color="default">No</AdminTag>
             )}
           </dd>
         </div>

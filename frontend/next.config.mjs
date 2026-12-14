@@ -28,6 +28,16 @@ const nextConfig = {
   // simply serves uncompressed responses.
   compress: false,
   ...(allowedDevOrigins.length > 0 ? { allowedDevOrigins } : {}),
+  experimental: {
+    // Resume uploads are server actions (backend accepts 10 MB). The default
+    // 1 MB limit returns 413 before the action runs; leave room for multipart
+    // overhead.
+    serverActions: { bodySizeLimit: '11mb' },
+    // proxy.ts runs on every page path, including the POSTs server actions
+    // make, and Next buffers those bodies up to this limit (default 10 MiB),
+    // silently truncating anything larger. Keep it at the action limit.
+    proxyClientMaxBodySize: '11mb',
+  },
   turbopack: {
     root: frontendRoot,
   },
