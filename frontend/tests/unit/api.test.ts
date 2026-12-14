@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { headers } from 'next/headers';
 import {
   fetchCategories,
   fetchCompanies,
@@ -7,6 +8,13 @@ import {
   fetchRelatedJobs,
   fetchSitemapJobIds,
 } from '@/lib/api';
+
+vi.mock('next/headers', () => ({ headers: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(headers).mockReset();
+  vi.mocked(headers).mockResolvedValue(new Headers() as never);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -94,6 +102,90 @@ describe('bounded fetch caching', () => {
 
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
     expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('next');
+  });
+});
+
+describe('visitor attribution', () => {
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const fromVisitor = () =>
+    vi
+      .mocked(headers)
+      .mockResolvedValue(
+        new Headers({ 'cf-connecting-ip': '198.51.100.9', 'user-agent': 'Crawler/1' }) as never
+      );
+
+  // The backend rate-limits per client IP and path, ignoring the query
+  // string. Without the visitor's IP, every homepage and hub render shares
+  // this container's one /jobs and /jobs/filters/locations bucket.
+  it('sends the job list as the visitor, not as the frontend container', async () => {
+    fromVisitor();
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => json({ items: [], total: 0, page: 1, page_size: 20 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchJobs({ company: 'Acme' });
+
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({
+      'CF-Connecting-IP': '198.51.100.9',
+      'User-Agent': 'Crawler/1',
+    });
+  });
+
+  it('sends the location facets as the visitor', async () => {
+    fromVisitor();
+    const fetchMock = vi.fn().mockImplementation(async () => json([]));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchLocations({ company: 'Acme' });
+
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({
+      'CF-Connecting-IP': '198.51.100.9',
+      'User-Agent': 'Crawler/1',
+    });
+  });
+
+  it('keeps the bearer token alongside the visitor headers', async () => {
+    fromVisitor();
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => json({ items: [], total: 0, page: 1, page_size: 20 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchJobs({ saved_only: 'true' }, 'token-1');
+
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({
+      'CF-Connecting-IP': '198.51.100.9',
+      'User-Agent': 'Crawler/1',
+      Authorization: 'Bearer token-1',
+    });
+  });
+
+  it('forwards nothing outside Cloudflare', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => json([]));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchLocations();
+
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({});
+  });
+
+  it('keeps cached facet lists free of per-visitor headers', async () => {
+    fromVisitor();
+    const fetchMock = vi.fn().mockImplementation(async () => json(['Acme']));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchCompanies();
+    await fetchCategories();
+
+    expect(headers).not.toHaveBeenCalled();
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init).not.toHaveProperty('headers');
+    }
   });
 });
 

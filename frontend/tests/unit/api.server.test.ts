@@ -24,6 +24,8 @@ const mockedGetBackendToken = vi.mocked(getBackendToken);
 describe('api.server helpers', () => {
   beforeEach(() => {
     mockedGetBackendToken.mockReset();
+    vi.mocked(headers).mockReset();
+    vi.mocked(headers).mockResolvedValue(new Headers() as never);
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })))
@@ -191,6 +193,56 @@ describe('api.server helpers', () => {
         expect.stringContaining('/jobs/1/click'),
         expect.objectContaining({ headers: { Authorization: 'Bearer token' } })
       );
+    });
+  });
+});
+
+describe('requestBackend visitor attribution', () => {
+  beforeEach(() => {
+    vi.mocked(headers).mockResolvedValue(
+      new Headers({ 'cf-connecting-ip': '198.51.100.9', 'user-agent': 'UA/1' }) as never
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // The backend rate-limits per client IP and path; without the visitor's IP
+  // every signed-in render shares one bucket per /users/me* path.
+  it('sends the visitor IP with the bearer token', async () => {
+    vi.mocked(getBackendToken).mockResolvedValue({ ok: true, token: 'tok' });
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestBackend('/users/me/home-state');
+
+    expect((fetchMock.mock.calls[0] as unknown[])[1]).toMatchObject({
+      headers: {
+        'CF-Connecting-IP': '198.51.100.9',
+        'User-Agent': 'UA/1',
+        Authorization: 'Bearer tok',
+      },
+    });
+  });
+
+  it('lets explicit caller headers win over the forwarded ones', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestBackend(
+      '/auth/register',
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mine' } },
+      undefined,
+      { auth: 'none' }
+    );
+
+    expect((fetchMock.mock.calls[0] as unknown[])[1]).toMatchObject({
+      headers: {
+        'CF-Connecting-IP': '198.51.100.9',
+        'User-Agent': 'Mine',
+        'Content-Type': 'application/json',
+      },
     });
   });
 });

@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// requestBackend forwards the visitor's headers; these tests run outside a request.
+vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/auth.server', () => ({
   getBackendToken: vi.fn(),
 }));
 
+import { headers } from 'next/headers';
 import { getBackendToken } from '@/lib/auth.server';
 import { matchResume, matchProfileResume, fetchMatchPage } from '@/app/actions/match';
 
@@ -158,6 +161,35 @@ describe('match actions', () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
       await fetchMatchPage('a/b?c');
       expect(vi.mocked(fetch).mock.calls[0]![0]).toContain('/match/a%2Fb%3Fc?');
+    });
+  });
+
+  // POST /match and /match/profile are rate-limited per client IP; without
+  // the visitor's IP every upload on the site shares one bucket.
+  describe('visitor attribution', () => {
+    beforeEach(() => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'tok' });
+      vi.mocked(headers).mockResolvedValueOnce(
+        new Headers({ 'cf-connecting-ip': '198.51.100.9' }) as never
+      );
+    });
+
+    it('sends the visitor IP with a resume upload', async () => {
+      await matchResume(createFormData());
+
+      expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
+        'CF-Connecting-IP': '198.51.100.9',
+        Authorization: 'Bearer tok',
+      });
+    });
+
+    it('sends the visitor IP with a profile match', async () => {
+      await matchProfileResume();
+
+      expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
+        'CF-Connecting-IP': '198.51.100.9',
+        Authorization: 'Bearer tok',
+      });
     });
   });
 });

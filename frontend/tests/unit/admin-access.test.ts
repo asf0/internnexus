@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// requestBackend forwards the visitor's headers; these tests run outside a request.
+vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }));
 vi.mock('@/lib/auth.server', () => ({ getBackendToken: vi.fn() }));
 
 import { getBackendToken } from '@/lib/auth.server';
