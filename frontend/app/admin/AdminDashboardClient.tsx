@@ -1,293 +1,205 @@
 'use client';
 
-import {
-  Briefcase,
-  Building2,
-  MousePointer,
-  Activity,
-  CheckCircle,
-  PlayCircle,
-  Clock,
-  TrendingUp,
-} from 'lucide-react';
-import { StatisticIcon } from '@/components/admin/StatisticIcon';
-import { getStatusColor } from '@/lib/admin-utils';
-import { AdminCard, AdminStatistic, AdminTable, AdminTag } from '@/components/admin/ui';
-import type { AdminColumn } from '@/components/admin/ui';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { RefreshCw } from 'lucide-react';
+import { Button, PageHeader } from '@/components/ui';
+import { HealthStrip } from '@/components/admin/HealthStrip';
+import { KpiTile } from '@/components/admin/KpiTile';
+import { DailyBarChart } from '@/components/admin/charts/DailyBarChart';
+import { RankedBars } from '@/components/admin/charts/RankedBars';
+import { AdminCard } from '@/components/admin/ui';
+import { getHealthReadings } from '@/lib/admin-health';
+import type { AdminDailyActivity, AdminOverview } from '@/app/actions/admin';
 
-interface JobStats {
-  readonly total_jobs: number;
-  readonly active_jobs: number;
-  readonly total_companies: number;
-  readonly jobs_by_category: Record<string, number>;
-}
-
-interface ClickStats {
-  readonly total_clicks: number;
-  readonly clicks_today: number;
-  readonly clicks_this_week: number;
-  readonly clicks_this_month: number;
-  readonly top_jobs: ReadonlyArray<{
-    readonly job_id: string;
-    readonly title: string;
-    readonly company: string;
-    readonly click_count: number;
-  }>;
-}
-
-interface PipelineStats {
-  readonly total_runs: number;
-  readonly completed: number;
-  readonly failed: number;
-  readonly running: number;
-  readonly last_success: string | null;
-  readonly last_failure: string | null;
-}
-
-interface PipelineRun {
-  readonly id: string;
-  readonly status: string;
-  readonly step_completed: string | null;
-  readonly error_message: string | null;
-  readonly error_step: string | null;
-  readonly started_at: string;
-  readonly completed_at: string | null;
-  readonly results: string | null;
+interface TopJob {
+  readonly job_id: string;
+  readonly title: string;
+  readonly company: string;
+  readonly click_count: number;
 }
 
 interface AdminDashboardClientProps {
-  readonly jobStats: JobStats;
-  readonly clickStats: ClickStats;
-  readonly pipelineStats: PipelineStats;
-  readonly latestRun: PipelineRun | null;
+  readonly overview: AdminOverview;
+  readonly daily: AdminDailyActivity | null;
+  readonly jobsByCategory: Record<string, number> | null;
+  readonly topJobs: readonly TopJob[] | null;
 }
 
-function formatDate(dateString: string | null): string {
-  if (!dateString) return 'Never';
-  return new Date(dateString).toLocaleString('en-US', {
-    timeZone: 'UTC',
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+type DailyKey = 'clicks' | 'signups' | 'mcp_calls';
+
+const ACTIVITY_CHARTS: ReadonlyArray<{ key: DailyKey; title: string; href: string }> = [
+  { key: 'clicks', title: 'Apply clicks', href: '/admin/clicks' },
+  { key: 'signups', title: 'New users', href: '/admin/users' },
+  { key: 'mcp_calls', title: 'MCP calls', href: '/admin/agent-usage' },
+];
+
+function LoadError({ what }: { readonly what: string }) {
+  return (
+    <p role="alert" className="text-danger-text py-6 text-center text-sm">
+      {what} could not be loaded. Reload the page to try again.
+    </p>
+  );
 }
 
 export default function AdminDashboardClient({
-  jobStats,
-  clickStats,
-  pipelineStats,
-  latestRun,
+  overview,
+  daily,
+  jobsByCategory,
+  topJobs,
 }: AdminDashboardClientProps) {
-  const topJobsColumns: AdminColumn<(typeof clickStats.top_jobs)[number]>[] = [
-    { title: 'Job Title', dataIndex: 'title', key: 'title', ellipsis: true },
-    { title: 'Company', dataIndex: 'company', key: 'company', ellipsis: true },
-    {
-      title: 'Clicks',
-      dataIndex: 'click_count',
-      key: 'click_count',
-      render: (count: number) => (
-        <span className="text-accent font-semibold">{count.toLocaleString()}</span>
-      ),
-    },
-  ];
+  const router = useRouter();
+  // Relative times are measured from when the server built the overview, so
+  // server and client render the same text.
+  const now = Date.parse(overview.generated_at);
+  const readings = getHealthReadings(overview, now);
+  const series = (key: DailyKey) => daily?.map((day) => day[key]) ?? [];
+  const lastWeek = (key: DailyKey) => series(key).slice(-14);
 
-  const categoryColumns: AdminColumn<{ category: string; count: number }>[] = [
-    {
-      title: 'Category',
-      dataIndex: 'category',
-      key: 'category',
-      render: (category: string) => <AdminTag color="blue">{category}</AdminTag>,
-    },
-    {
-      title: 'Jobs',
-      dataIndex: 'count',
-      key: 'count',
-      render: (count: number) => <span className="font-semibold">{count.toLocaleString()}</span>,
-    },
-  ];
-
-  const categoryData = Object.entries(jobStats.jobs_by_category)
-    .map(([category, count]) => ({ category, count }))
-    .sort((a, b) => b.count - a.count);
+  const categoryItems = Object.entries(jobsByCategory ?? {}).map(([category, count]) => ({
+    key: category,
+    label: category,
+    value: count,
+    href: `/admin/jobs?category=${encodeURIComponent(category)}`,
+  }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-foreground text-2xl font-bold">Admin Dashboard</h1>
-          <p className="text-foreground-muted">Overview of system statistics and activity</p>
+    <div className="space-y-8">
+      <PageHeader
+        title="Dashboard"
+        description="What needs attention, and how the site is being used."
+        actions={
+          <Button variant="secondary" size="sm" onClick={() => router.refresh()}>
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </Button>
+        }
+      />
+
+      <HealthStrip readings={readings} />
+
+      <section aria-labelledby="kpi-heading">
+        <h2 id="kpi-heading" className="text-foreground mb-3 text-base font-semibold">
+          Last 7 days
+        </h2>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile
+            title="Active jobs"
+            value={overview.jobs.active}
+            footer={
+              <span className="text-foreground-muted text-xs">
+                {overview.jobs.companies.toLocaleString('en-US')} companies ·{' '}
+                {overview.jobs.total.toLocaleString('en-US')} jobs in total
+              </span>
+            }
+          />
+          <KpiTile
+            title="Apply clicks"
+            value={overview.clicks.last_7d}
+            previous={overview.clicks.prev_7d}
+            trend={lastWeek('clicks')}
+          />
+          <KpiTile
+            title="New users"
+            value={overview.users.new_7d}
+            previous={overview.users.new_prev_7d}
+            trend={lastWeek('signups')}
+          />
+          <KpiTile
+            title="MCP calls"
+            value={overview.mcp.calls_7d}
+            previous={overview.mcp.calls_prev_7d}
+            trend={lastWeek('mcp_calls')}
+          />
         </div>
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={Briefcase} />
-            <AdminStatistic title="Total Jobs" value={jobStats.total_jobs} />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={CheckCircle} />
-            <AdminStatistic
-              title="Active Jobs"
-              value={jobStats.active_jobs}
-              valueClassName="text-green-600 dark:text-success"
-            />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={Building2} />
-            <AdminStatistic title="Total Companies" value={jobStats.total_companies} />
-          </div>
-        </AdminCard>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={MousePointer} />
-            <AdminStatistic title="Total Clicks" value={clickStats.total_clicks} />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={TrendingUp} />
-            <AdminStatistic
-              title="Clicks Today"
-              value={clickStats.clicks_today}
-              valueClassName="text-accent"
-            />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={Activity} />
-            <AdminStatistic title="Clicks This Week" value={clickStats.clicks_this_week} />
-          </div>
-        </AdminCard>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <PlayCircle className="h-5 w-5" />
-              Pipeline Status
-            </span>
-          }
-        >
-          <div className="grid grid-cols-3 gap-4">
-            <AdminStatistic
-              title="Total Runs"
-              value={pipelineStats.total_runs}
-              valueClassName="text-2xl"
-            />
-            <AdminStatistic
-              title="Completed"
-              value={pipelineStats.completed}
-              valueClassName="text-2xl text-green-600 dark:text-success"
-            />
-            <AdminStatistic
-              title="Failed"
-              value={pipelineStats.failed}
-              valueClassName="text-2xl text-red-600 dark:text-danger"
-            />
-          </div>
-          {pipelineStats.running > 0 && (
-            <div className="border-border mt-4 border-t pt-4">
-              <AdminTag color="processing">
-                <PlayCircle className="mr-1 inline h-3 w-3" />
-                {pipelineStats.running} currently running
-              </AdminTag>
-            </div>
-          )}
-        </AdminCard>
-
-        <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <Clock className="h-5 w-5" />
-              Last Run Status
-            </span>
-          }
-        >
-          {latestRun ? (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-foreground-muted">Status:</span>
-                <AdminTag color={getStatusColor(latestRun.status)}>
-                  {latestRun.status.toUpperCase()}
-                </AdminTag>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-foreground-muted">Started:</span>
-                <span className="text-foreground">{formatDate(latestRun.started_at)}</span>
-              </div>
-              {latestRun.completed_at && (
-                <div className="flex items-center justify-between">
-                  <span className="text-foreground-muted">Completed:</span>
-                  <span className="text-foreground">{formatDate(latestRun.completed_at)}</span>
+      <AdminCard
+        title="Activity"
+        description="Last 30 days, by UTC day. Each chart has its own scale."
+      >
+        {daily ? (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            {ACTIVITY_CHARTS.map((chart) => {
+              const total = series(chart.key).reduce((sum, value) => sum + value, 0);
+              return (
+                <div key={chart.key} className="min-w-0">
+                  <div className="mb-2 flex items-baseline justify-between gap-2">
+                    <Link
+                      href={chart.href}
+                      className="text-foreground hover:text-accent-text text-sm font-medium hover:underline"
+                    >
+                      {chart.title}
+                    </Link>
+                    <span className="text-foreground-muted text-sm tabular-nums">
+                      {total.toLocaleString('en-US')} total
+                    </span>
+                  </div>
+                  <DailyBarChart
+                    data={daily.map((day) => ({ date: day.date, value: day[chart.key] }))}
+                    valueLabel={chart.title}
+                  />
                 </div>
-              )}
-              {latestRun.error_message && (
-                <div className="dark:bg-surface-inset mt-2 rounded-lg bg-red-50 p-3">
-                  <p className="dark:text-danger text-sm text-red-600">
-                    <strong>Error:</strong> {latestRun.error_message}
-                  </p>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="text-foreground-muted py-4 text-center">
-              No pipeline runs recorded yet
-            </div>
-          )}
-        </AdminCard>
-      </div>
+              );
+            })}
+          </div>
+        ) : (
+          <LoadError what="Daily activity" />
+        )}
+      </AdminCard>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <TrendingUp className="h-5 w-5" />
-              Top Jobs by Clicks
-            </span>
+          title="Most clicked jobs"
+          description="All time"
+          extra={
+            <Link href="/admin/clicks" className="text-accent-text text-sm hover:underline">
+              Click analytics
+            </Link>
           }
         >
-          <AdminTable
-            dataSource={clickStats.top_jobs.slice(0, 5)}
-            columns={topJobsColumns}
-            rowKey="job_id"
-            pagination={false}
-            size="small"
-            emptyText="No clicks recorded yet"
-          />
+          {topJobs === null ? (
+            <LoadError what="Top jobs" />
+          ) : topJobs.length === 0 ? (
+            <p className="text-foreground-muted py-6 text-center text-sm">
+              No apply clicks recorded yet.
+            </p>
+          ) : (
+            <ol className="divide-border -my-2 divide-y">
+              {topJobs.slice(0, 8).map((job) => (
+                <li key={job.job_id} className="flex items-center justify-between gap-4 py-2.5">
+                  <div className="min-w-0">
+                    <Link
+                      href={`/admin/jobs/${job.job_id}`}
+                      className="text-foreground hover:text-accent-text block truncate text-sm font-medium hover:underline"
+                    >
+                      {job.title}
+                    </Link>
+                    <div className="text-foreground-muted truncate text-xs">{job.company}</div>
+                  </div>
+                  <span className="text-foreground-secondary shrink-0 text-sm tabular-nums">
+                    {job.click_count.toLocaleString('en-US')}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
         </AdminCard>
 
         <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <Briefcase className="h-5 w-5" />
-              Jobs by Category
-            </span>
+          title="Jobs by category"
+          description="Active and inactive"
+          extra={
+            <Link href="/admin/jobs" className="text-accent-text text-sm hover:underline">
+              All jobs
+            </Link>
           }
         >
-          <AdminTable
-            dataSource={categoryData}
-            columns={categoryColumns}
-            rowKey="category"
-            pagination={false}
-            size="small"
-            emptyText="No categories found"
-          />
+          {jobsByCategory === null ? (
+            <LoadError what="Categories" />
+          ) : (
+            <RankedBars items={categoryItems} limit={10} emptyText="No categorised jobs yet." />
+          )}
         </AdminCard>
       </div>
     </div>

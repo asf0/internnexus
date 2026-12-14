@@ -1,9 +1,18 @@
 'use client';
 
-import { Activity, Bot, CheckCircle, Clock, KeyRound, Search, Users } from 'lucide-react';
-import { StatisticIcon } from '@/components/admin/StatisticIcon';
+import Link from 'next/link';
 import { PageHeader } from '@/components/ui';
-import { AdminCard, AdminStatistic, AdminTable, AdminTag } from '@/components/admin/ui';
+import { KpiTile } from '@/components/admin/KpiTile';
+import { DailyBarChart } from '@/components/admin/charts/DailyBarChart';
+import {
+  AdminCard,
+  AdminTable,
+  AdminTag,
+  AdminTime,
+  FilterDate,
+  FilterForm,
+  FilterSelect,
+} from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
 import type {
   McpDailyUsage,
@@ -31,7 +40,6 @@ const formatDuration = (value: number) =>
   `${value.toLocaleString('en-US', { maximumFractionDigits: 1 })} ms`;
 const formatRate = (value: number) =>
   `${value.toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
-const formatDateTime = (value: string) => new Date(value).toLocaleString();
 
 export default function McpUsageClient({
   stats,
@@ -54,6 +62,9 @@ export default function McpUsageClient({
       dataIndex: 'total_calls',
       key: 'total_calls',
       align: 'right',
+      render: (value: number) => (
+        <span className="tabular-nums">{value.toLocaleString('en-US')}</span>
+      ),
       priority: 'secondary',
     },
     {
@@ -61,6 +72,9 @@ export default function McpUsageClient({
       dataIndex: 'successful_calls',
       key: 'successful_calls',
       align: 'right',
+      render: (value: number) => (
+        <span className="tabular-nums">{value.toLocaleString('en-US')}</span>
+      ),
       priority: 'detail',
     },
     {
@@ -68,6 +82,9 @@ export default function McpUsageClient({
       dataIndex: 'failed_calls',
       key: 'failed_calls',
       align: 'right',
+      render: (value: number) => (
+        <span className="tabular-nums">{value.toLocaleString('en-US')}</span>
+      ),
       priority: 'detail',
     },
     {
@@ -96,38 +113,6 @@ export default function McpUsageClient({
     },
   ];
 
-  const dailyColumns: AdminColumn<McpDailyUsage>[] = [
-    { title: 'Date', dataIndex: 'date', key: 'date', priority: 'primary' },
-    {
-      title: 'Calls',
-      dataIndex: 'total_calls',
-      key: 'total_calls',
-      align: 'right',
-      priority: 'secondary',
-    },
-    {
-      title: 'Succeeded',
-      dataIndex: 'successful_calls',
-      key: 'successful_calls',
-      align: 'right',
-      priority: 'detail',
-    },
-    {
-      title: 'Failed',
-      dataIndex: 'failed_calls',
-      key: 'failed_calls',
-      align: 'right',
-      priority: 'detail',
-    },
-    {
-      title: 'Unique users',
-      dataIndex: 'unique_users',
-      key: 'unique_users',
-      align: 'right',
-      priority: 'secondary',
-    },
-  ];
-
   const eventColumns: AdminColumn<McpUsageEvent>[] = [
     {
       title: 'Time',
@@ -135,7 +120,7 @@ export default function McpUsageClient({
       key: 'called_at',
       width: 180,
       priority: 'secondary',
-      render: (value: string) => formatDateTime(value),
+      render: (value: string) => <AdminTime value={value} />,
     },
     {
       title: 'Tool',
@@ -171,19 +156,33 @@ export default function McpUsageClient({
     },
     {
       title: 'User',
-      dataIndex: 'user_id',
-      key: 'user_id',
+      dataIndex: 'user_email',
+      key: 'user',
       ellipsis: true,
       priority: 'detail',
-      render: (value) => value || 'Deleted / unknown',
+      render: (_value, event) =>
+        event.user_id ? (
+          <Link href={`/admin/users/${event.user_id}`} className="text-accent-text hover:underline">
+            {event.user_email || event.user_id}
+          </Link>
+        ) : (
+          <span className="text-foreground-muted">Deleted user</span>
+        ),
     },
     {
       title: 'Key',
-      dataIndex: 'mcp_key_id',
-      key: 'mcp_key_id',
+      dataIndex: 'mcp_key_name',
+      key: 'key',
       ellipsis: true,
       priority: 'detail',
-      render: (value) => value || 'Deleted / unknown',
+      render: (_value, event) =>
+        event.mcp_key_id ? (
+          <span title={event.mcp_key_prefix ? `${event.mcp_key_prefix}…` : undefined}>
+            {event.mcp_key_name || event.mcp_key_prefix || event.mcp_key_id}
+          </span>
+        ) : (
+          <span className="text-foreground-muted">Deleted key</span>
+        ),
     },
     {
       title: 'Context',
@@ -192,7 +191,11 @@ export default function McpUsageClient({
       priority: 'detail',
       render: (_value, event) =>
         event.error_category ||
-        (event.job_id ? `Job ${event.job_id}` : JSON.stringify(event.metadata || {})),
+        (event.job_id
+          ? `Job ${event.job_id}`
+          : Object.keys(event.metadata || {}).length > 0
+            ? JSON.stringify(event.metadata)
+            : '—'),
     },
   ];
 
@@ -212,42 +215,59 @@ export default function McpUsageClient({
     <div className="space-y-6">
       <PageHeader
         title="MCP usage"
-        description="Monitor AI-agent tool activity, reliability, and adoption."
+        description="How AI agents use the site's tools, and how reliably they work."
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[
-          { title: 'Total calls', value: stats.total_calls, icon: Activity },
-          { title: 'Calls today', value: stats.calls_today, icon: Bot },
-          { title: 'Success rate', value: formatRate(stats.success_rate), icon: CheckCircle },
-          { title: 'Avg duration', value: formatDuration(stats.average_duration_ms), icon: Clock },
-          { title: 'Unique users', value: stats.unique_users, icon: Users },
-          { title: 'Unique keys', value: stats.unique_keys, icon: KeyRound },
-          { title: 'Searches', value: stats.search_count, icon: Search },
-          {
-            title: 'Avg search results',
-            value: stats.average_search_result_count.toFixed(1),
-            icon: Search,
-          },
-        ].map(({ title, value, icon }) => (
-          <AdminCard className="p-1" key={title}>
-            <div className="flex items-center gap-4">
-              <StatisticIcon icon={icon} />
-              <AdminStatistic title={title} value={value} />
-            </div>
-          </AdminCard>
-        ))}
+        <KpiTile
+          title="Calls today"
+          value={stats.calls_today}
+          trend={daily?.slice(-14).map((day) => day.total_calls)}
+          footer={
+            <span className="text-foreground-muted text-xs">
+              {stats.calls_this_week.toLocaleString('en-US')} this week,{' '}
+              {stats.calls_this_month.toLocaleString('en-US')} this month
+            </span>
+          }
+        />
+        <KpiTile
+          title="Success rate"
+          value={formatRate(stats.success_rate)}
+          footer={
+            <span className="text-foreground-muted text-xs">
+              Average call {formatDuration(stats.average_duration_ms)}
+            </span>
+          }
+        />
+        <KpiTile
+          title="People using MCP"
+          value={stats.unique_users}
+          footer={
+            <Link href="/admin/mcp-keys" className="text-accent-text text-xs hover:underline">
+              {stats.unique_keys.toLocaleString('en-US')} keys used
+            </Link>
+          }
+        />
+        <KpiTile
+          title="Searches"
+          value={stats.search_count}
+          footer={
+            <span className="text-foreground-muted text-xs">
+              {stats.average_search_result_count.toFixed(1)} results on average
+            </span>
+          }
+        />
       </div>
 
       <p className="text-foreground-muted text-sm">
-        {stats.calls_this_week.toLocaleString()} calls this week ·{' '}
-        {stats.calls_this_month.toLocaleString()} this month
+        {stats.total_calls.toLocaleString('en-US')} calls recorded in total.
       </p>
 
       <div className="grid grid-cols-1 gap-6 2xl:grid-cols-2">
-        <AdminCard title="Usage by tool">
+        <AdminCard title="Usage by tool" flush>
           {tools ? (
             <AdminTable
+              bordered={false}
               dataSource={tools}
               columns={toolColumns}
               rowKey="tool_name"
@@ -256,87 +276,63 @@ export default function McpUsageClient({
               size="small"
             />
           ) : (
-            <p role="alert" className="text-sm text-red-500">
+            <p role="alert" className="text-danger-text px-5 py-4 text-sm">
               Failed to load tool breakdown.
             </p>
           )}
         </AdminCard>
-        <AdminCard title="Daily activity">
+        <AdminCard title="Calls by day" description="Last 30 days, by UTC day">
           {daily ? (
-            <AdminTable
-              dataSource={daily}
-              columns={dailyColumns}
-              rowKey="date"
-              pagination={false}
-              emptyText="No daily activity recorded"
-              size="small"
+            <DailyBarChart
+              data={daily.map((day) => ({ date: day.date, value: day.total_calls }))}
+              valueLabel="Calls"
+              height={220}
             />
           ) : (
-            <p role="alert" className="text-sm text-red-500">
-              Failed to load daily activity.
+            <p role="alert" className="text-danger-text text-sm">
+              Daily activity could not be loaded.
             </p>
           )}
         </AdminCard>
       </div>
 
-      <AdminCard title="Recent events">
-        <form method="get" className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <label className="text-sm">
-            <span>Tool</span>
-            <input
+      <AdminCard title="Recent events" flush>
+        <div className="border-border border-b px-5 py-4">
+          <FilterForm
+            action="/admin/agent-usage"
+            active={Boolean(filters.tool || filters.status || filters.dateFrom || filters.dateTo)}
+          >
+            <FilterSelect
               name="tool"
+              label="Tool"
               defaultValue={filters.tool}
-              className="border-border bg-surface text-foreground mt-1 w-full rounded border px-3 py-2"
-              placeholder="search_jobs"
+              options={[
+                { value: '', label: 'All tools' },
+                ...(tools ?? []).map((tool) => ({ value: tool.tool_name, label: tool.tool_name })),
+                ...(filters.tool && !(tools ?? []).some((tool) => tool.tool_name === filters.tool)
+                  ? [{ value: filters.tool, label: filters.tool }]
+                  : []),
+              ]}
+              className="w-48"
             />
-          </label>
-          <label className="text-sm">
-            <span>Status</span>
-            <select
+            <FilterSelect
               name="status"
+              label="Result"
               defaultValue={filters.status}
-              className="border-border bg-surface text-foreground mt-1 w-full rounded border px-3 py-2"
-            >
-              <option value="">All</option>
-              <option value="success">Success</option>
-              <option value="failure">Failure</option>
-            </select>
-          </label>
-          <label className="text-sm">
-            <span>From</span>
-            <input
-              type="date"
-              name="date_from"
-              defaultValue={filters.dateFrom}
-              className="border-border bg-surface text-foreground mt-1 w-full rounded border px-3 py-2"
+              options={[
+                { value: '', label: 'All results' },
+                { value: 'success', label: 'Succeeded' },
+                { value: 'failure', label: 'Failed' },
+              ]}
+              className="w-36"
             />
-          </label>
-          <label className="text-sm">
-            <span>To</span>
-            <input
-              type="date"
-              name="date_to"
-              defaultValue={filters.dateTo}
-              className="border-border bg-surface text-foreground mt-1 w-full rounded border px-3 py-2"
-            />
-          </label>
-          <div className="flex flex-wrap items-end gap-2">
-            <button
-              type="submit"
-              className="bg-accent text-on-accent hover:bg-accent-hover rounded px-4 py-2 text-sm font-medium"
-            >
-              Filter
-            </button>
-            <a
-              href="/admin/agent-usage"
-              className="border-border text-foreground-secondary hover:bg-surface-subtle rounded border px-4 py-2 text-sm"
-            >
-              Reset
-            </a>
-          </div>
-        </form>
+            <FilterDate name="date_from" label="From (UTC day)" defaultValue={filters.dateFrom} />
+            <FilterDate name="date_to" label="To (UTC day)" defaultValue={filters.dateTo} />
+          </FilterForm>
+        </div>
         {events ? (
           <AdminTable
+            bordered={false}
             dataSource={events.items}
             columns={eventColumns}
             rowKey="id"
@@ -354,7 +350,7 @@ export default function McpUsageClient({
             size="small"
           />
         ) : (
-          <p role="alert" className="text-sm text-red-500">
+          <p role="alert" className="text-danger-text px-5 py-4 text-sm">
             Failed to load recent MCP events.
           </p>
         )}

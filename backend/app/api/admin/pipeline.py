@@ -18,7 +18,7 @@ from app.schemas.admin import (
 )
 from app.auth.dependencies import AdminDep
 from app.infra.db import get_db
-from app.models import PipelineCommand, PipelineCommandStatus, PipelineRun, PipelineRunStatus
+from app.models import PipelineCommand, PipelineCommandStatus, PipelineRun, PipelineRunStatus, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
 from .shared import VALID_PIPELINE_STEPS, _add_admin_audit_log, paginate
@@ -168,6 +168,65 @@ async def list_pipeline_runs(
 
 
 
+def _command_response(command: PipelineCommand, requested_by_email: str | None = None) -> PipelineCommandResponse:
+    return PipelineCommandResponse(
+        id=command.id,
+        status=command.status.value,
+        step=command.step,
+        skip_discover=command.skip_discover,
+        dry_run=command.dry_run,
+        process_all=command.process_all,
+        test_mode=command.test_mode,
+        limit=command.limit,
+        requested_by=command.requested_by,
+        run_id=command.run_id,
+        error_message=command.error_message,
+        result=command.result,
+        created_at=command.created_at,
+        started_at=command.started_at,
+        completed_at=command.completed_at,
+        requested_by_email=requested_by_email,
+    )
+
+
+@router.get("/pipeline-commands", responses={400: {"description": "Bad request"}})
+@limiter.limit(RATE_LIMITS["admin_read"])
+async def list_pipeline_commands(
+    request: Request,
+    admin: AdminDep,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: Annotated[int, Query(ge=1, le=1_000_000, description="Page number")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description="Items per page")] = 20,
+    status: Annotated[str | None, Query(description="pending, running, completed or failed")] = None,
+) -> AdminListResponse[PipelineCommandResponse]:
+    """List pipeline commands, newest first, with the requesting admin's email."""
+    query = select(PipelineCommand, User.email.label("requested_by_email")).outerjoin(
+        User, User.id == PipelineCommand.requested_by
+    )
+    if status:
+        try:
+            query = query.where(PipelineCommand.status == PipelineCommandStatus(status))
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid status. Must be one of: pending, running, completed, failed",
+            )
+
+    count_stmt = select(func.count(PipelineCommand.id))
+    if status:
+        count_stmt = count_stmt.where(PipelineCommand.status == PipelineCommandStatus(status))
+
+    return await paginate(
+        db,
+        base_query=query,
+        page=page,
+        page_size=page_size,
+        mapper=lambda row: _command_response(row[0], row[1]),
+        order_by=(PipelineCommand.created_at.desc(), PipelineCommand.id.desc()),
+        count_stmt=count_stmt,
+    )
+
+
 @router.post("/pipeline-runs/trigger", status_code=202, responses={400: {"description": "Bad request"}})
 @limiter.limit(RATE_LIMITS["admin_write"])
 async def trigger_pipeline_run(
@@ -185,6 +244,12 @@ async def trigger_pipeline_run(
             status_code=400,
             detail=f"Invalid step. Must be one of: {sorted(VALID_PIPELINE_STEPS)}",
         )
+    # Mirror pipeline/cli/args.py: these options only mean something for the
+    # clean-up step (a full run applies process_all to its clean-up step).
+    if data.process_all and data.step not in (None, "cleanup"):
+        raise HTTPException(status_code=400, detail="process_all applies only to a full run or the cleanup step")
+    if data.test_mode and data.step != "cleanup":
+        raise HTTPException(status_code=400, detail="test_mode requires the cleanup step")
 
     command = PipelineCommand(
         status=PipelineCommandStatus.pending,
@@ -208,7 +273,7 @@ async def trigger_pipeline_run(
     )
     await commit_or_500(db, operation="trigger pipeline run", detail="Database operation failed")
     await db.refresh(command)
-    return PipelineCommandResponse.model_validate(command)
+    return _command_response(command, None)
 
 
 @router.get("/pipeline-runs/{run_id}", responses={404: {"description": "Not found"}})

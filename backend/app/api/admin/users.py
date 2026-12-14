@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -82,6 +82,8 @@ async def list_users(
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
     search: Annotated[str | None, Query(description='Search in email and name')] = None,
     is_admin: Annotated[bool | None, Query(description='Filter by admin status')] = None,
+    sort_by: Annotated[str, Query(description="created_at, email or name")] = "created_at",
+    sort_order: Annotated[str, Query(description="asc or desc")] = "desc",
 ) -> AdminListResponse[AdminUserResponse]:
     """List users with pagination, search, and admin filter.
 
@@ -97,8 +99,26 @@ async def list_users(
     Returns:
         Paginated list of users with admin role and provider info
     """
+    sort_columns = {
+        "created_at": User.created_at,
+        "email": func.lower(User.email),
+        "name": func.lower(User.name),
+    }
+    if sort_by not in sort_columns:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid sort_by. Must be one of: {sorted(sort_columns)}"
+        )
+    if sort_order not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail="Invalid sort_order. Must be one of: asc, desc")
+    ascending = sort_order == "asc"
+    column = sort_columns[sort_by]
+    primary = column.asc() if ascending else column.desc()
+    if sort_by == "name":
+        primary = primary.nulls_last()
+    tiebreak = User.id.asc() if ascending else User.id.desc()
+
     # Build base query with relationships
-    query = _base_user_query()
+    query = _base_user_query().order_by(None)
 
     # Apply search filter
     if search:
@@ -124,6 +144,7 @@ async def list_users(
         page=page,
         page_size=page_size,
         mapper=user_to_admin_response,
+        order_by=(primary, tiebreak),
         scalars=True,
     )
 

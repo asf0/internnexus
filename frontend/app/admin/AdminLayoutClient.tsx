@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { logoutUser } from '@/app/actions/auth';
@@ -12,6 +13,13 @@ import {
   LogOut,
   Bot,
   Construction,
+  Server,
+  KeyRound,
+  ScrollText,
+  Menu,
+  X,
+  ExternalLink,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import {
@@ -20,7 +28,7 @@ import {
   AdminMenu,
   AdminResult,
   AdminToastProvider,
-  type AdminMenuItem,
+  type AdminMenuSection,
 } from '@/components/admin/ui';
 
 interface AdminLayoutClientProps {
@@ -38,24 +46,105 @@ interface AdminLayoutClientProps {
   readonly children: React.ReactNode;
 }
 
-const menuItems: AdminMenuItem[] = [
-  { key: '/admin', icon: LayoutDashboard, label: 'Dashboard' },
-  { key: '/admin/jobs', icon: List, label: 'Jobs' },
-  { key: '/admin/users', icon: User, label: 'Users' },
-  { key: '/admin/clicks', icon: BarChart3, label: 'Clicks' },
-  { key: '/admin/agent-usage', icon: Bot, label: 'MCP usage' },
-  { key: '/admin/pipeline', icon: RefreshCw, label: 'Pipeline' },
-  { key: '/admin/maintenance', icon: Construction, label: 'Maintenance' },
+const menuSections: readonly AdminMenuSection[] = [
+  { items: [{ key: '/admin', icon: LayoutDashboard, label: 'Dashboard' }] },
+  {
+    label: 'Content',
+    items: [
+      { key: '/admin/jobs', icon: List, label: 'Jobs' },
+      { key: '/admin/boards', icon: Server, label: 'Boards' },
+    ],
+  },
+  {
+    label: 'People',
+    items: [
+      { key: '/admin/users', icon: User, label: 'Users' },
+      { key: '/admin/mcp-keys', icon: KeyRound, label: 'MCP keys' },
+    ],
+  },
+  {
+    label: 'Analytics',
+    items: [
+      { key: '/admin/clicks', icon: BarChart3, label: 'Clicks' },
+      { key: '/admin/agent-usage', icon: Bot, label: 'MCP usage' },
+    ],
+  },
+  {
+    label: 'System',
+    items: [
+      { key: '/admin/pipeline', icon: RefreshCw, label: 'Pipeline' },
+      { key: '/admin/audit-log', icon: ScrollText, label: 'Audit log' },
+      { key: '/admin/maintenance', icon: Construction, label: 'Maintenance' },
+    ],
+  },
 ];
 
-function getSelectedKey(pathname: string): string {
-  if (pathname.startsWith('/admin/jobs')) return '/admin/jobs';
-  if (pathname.startsWith('/admin/users')) return '/admin/users';
-  if (pathname.startsWith('/admin/clicks')) return '/admin/clicks';
-  if (pathname.startsWith('/admin/pipeline')) return '/admin/pipeline';
-  if (pathname.startsWith('/admin/agent-usage')) return '/admin/agent-usage';
-  if (pathname.startsWith('/admin/maintenance')) return '/admin/maintenance';
-  return '/admin';
+const menuItems = menuSections.flatMap((section) => section.items);
+
+export function getSelectedKey(pathname: string): string {
+  // Longest matching prefix wins, so /admin/jobs/123 selects "Jobs", not "Dashboard".
+  const match = menuItems
+    .filter((item) => item.key !== '/admin')
+    .find((item) => pathname === item.key || pathname.startsWith(`${item.key}/`));
+  return match?.key ?? '/admin';
+}
+
+export interface Crumb {
+  readonly label: string;
+  readonly href?: string;
+}
+
+export function getBreadcrumbs(pathname: string): Crumb[] {
+  const selectedKey = getSelectedKey(pathname);
+  const section = menuItems.find((item) => item.key === selectedKey);
+  if (!section || section.key === '/admin') return [{ label: 'Dashboard' }];
+  const isDetail = pathname !== section.key && pathname.startsWith(`${section.key}/`);
+  if (!isDetail) return [{ label: section.label }];
+  return [{ label: section.label, href: section.key }, { label: 'Details' }];
+}
+
+function Breadcrumbs({ pathname }: { readonly pathname: string }) {
+  const crumbs = getBreadcrumbs(pathname);
+  return (
+    <nav aria-label="Breadcrumb" className="min-w-0">
+      <ol className="flex min-w-0 items-center gap-1.5 text-sm">
+        {crumbs.map((crumb, index) => {
+          const isLast = index === crumbs.length - 1;
+          return (
+            <li key={`${crumb.label}-${index}`} className="flex min-w-0 items-center gap-1.5">
+              {index > 0 && (
+                <ChevronRight className="text-foreground-muted h-3.5 w-3.5 shrink-0" aria-hidden />
+              )}
+              {crumb.href && !isLast ? (
+                <Link
+                  href={crumb.href}
+                  className="text-foreground-muted hover:text-foreground truncate"
+                >
+                  {crumb.label}
+                </Link>
+              ) : (
+                <span
+                  className="text-foreground truncate font-semibold"
+                  aria-current={isLast ? 'page' : undefined}
+                >
+                  {crumb.label}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
+function Brand() {
+  return (
+    <Link href="/admin" className="text-foreground flex items-baseline gap-2 whitespace-nowrap">
+      <span className="text-base font-bold tracking-tight">InternNexus</span>
+      <span className="text-foreground-muted text-sm">Admin</span>
+    </Link>
+  );
 }
 
 export default function AdminLayoutClient({
@@ -69,6 +158,18 @@ export default function AdminLayoutClient({
   const router = useRouter();
   const selectedKey = getSelectedKey(pathname);
   const userLabel = user?.name || user?.email || 'Admin';
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!drawerOpen) return;
+    drawerCloseRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDrawerOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
 
   const handleLogout = async () => {
     // The session is cleared locally even if backend revocation fails.
@@ -83,7 +184,7 @@ export default function AdminLayoutClient({
     {
       key: 'logout',
       icon: LogOut,
-      label: 'Logout',
+      label: 'Log out',
       onClick: handleLogout,
     },
   ];
@@ -108,7 +209,7 @@ export default function AdminLayoutClient({
           status="403"
           title="Access Denied"
           subTitle="You do not have admin privileges to access this page."
-          extra={<Button onClick={handleLogout}>Logout</Button>}
+          extra={<Button onClick={handleLogout}>Log out</Button>}
         />
       </div>
     );
@@ -116,37 +217,97 @@ export default function AdminLayoutClient({
 
   return (
     <AdminToastProvider>
-      <div className="bg-canvas grid min-h-screen w-full grid-cols-[232px_minmax(0,1fr)] max-[900px]:block">
-        <aside className="border-border bg-surface dark:bg-nav sticky top-0 h-screen overflow-y-auto border-r max-[900px]:hidden">
-          <div className="border-border text-foreground flex h-16 items-center border-b px-6 text-lg font-bold whitespace-nowrap">
-            InternNexus
+      <div className="bg-canvas grid min-h-screen w-full grid-cols-[220px_minmax(0,1fr)] max-[900px]:block">
+        <aside className="border-border bg-surface dark:bg-nav sticky top-0 flex h-screen flex-col overflow-y-auto border-r max-[900px]:hidden">
+          <div className="border-border flex h-14 shrink-0 items-center border-b px-6">
+            <Brand />
           </div>
-          <AdminMenu items={menuItems} selectedKey={selectedKey} />
+          <div className="flex-1">
+            <AdminMenu sections={menuSections} selectedKey={selectedKey} />
+          </div>
+          <div className="border-border border-t px-3 py-3">
+            <Link
+              href="/"
+              className="text-foreground-muted hover:bg-surface-subtle hover:text-foreground flex items-center gap-3 rounded-md px-3 py-2 text-sm"
+            >
+              <ExternalLink className="h-4 w-4" aria-hidden />
+              View site
+            </Link>
+          </div>
         </aside>
 
-        <div className="bg-canvas min-w-0">
-          <header className="border-border bg-surface/95 dark:bg-nav/95 sticky top-0 z-10 flex h-16 w-full min-w-0 items-center justify-between gap-4 border-b px-6 backdrop-blur max-[900px]:px-4">
-            <div className="text-foreground min-w-0 truncate text-lg font-semibold max-[900px]:text-base">
-              InternNexus Admin
-            </div>
-            <AdminDropdown
-              trigger={
+        {drawerOpen && (
+          <div className="fixed inset-0 z-40 min-[901px]:hidden">
+            <button
+              type="button"
+              className="absolute inset-0 bg-black/40"
+              aria-label="Close navigation"
+              onClick={() => setDrawerOpen(false)}
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Admin navigation menu"
+              className="bg-surface dark:bg-nav border-border absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col overflow-y-auto border-r shadow-xl"
+            >
+              <div className="border-border flex h-14 shrink-0 items-center justify-between border-b px-4">
+                <Brand />
                 <button
                   type="button"
-                  className="text-foreground inline-flex max-w-80 cursor-pointer items-center gap-2"
-                  aria-label={`Open administrator menu for ${userLabel}`}
+                  onClick={() => setDrawerOpen(false)}
+                  className="text-foreground-muted hover:bg-surface-subtle rounded-md p-2"
+                  aria-label="Close navigation"
+                  ref={drawerCloseRef}
                 >
-                  <AdminAvatar src={user?.image} alt={userLabel} />
-                  <span className="min-w-0 truncate max-[900px]:hidden">{userLabel}</span>
+                  <X className="h-5 w-5" />
                 </button>
-              }
-              items={userMenuItems}
-            />
-          </header>
-
-          <div className="border-border bg-surface dark:bg-nav hidden border-b max-[900px]:block max-[480px]:[&_a]:flex-col max-[480px]:[&_a]:gap-1 max-[480px]:[&_a]:px-1 max-[480px]:[&_a]:text-xs max-[900px]:[&_ul]:grid max-[900px]:[&_ul]:grid-cols-3 max-[900px]:[&_ul]:gap-1 max-[900px]:[&_ul]:p-2">
-            <AdminMenu items={menuItems} selectedKey={selectedKey} />
+              </div>
+              <AdminMenu
+                sections={menuSections}
+                selectedKey={selectedKey}
+                onNavigate={() => setDrawerOpen(false)}
+              />
+            </div>
           </div>
+        )}
+
+        <div className="min-w-0">
+          <header className="border-border bg-surface/95 dark:bg-nav/95 sticky top-0 z-30 flex h-14 w-full min-w-0 items-center justify-between gap-4 border-b px-6 backdrop-blur max-[900px]:px-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                className="text-foreground-secondary hover:bg-surface-subtle rounded-md p-2 min-[901px]:hidden"
+                aria-label="Open navigation"
+                aria-expanded={drawerOpen}
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <Breadcrumbs pathname={pathname} />
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              <Link
+                href="/"
+                className="text-foreground-muted hover:text-foreground hidden items-center gap-1.5 text-sm min-[901px]:inline-flex"
+              >
+                View site
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+              </Link>
+              <AdminDropdown
+                trigger={
+                  <button
+                    type="button"
+                    className="text-foreground inline-flex max-w-64 cursor-pointer items-center gap-2"
+                    aria-label={`Open administrator menu for ${userLabel}`}
+                  >
+                    <AdminAvatar src={user?.image} alt={userLabel} />
+                    <span className="min-w-0 truncate text-sm max-[900px]:hidden">{userLabel}</span>
+                  </button>
+                }
+                items={userMenuItems}
+              />
+            </div>
+          </header>
 
           {maintenanceEnabled && (
             <div
@@ -161,7 +322,7 @@ export default function AdminLayoutClient({
             </div>
           )}
 
-          <main className="border-border bg-surface m-6 min-h-[calc(100vh-7rem)] min-w-0 rounded-xl border p-6 shadow-sm max-[900px]:m-3 max-[900px]:min-h-[calc(100vh-10rem)] max-[900px]:p-4">
+          <main className="mx-auto w-full max-w-[1440px] min-w-0 px-6 py-6 max-[900px]:px-3 max-[900px]:py-4">
             {children}
           </main>
         </div>

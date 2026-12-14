@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Eye, Search, Download, Loader2 } from 'lucide-react';
-import { Button, Input, LoadingSpinner, PageHeader } from '@/components/ui';
+import { Search, Download, Loader2 } from 'lucide-react';
+import { Button, Input, PageHeader } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
 import {
   fetchUsers,
@@ -11,14 +12,20 @@ import {
   type AdminUser,
   type PaginatedResponse,
 } from '@/app/actions/admin';
-import { AdminTable, AdminTag, useAdminMessage } from '@/components/admin/ui';
-import type { AdminColumn } from '@/components/admin/ui';
+import { AdminCard, AdminTable, AdminTag, AdminTime, useAdminMessage } from '@/components/admin/ui';
+import type { AdminColumn, AdminSortOrder } from '@/components/admin/ui';
+
+const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 350;
+const SORT_KEYS = new Set(['created_at', 'email', 'name']);
 
 const adminOptions = [
-  { value: 'all', label: 'All' },
+  { value: 'all', label: 'Everyone' },
   { value: 'true', label: 'Admins' },
   { value: 'false', label: 'Non-admins' },
 ];
+
+const PROVIDER_LABELS: Record<string, string> = { github: 'GitHub', google: 'Google' };
 
 export default function AdminUsersPage() {
   const router = useRouter();
@@ -29,67 +36,72 @@ export default function AdminUsersPage() {
   const [data, setData] = useState<PaginatedResponse<AdminUser> | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
-  const page = Number.parseInt(searchParams.get('page') || '1', 10);
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
   const search = searchParams.get('search') || '';
   const isAdminFilter = searchParams.get('is_admin') || 'all';
+  const requestedSort = searchParams.get('sort_by') || '';
+  const sortBy = SORT_KEYS.has(requestedSort) ? requestedSort : 'created_at';
+  const sortOrder: AdminSortOrder = searchParams.get('sort_order') === 'asc' ? 'asc' : 'desc';
 
-  const [form, setForm] = useState({ search, is_admin: isAdminFilter || 'all' });
+  const [searchText, setSearchText] = useState(search);
+  // See the jobs list: a URL change this page made must not reset the box.
+  const pushedSearch = useRef(search);
 
   useEffect(() => {
-    setForm({ search, is_admin: isAdminFilter || 'all' });
-  }, [search, isAdminFilter]);
+    if (pushedSearch.current === search) return;
+    pushedSearch.current = search;
+    setSearchText(search);
+  }, [search]);
 
-  const loadUsers = useCallback(
-    async (
-      params: {
-        page?: number;
-        search?: string;
-        isAdmin?: string;
-      } = {}
-    ) => {
-      setLoading(true);
-      const result = await fetchUsers({
-        page: params.page || page,
-        pageSize: 20,
-        search: params.search ?? search,
-        isAdmin: params.isAdmin && params.isAdmin !== 'all' ? params.isAdmin === 'true' : undefined,
-        sortBy: 'created_at',
-        sortOrder: 'desc',
-      });
-
-      if (result.data) {
-        setData(result.data);
-      } else {
-        message.error(result.error || 'Failed to load users');
+  const buildUrl = useCallback(
+    (changes: Record<string, string | null>, resetPage = true) => {
+      const params = new URLSearchParams(searchParams.toString());
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null || value === '' || (key === 'is_admin' && value === 'all')) {
+          params.delete(key);
+        } else {
+          params.set(key, value);
+        }
       }
-      setLoading(false);
+      if (resetPage) params.delete('page');
+      const query = params.toString();
+      return query ? `/admin/users?${query}` : '/admin/users';
     },
-    [page, search, isAdminFilter, message]
+    [searchParams]
   );
+
+  useEffect(() => {
+    const next = searchText.trim();
+    if (next === search) return;
+    const timer = window.setTimeout(() => {
+      pushedSearch.current = next;
+      router.replace(buildUrl({ search: next }));
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchText, search, buildUrl, router]);
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    const result = await fetchUsers({
+      page,
+      pageSize: PAGE_SIZE,
+      search,
+      isAdmin: isAdminFilter !== 'all' ? isAdminFilter === 'true' : undefined,
+      sortBy,
+      sortOrder,
+    });
+
+    if (result.data) {
+      setData(result.data);
+    } else {
+      message.error(result.error || 'Failed to load users');
+    }
+    setLoading(false);
+  }, [page, search, isAdminFilter, sortBy, sortOrder, message]);
 
   useEffect(() => {
     loadUsers();
   }, [loadUsers]);
-
-  const handleSearch = (e: React.SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
-    e.preventDefault();
-    const params = new URLSearchParams();
-    params.set('page', '1');
-    if (form.search) params.set('search', form.search);
-    if (form.is_admin && form.is_admin !== 'all') {
-      params.set('is_admin', form.is_admin);
-    }
-    router.push(`/admin/users?${params.toString()}`);
-  };
-
-  const buildPageUrl = useCallback(
-    (p: number) => {
-      const params = new URLSearchParams(searchParams.toString());
-      params.set('page', String(p));
-      return `/admin/users?${params.toString()}`;
-    },
-    [searchParams]
-  );
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -113,158 +125,163 @@ export default function AdminUsersPage() {
       title: 'Email',
       dataIndex: 'email',
       key: 'email',
+      sortKey: 'email',
       priority: 'primary',
       mobileLabel: 'User',
       ellipsis: true,
-      render: (email: string) => <span className="text-foreground font-medium">{email}</span>,
+      render: (email: string, record: AdminUser) => (
+        <Link
+          href={`/admin/users/${record.id}`}
+          className="text-accent-text font-medium hover:underline"
+          title={email}
+        >
+          {email}
+        </Link>
+      ),
     },
     {
       title: 'Name',
       dataIndex: 'name',
       key: 'name',
+      sortKey: 'name',
       ellipsis: true,
       priority: 'secondary',
-      render: (name: string | null) => <span className="text-foreground-muted">{name || '-'}</span>,
+      render: (name: string | null) => (
+        <span className="text-foreground-secondary">{name || '—'}</span>
+      ),
     },
     {
-      title: 'Admin Role',
+      title: 'Role',
       dataIndex: 'admin_role',
       key: 'admin_role',
-      width: 120,
+      width: 130,
       priority: 'secondary',
       render: (role: string | null) => {
-        if (!role) return null;
-        const color = role === 'super_admin' ? 'gold' : 'blue';
-        return <AdminTag color={color}>{role}</AdminTag>;
+        if (!role) return <span className="text-foreground-muted">User</span>;
+        return (
+          <AdminTag color={role === 'super_admin' ? 'gold' : 'blue'}>
+            {role === 'super_admin' ? 'Super admin' : 'Admin'}
+          </AdminTag>
+        );
       },
     },
     {
-      title: 'Provider',
+      title: 'Sign-in',
       dataIndex: 'provider',
       key: 'provider',
       width: 100,
       priority: 'detail',
-      render: (provider: string | null) => {
-        if (!provider) {
-          return <AdminTag color="default">credentials</AdminTag>;
-        }
-        const providerColors: Record<string, string> = {
-          github: 'default',
-          google: 'blue',
-        };
-        return <AdminTag color={providerColors[provider] || 'default'}>{provider}</AdminTag>;
-      },
+      render: (provider: string | null) =>
+        provider ? (
+          (PROVIDER_LABELS[provider] ?? provider)
+        ) : (
+          <span className="text-foreground-muted">—</span>
+        ),
     },
     {
-      title: 'Active',
+      title: 'Status',
       dataIndex: 'is_active',
       key: 'is_active',
-      width: 80,
+      width: 100,
       priority: 'secondary',
       render: (active: boolean) => (
-        <AdminTag color={active ? 'green' : 'red'}>{active ? 'Active' : 'Inactive'}</AdminTag>
+        <AdminTag color={active ? 'success' : 'error'}>
+          {active ? 'Active' : 'Deactivated'}
+        </AdminTag>
       ),
     },
     {
-      title: 'Created At',
+      title: 'Joined',
       dataIndex: 'created_at',
       key: 'created_at',
-      width: 160,
+      sortKey: 'created_at',
+      width: 140,
       priority: 'detail',
-      render: (date: string) =>
-        new Date(date).toLocaleDateString('en-US', {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-        }),
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      width: 80,
-      priority: 'secondary',
-      render: (_: unknown, record: AdminUser) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => router.push(`/admin/users/${record.id}`)}
-          title="View user details"
-          aria-label="View user details"
-        >
-          <Eye className="h-4 w-4" />
-        </Button>
-      ),
+      render: (date: string) => <AdminTime value={date} mode="relative" />,
     },
   ];
+
+  const filtered = Boolean(search || isAdminFilter !== 'all');
 
   return (
     <div>
       <PageHeader
         title="Users"
+        description={
+          data ? `${data.total.toLocaleString('en-US')} users match` : 'Everyone with an account'
+        }
         className="mb-6"
         actions={
-          <>
-            <Button variant="outline" size="sm" onClick={handleExport} disabled={isExporting}>
-              {isExporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              {isExporting ? 'Exporting...' : 'Export CSV'}
-            </Button>
-          </>
+          <Button variant="outline" size="sm" onClick={handleExport} disabled={isExporting}>
+            {isExporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            {isExporting ? 'Exporting…' : 'Export CSV'}
+          </Button>
         }
       />
 
-      <form
-        onSubmit={handleSearch}
-        className="mb-4 grid grid-cols-1 items-end gap-4 sm:grid-cols-[minmax(0,18rem)_10rem_auto]"
-      >
-        <div className="min-w-0">
-          <Input
-            placeholder="Search by email or name..."
-            value={form.search}
-            onChange={(e) => setForm((f) => ({ ...f, search: e.target.value }))}
-            icon={Search}
-          />
-        </div>
-        <div className="min-w-0">
+      <AdminCard className="mb-4">
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,22rem)_12rem_auto]">
+          <div className="min-w-0">
+            <Input
+              placeholder="Search email or name"
+              aria-label="Search email or name"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              icon={Search}
+            />
+          </div>
           <SingleSelect
             options={adminOptions}
-            value={form.is_admin}
-            onChange={(value) => setForm((f) => ({ ...f, is_admin: value }))}
-            placeholder="Admin Filter"
+            value={isAdminFilter}
+            onChange={(value) => router.push(buildUrl({ is_admin: value }))}
+            placeholder="Role"
+            ariaLabel="Filter by role"
           />
+          {filtered && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => router.push('/admin/users')}
+              className="justify-self-start"
+            >
+              Clear filters
+            </Button>
+          )}
         </div>
-        <Button type="submit" variant="primary" size="sm">
-          Search
-        </Button>
-      </form>
+      </AdminCard>
 
-      {loading && !data ? (
-        <div className="flex justify-center py-12">
-          <LoadingSpinner />
-        </div>
-      ) : (
-        <AdminTable
-          dataSource={data?.items || []}
-          columns={columns}
-          rowKey="id"
-          loading={loading}
-          pagination={
-            data
-              ? {
-                  current: page,
-                  pageSize: 20,
-                  total: data.total,
-                  buildPageUrl,
-                }
-              : false
-          }
-          size="small"
-          emptyText="No users found"
-        />
-      )}
+      <AdminTable
+        dataSource={data?.items || []}
+        columns={columns}
+        rowKey="id"
+        loading={loading}
+        sort={{
+          by: sortBy,
+          order: sortOrder,
+          buildSortUrl: (by, order) => buildUrl({ sort_by: by, sort_order: order }),
+        }}
+        pagination={
+          data
+            ? {
+                current: page,
+                pageSize: PAGE_SIZE,
+                total: data.total,
+                buildPageUrl: (p) => {
+                  const params = new URLSearchParams(searchParams.toString());
+                  params.set('page', String(p));
+                  return `/admin/users?${params.toString()}`;
+                },
+              }
+            : false
+        }
+        size="small"
+        emptyText={filtered ? 'No users match these filters.' : 'No users yet.'}
+      />
     </div>
   );
 }

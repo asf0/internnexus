@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from typing import Annotated
 
 from datetime import datetime, timezone
@@ -31,6 +32,20 @@ from app.infra.commit import commit_or_500
 
 router = APIRouter()
 _JOB_NOT_FOUND = "Job not found"
+_JOB_SORT_FIELDS = {"posted_at", "title", "company", "click_count", "last_seen"}
+
+
+def _parse_enum[E: enum.Enum](enum_cls: type[E], value: str | None, name: str) -> E | None:
+    """Parse an optional enum query value or raise the admin 400."""
+    if not value:
+        return None
+    try:
+        return enum_cls(value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid {name}. Must be one of: {[member.value for member in enum_cls]}",
+        )
 
 
 async def _get_job_or_404(db: AsyncSession, job_id: UUID) -> Job:
@@ -53,6 +68,11 @@ async def list_jobs(
     company: Annotated[str | None, Query(description='Filter by company name')] = None,
     category: Annotated[str | None, Query(description='Filter by job category')] = None,
     is_active: Annotated[bool | None, Query(description='Filter by active status')] = None,
+    source: Annotated[str | None, Query(description='Filter by job source')] = None,
+    job_type: Annotated[str | None, Query(description='Filter by job type')] = None,
+    work_mode: Annotated[str | None, Query(description='Filter by work mode')] = None,
+    sort_by: Annotated[str, Query(description='posted_at, title, company, click_count or last_seen')] = "posted_at",
+    sort_order: Annotated[str, Query(description='asc or desc')] = "desc",
 ) -> AdminListResponse[AdminJobResponse]:
     """List all jobs with pagination and filters for admin dashboard.
 
@@ -72,6 +92,16 @@ async def list_jobs(
     Returns:
         Paginated list of jobs with click counts
     """
+    if sort_by not in _JOB_SORT_FIELDS:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid sort_by. Must be one of: {sorted(_JOB_SORT_FIELDS)}"
+        )
+    if sort_order not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail="Invalid sort_order. Must be one of: asc, desc")
+    source_enum = _parse_enum(JobSource, source, "source")
+    job_type_enum = _parse_enum(JobType, job_type, "job_type")
+    work_mode_enum = _parse_enum(WorkMode, work_mode, "work_mode")
+
     # Build base query with click count subquery
     click_count_subquery = (
         select(JobClick.job_id, func.count(JobClick.id).label("click_count")).group_by(JobClick.job_id).subquery()
@@ -99,6 +129,25 @@ async def list_jobs(
     if is_active is not None:
         query = query.where(Job.is_active == is_active)
 
+    if source_enum is not None:
+        query = query.where(Job.source == source_enum)
+    if job_type_enum is not None:
+        query = query.where(Job.job_type == job_type_enum)
+    if work_mode_enum is not None:
+        query = query.where(Job.work_mode == work_mode_enum)
+
+    sort_columns = {
+        "posted_at": Job.posted_at,
+        "title": func.lower(Job.title),
+        "company": func.lower(Job.company),
+        "click_count": func.coalesce(click_count_subquery.c.click_count, 0),
+        "last_seen": Job.last_seen,
+    }
+    sort_column = sort_columns[sort_by]
+    direction = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    if sort_by == "posted_at":
+        direction = direction.nulls_last()
+
     # Get total count for pagination
     def _map(row) -> AdminJobResponse:
         return job_to_admin_response(row[0], click_count=int(row[1] or 0))
@@ -109,7 +158,7 @@ async def list_jobs(
         page=page,
         page_size=page_size,
         mapper=_map,
-        order_by=(Job.last_seen.desc(),),
+        order_by=(direction, Job.id.asc() if sort_order == "asc" else Job.id.desc()),
     )
 
 

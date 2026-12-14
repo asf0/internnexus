@@ -1,11 +1,18 @@
 'use client';
 
-import { PlayCircle, CheckCircle, XCircle, Clock, Activity, AlertCircle } from 'lucide-react';
-import { StatisticIcon } from '@/components/admin/StatisticIcon';
-import { PageHeader } from '@/components/ui';
-import { getStatusColor } from '@/lib/admin-utils';
-import { AdminCard, AdminStatistic, AdminTable, AdminTag } from '@/components/admin/ui';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Play, RefreshCw } from 'lucide-react';
+import { Button, PageHeader } from '@/components/ui';
+import { AdminCard, AdminTable, AdminTag, AdminTime, useAdminMessage } from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
+import type { PipelineCommand } from '@/app/actions/admin';
+import { formatDuration, getStatusColor } from '@/lib/admin-utils';
+import { stepLabel } from '@/lib/pipeline-results';
+import RunPipelineModal from './RunPipelineModal';
+import RunDetailModal, { type PipelineRunDetail } from './RunDetailModal';
+import { StepTrack } from './StepTrack';
 
 interface PipelineStats {
   readonly total_runs: number;
@@ -16,19 +23,8 @@ interface PipelineStats {
   readonly last_failure: string | null;
 }
 
-interface PipelineRun {
-  readonly id: string;
-  readonly status: string;
-  readonly step_completed: string | null;
-  readonly error_message: string | null;
-  readonly error_step: string | null;
-  readonly started_at: string;
-  readonly completed_at: string | null;
-  readonly results: string | null;
-}
-
 interface PipelineRunsListResponse {
-  readonly items: Array<PipelineRun>;
+  readonly items: ReadonlyArray<PipelineRunDetail>;
   readonly total: number;
   readonly page: number;
   readonly page_size: number;
@@ -37,101 +33,162 @@ interface PipelineRunsListResponse {
 
 interface PipelineRunsClientProps {
   readonly pipelineStats: PipelineStats;
-  readonly latestRun: PipelineRun | null;
+  readonly latestRun: PipelineRunDetail | null;
   readonly pipelineRuns: PipelineRunsListResponse | null;
+  readonly commands: readonly PipelineCommand[] | null;
   readonly statusFilter: string;
   readonly currentPage: number;
 }
 
-function formatDate(dateString: string | null): string {
-  if (!dateString) return '-';
-  return new Date(dateString).toLocaleString('en-US', {
-    timeZone: 'UTC',
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+const AUTO_REFRESH_MS = 15_000;
+
+const statusOptions = [
+  { label: 'All', value: '' },
+  { label: 'Running', value: 'running' },
+  { label: 'Completed', value: 'completed' },
+  { label: 'Failed', value: 'failed' },
+];
+
+function describeCommand(command: PipelineCommand): string {
+  const parts = [command.step ? `Only ${stepLabel(command.step)}` : 'Full run'];
+  if (command.dry_run) parts.push('dry run');
+  if (command.process_all) parts.push('clean up every job');
+  if (command.test_mode) parts.push('clean-up test mode');
+  if (command.limit) parts.push(`limit ${command.limit.toLocaleString('en-US')}`);
+  return parts.join(', ');
 }
 
-function formatStep(step: string | null): string {
-  if (!step) return '-';
-  return step.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function LatestRunStatus({ status }: { readonly status: string }) {
-  if (status === 'running') {
-    return (
-      <AdminTag color="processing">
-        <PlayCircle className="mr-1 inline h-3 w-3" />
-        Currently Running
-      </AdminTag>
-    );
-  }
-  if (status === 'completed') {
-    return (
-      <AdminTag color="success">
-        <CheckCircle className="mr-1 inline h-3 w-3" />
-        Last Successful
-      </AdminTag>
-    );
-  }
-  return (
-    <AdminTag color="error">
-      <XCircle className="mr-1 inline h-3 w-3" />
-      Last Failed
-    </AdminTag>
-  );
+function runsPageUrl(page: number, status: string): string {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (page > 1) params.set('page', String(page));
+  const query = params.toString();
+  return query ? `/admin/pipeline?${query}` : '/admin/pipeline';
 }
 
 export default function PipelineRunsClient({
   pipelineStats,
   latestRun,
   pipelineRuns,
+  commands,
   statusFilter,
   currentPage,
 }: PipelineRunsClientProps) {
-  const columns: AdminColumn<PipelineRun>[] = [
+  const router = useRouter();
+  const message = useAdminMessage();
+  const [runModalOpen, setRunModalOpen] = useState(false);
+  const [selectedRun, setSelectedRun] = useState<PipelineRunDetail | null>(null);
+
+  const pendingCommands = commands?.filter((command) => command.status === 'pending').length ?? 0;
+  const isActive = latestRun?.status === 'running' || pendingCommands > 0;
+
+  // Keep the page live while something is running or waiting in the queue.
+  useEffect(() => {
+    if (!isActive) return;
+    const timer = window.setInterval(() => router.refresh(), AUTO_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [isActive, router]);
+
+  const handleQueued = () => {
+    setRunModalOpen(false);
+    message.success('Run queued');
+    router.refresh();
+  };
+
+  const commandColumns: AdminColumn<PipelineCommand>[] = [
+    {
+      title: 'Queued',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 190,
+      priority: 'secondary',
+      render: (value: string) => <AdminTime value={value} />,
+    },
     {
       title: 'Status',
       dataIndex: 'status',
       key: 'status',
-      width: 120,
-      priority: 'primary',
-      render: (status: string) => (
-        <AdminTag color={getStatusColor(status)}>{status.toUpperCase()}</AdminTag>
-      ),
+      width: 110,
+      priority: 'secondary',
+      render: (status: string) => <AdminTag color={getStatusColor(status)}>{status}</AdminTag>,
     },
     {
-      title: 'Started At',
+      title: 'What',
+      key: 'what',
+      priority: 'primary',
+      render: (_: unknown, command: PipelineCommand) => describeCommand(command),
+    },
+    {
+      title: 'Requested by',
+      dataIndex: 'requested_by_email',
+      key: 'requested_by_email',
+      ellipsis: true,
+      priority: 'detail',
+      render: (value: string | null | undefined) => value || '—',
+    },
+    {
+      title: 'Result',
+      key: 'result',
+      ellipsis: true,
+      priority: 'detail',
+      render: (_: unknown, command: PipelineCommand) => {
+        if (command.error_message) {
+          return <span className="text-danger-text">{command.error_message}</span>;
+        }
+        if (command.status === 'running' && command.started_at) {
+          return (
+            <>
+              Started <AdminTime value={command.started_at} mode="relative" />
+            </>
+          );
+        }
+        if (command.completed_at) {
+          return (
+            <>
+              Finished <AdminTime value={command.completed_at} mode="relative" />
+            </>
+          );
+        }
+        return '—';
+      },
+    },
+  ];
+
+  const runColumns: AdminColumn<PipelineRunDetail>[] = [
+    {
+      title: 'Started',
       dataIndex: 'started_at',
       key: 'started_at',
-      width: 180,
+      width: 200,
+      priority: 'primary',
+      render: (value: string) => <AdminTime value={value} />,
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      width: 110,
       priority: 'secondary',
-      render: (date: string) => (
-        <span className="text-foreground-secondary">{formatDate(date)}</span>
+      render: (status: string) => <AdminTag color={getStatusColor(status)}>{status}</AdminTag>,
+    },
+    {
+      title: 'Duration',
+      key: 'duration',
+      width: 100,
+      priority: 'secondary',
+      render: (_: unknown, run: PipelineRunDetail) => (
+        <span className="tabular-nums">
+          {run.completed_at ? formatDuration(run.started_at, run.completed_at) : 'In progress'}
+        </span>
       ),
     },
     {
-      title: 'Completed At',
-      dataIndex: 'completed_at',
-      key: 'completed_at',
-      width: 180,
-      priority: 'detail',
-      render: (date: string | null) => (
-        <span className="text-foreground-secondary">{formatDate(date)}</span>
-      ),
-    },
-    {
-      title: 'Step Completed',
+      title: 'Last step',
       dataIndex: 'step_completed',
       key: 'step_completed',
-      ellipsis: true,
-      priority: 'secondary',
-      render: (step: string | null) => (
-        <span className="text-foreground-secondary">{formatStep(step)}</span>
-      ),
+      width: 150,
+      priority: 'detail',
+      render: (step: string | null) => stepLabel(step),
     },
     {
       title: 'Error',
@@ -139,184 +196,182 @@ export default function PipelineRunsClient({
       key: 'error_message',
       ellipsis: true,
       priority: 'detail',
-      render: (_error: string | null, record: PipelineRun) => {
-        if (!record.error_message) return <span className="text-foreground-muted">-</span>;
-        return (
-          <div className="max-w-xs">
-            <span className="dark:text-danger text-sm text-red-600">
-              {record.error_step && <strong>[{formatStep(record.error_step)}]</strong>}{' '}
-              {record.error_message}
-            </span>
-          </div>
-        );
-      },
+      render: (_: string | null, run: PipelineRunDetail) =>
+        run.error_message ? (
+          <span className="text-danger-text">
+            {run.error_step ? `${stepLabel(run.error_step)}: ` : ''}
+            {run.error_message}
+          </span>
+        ) : (
+          '—'
+        ),
     },
-  ];
-
-  const statusOptions = [
-    { label: 'All', value: '' },
-    { label: 'Running', value: 'running' },
-    { label: 'Completed', value: 'completed' },
-    { label: 'Failed', value: 'failed' },
   ];
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Pipeline Runs"
-        description="Monitor job ingestion pipeline execution history"
+        title="Pipeline"
+        description="Fetches jobs from the boards, then cleans, classifies and embeds them."
+        actions={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => router.refresh()}>
+              <RefreshCw className="h-4 w-4" />
+              Refresh
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setRunModalOpen(true)}>
+              <Play className="h-4 w-4" />
+              Run pipeline
+            </Button>
+          </>
+        }
       />
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <StatisticIcon icon={Activity} />
-            <AdminStatistic title="Total Runs" value={pipelineStats.total_runs} />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <div className="dark:bg-success/15 flex h-12 w-12 items-center justify-center rounded-lg bg-green-50">
-              <CheckCircle className="dark:text-success h-6 w-6 text-green-600" />
-            </div>
-            <AdminStatistic
-              title="Completed"
-              value={pipelineStats.completed}
-              valueClassName="text-green-600 dark:text-success"
-            />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <div className="dark:bg-danger/15 flex h-12 w-12 items-center justify-center rounded-lg bg-red-50">
-              <XCircle className="dark:text-danger h-6 w-6 text-red-600" />
-            </div>
-            <AdminStatistic
-              title="Failed"
-              value={pipelineStats.failed}
-              valueClassName="text-red-600 dark:text-danger"
-            />
-          </div>
-        </AdminCard>
-
-        <AdminCard className="p-5">
-          <div className="flex items-center gap-4">
-            <div className="bg-accent/15 flex h-12 w-12 items-center justify-center rounded-lg">
-              <PlayCircle className="text-accent h-6 w-6" />
-            </div>
-            <AdminStatistic
-              title="Currently Running"
-              value={pipelineStats.running}
-              valueClassName="text-accent"
-            />
-          </div>
-        </AdminCard>
-      </div>
+      {isActive && (
+        <p role="status" className="text-foreground-muted text-sm">
+          A run is in progress or queued. This page refreshes every {AUTO_REFRESH_MS / 1000}{' '}
+          seconds.
+        </p>
+      )}
 
       <AdminCard
-        title={
-          <span className="text-foreground flex items-center gap-2">
-            <Clock className="h-5 w-5" />
-            Latest Run Status
-          </span>
+        title="Latest run"
+        extra={
+          latestRun && (
+            <Button variant="outline" size="sm" onClick={() => setSelectedRun(latestRun)}>
+              View details
+            </Button>
+          )
         }
       >
         {latestRun ? (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="space-y-2">
-              <span className="text-foreground-muted text-sm">Status</span>
+          <div className="space-y-5">
+            <StepTrack run={latestRun} />
+            <dl className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
               <div>
-                <LatestRunStatus status={latestRun.status} />
+                <dt className="text-foreground-muted text-xs">Status</dt>
+                <dd className="mt-0.5">
+                  <AdminTag color={getStatusColor(latestRun.status)}>{latestRun.status}</AdminTag>
+                </dd>
               </div>
-            </div>
-            <div className="space-y-2">
-              <span className="text-foreground-muted text-sm">
-                {latestRun.status === 'running' ? 'Started At' : 'Completed At'}
-              </span>
-              <div className="text-foreground font-medium">
-                {latestRun.status === 'running'
-                  ? formatDate(latestRun.started_at)
-                  : formatDate(latestRun.completed_at)}
+              <div>
+                <dt className="text-foreground-muted text-xs">Started</dt>
+                <dd className="text-foreground mt-0.5">
+                  <AdminTime value={latestRun.started_at} />
+                </dd>
               </div>
-            </div>
-            <div className="space-y-2">
-              <span className="text-foreground-muted text-sm">
-                {latestRun.status === 'running' ? 'Current Step' : 'Step Completed'}
-              </span>
-              <div className="text-foreground font-medium">
-                {formatStep(latestRun.step_completed)}
+              <div>
+                <dt className="text-foreground-muted text-xs">Duration</dt>
+                <dd className="text-foreground mt-0.5 tabular-nums">
+                  {latestRun.completed_at
+                    ? formatDuration(latestRun.started_at, latestRun.completed_at)
+                    : 'In progress'}
+                </dd>
               </div>
-            </div>
+              <div>
+                <dt className="text-foreground-muted text-xs">History</dt>
+                <dd className="text-foreground mt-0.5">
+                  {pipelineStats.completed.toLocaleString('en-US')} completed,{' '}
+                  {pipelineStats.failed.toLocaleString('en-US')} failed
+                </dd>
+              </div>
+            </dl>
             {latestRun.status === 'failed' && latestRun.error_message && (
-              <div className="col-span-1 md:col-span-3">
-                <div className="dark:border-danger/40 dark:bg-surface-inset rounded-lg border border-red-200 bg-red-50 p-4">
-                  <div className="flex items-start gap-3">
-                    <AlertCircle className="dark:text-danger mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
-                    <div>
-                      <p className="dark:text-danger text-sm font-medium text-red-800">
-                        Error {latestRun.error_step && `in ${formatStep(latestRun.error_step)}`}
-                      </p>
-                      <p className="dark:text-danger mt-1 text-sm text-red-600">
-                        {latestRun.error_message}
-                      </p>
-                    </div>
-                  </div>
-                </div>
+              <div className="border-danger/40 bg-danger/5 rounded-lg border p-3 text-sm">
+                <span className="text-danger-text font-semibold">
+                  Failed{latestRun.error_step ? ` in ${stepLabel(latestRun.error_step)}` : ''}:
+                </span>{' '}
+                <span className="text-foreground">{latestRun.error_message}</span>
               </div>
             )}
+            <p className="text-foreground-muted text-sm">
+              Last success <AdminTime value={pipelineStats.last_success} mode="relative" />. Last
+              failure <AdminTime value={pipelineStats.last_failure} mode="relative" />.
+            </p>
           </div>
         ) : (
-          <div className="text-foreground-muted py-8 text-center">
-            No pipeline runs recorded yet
+          <div className="py-6 text-center">
+            <p className="text-foreground-secondary text-sm">No pipeline runs recorded yet.</p>
+            <Button className="mt-3" size="sm" onClick={() => setRunModalOpen(true)}>
+              <Play className="h-4 w-4" />
+              Queue the first run
+            </Button>
           </div>
         )}
       </AdminCard>
 
+      <AdminCard title="Run queue" description="Runs requested from this panel, newest first" flush>
+        {commands ? (
+          <AdminTable
+            dataSource={commands}
+            columns={commandColumns}
+            rowKey="id"
+            size="small"
+            bordered={false}
+            emptyText="Nothing has been queued from the panel yet."
+          />
+        ) : (
+          <p role="alert" className="text-danger-text px-5 py-4 text-sm">
+            The run queue could not be loaded.
+          </p>
+        )}
+      </AdminCard>
+
       <AdminCard
-        title={
-          <span className="text-foreground flex items-center gap-2">
-            <Activity className="h-5 w-5" />
-            Pipeline Run History
-          </span>
-        }
+        title="Run history"
+        description="Select a run to see what it did"
+        flush
         extra={
-          <div className="flex flex-wrap gap-2">
+          <nav aria-label="Filter runs by status" className="flex flex-wrap gap-1">
             {statusOptions.map((option) => (
-              <a
+              <Link
                 key={option.value}
-                href={`/admin/pipeline?status=${option.value}`}
-                className={`rounded-md px-3 py-1 text-sm transition-colors ${
+                href={runsPageUrl(1, option.value)}
+                aria-current={statusFilter === option.value ? 'page' : undefined}
+                className={`rounded-md px-3 py-1 text-sm ${
                   statusFilter === option.value
                     ? 'bg-accent text-on-accent'
-                    : 'bg-surface-subtle text-foreground-secondary hover:bg-border'
+                    : 'text-foreground-secondary hover:bg-surface-subtle'
                 }`}
               >
                 {option.label}
-              </a>
+              </Link>
             ))}
-          </div>
+          </nav>
         }
       >
-        <AdminTable
-          dataSource={pipelineRuns?.items || []}
-          columns={columns}
-          rowKey="id"
-          pagination={
-            pipelineRuns && pipelineRuns.total_pages > 1
-              ? {
-                  current: currentPage,
-                  pageSize: 20,
-                  total: pipelineRuns.total,
-                  buildPageUrl: (page) => `/admin/pipeline?page=${page}&status=${statusFilter}`,
-                }
-              : false
-          }
-          size="middle"
-          emptyText="No pipeline runs found"
-        />
+        {pipelineRuns ? (
+          <AdminTable
+            dataSource={pipelineRuns.items}
+            columns={runColumns}
+            rowKey="id"
+            size="small"
+            bordered={false}
+            onRow={(run) => ({
+              onClick: () => setSelectedRun(run),
+              className: 'cursor-pointer',
+            })}
+            pagination={{
+              current: currentPage,
+              pageSize: 20,
+              total: pipelineRuns.total,
+              buildPageUrl: (page) => runsPageUrl(page, statusFilter),
+            }}
+            emptyText="No runs match this filter."
+          />
+        ) : (
+          <p role="alert" className="text-danger-text px-5 py-4 text-sm">
+            Run history could not be loaded.
+          </p>
+        )}
       </AdminCard>
+
+      <RunPipelineModal
+        isOpen={runModalOpen}
+        onClose={() => setRunModalOpen(false)}
+        onQueued={handleQueued}
+      />
+      <RunDetailModal run={selectedRun} onClose={() => setSelectedRun(null)} />
     </div>
   );
 }

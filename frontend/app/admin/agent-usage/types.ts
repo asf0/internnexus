@@ -33,6 +33,9 @@ export interface McpUsageEvent {
   readonly id: string;
   readonly user_id: string | null;
   readonly mcp_key_id: string | null;
+  readonly user_email?: string | null;
+  readonly mcp_key_name?: string | null;
+  readonly mcp_key_prefix?: string | null;
   readonly tool_name: string;
   readonly called_at: string;
   readonly success: boolean;

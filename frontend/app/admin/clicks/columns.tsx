@@ -1,6 +1,6 @@
 import type { AdminColumn } from '@/components/admin/ui';
-import { formatDateTime, formatDateShort, addUtmParams } from './utils';
-import type { ClickStats, ClickByDay, JobClick, ClicksByUser } from './types';
+import { formatDateTime, addUtmParams } from './utils';
+import type { ClickStats, JobClick, ClicksByUser } from './types';
 
 export function createTopJobsColumns(): AdminColumn<ClickStats['top_jobs'][number]>[] {
   return [
@@ -25,56 +25,6 @@ export function createTopJobsColumns(): AdminColumn<ClickStats['top_jobs'][numbe
       priority: 'secondary',
       render: (count: number) => (
         <span className="text-accent font-semibold">{count.toLocaleString()}</span>
-      ),
-    },
-  ];
-}
-
-export function createClicksByDayColumns(maxClicks: number): AdminColumn<ClickByDay>[] {
-  return [
-    {
-      title: 'Date',
-      dataIndex: 'date',
-      key: 'date',
-      priority: 'primary',
-      render: (date: string) => (
-        <span className="text-foreground-secondary">{formatDateShort(date)}</span>
-      ),
-    },
-    {
-      title: 'Clicks',
-      dataIndex: 'clicks',
-      key: 'clicks',
-      priority: 'secondary',
-      render: (clicks: number) => (
-        <div className="flex items-center gap-2">
-          <div
-            className="bg-accent h-2 rounded"
-            style={{
-              width: `${Math.min(100, (clicks / maxClicks) * 100)}%`,
-              minWidth: clicks > 0 ? '4px' : '0px',
-            }}
-          />
-          <span className="text-foreground font-semibold">{clicks.toLocaleString()}</span>
-        </div>
-      ),
-    },
-    {
-      title: 'Unique Users',
-      dataIndex: 'unique_users',
-      key: 'unique_users',
-      priority: 'detail',
-      render: (value?: number) => (
-        <span className="text-foreground-secondary">{(value ?? 0).toLocaleString()}</span>
-      ),
-    },
-    {
-      title: 'Unique Jobs',
-      dataIndex: 'unique_jobs',
-      key: 'unique_jobs',
-      priority: 'detail',
-      render: (value?: number) => (
-        <span className="text-foreground-secondary">{(value ?? 0).toLocaleString()}</span>
       ),
     },
   ];

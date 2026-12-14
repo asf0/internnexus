@@ -1,3 +1,16 @@
+import type { z } from 'zod';
+import type {
+  AdminBoardSchema,
+  AdminDailyActivitySchema,
+  AdminMcpKeySchema,
+  AdminOverviewSchema,
+  AuditLogEntrySchema,
+  AuditLogFacetsSchema,
+  BoardSourceStatsSchema,
+  BoardStatsSchema,
+  PipelineCommandSchema,
+} from '@/lib/schemas';
+
 export interface AdminJob {
   id: string;
   source: string;
@@ -45,6 +58,9 @@ export interface JobsListParams {
   company?: string;
   category?: string;
   isActive?: boolean;
+  source?: string;
+  jobType?: string;
+  workMode?: string;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
 }
@@ -116,4 +132,22 @@ export interface AdminMaintenanceStatus {
   readonly enabled: boolean;
   readonly message?: string | null;
   readonly updated_at?: string | null;
+}
+
+export type AdminOverview = z.infer<typeof AdminOverviewSchema>;
+export type AdminDailyActivity = z.infer<typeof AdminDailyActivitySchema>;
+export type BoardStats = z.infer<typeof BoardStatsSchema>;
+export type BoardSourceStats = z.infer<typeof BoardSourceStatsSchema>;
+export type AdminBoard = z.infer<typeof AdminBoardSchema>;
+export type PipelineCommand = z.infer<typeof PipelineCommandSchema>;
+export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
+export type AuditLogFacets = z.infer<typeof AuditLogFacetsSchema>;
+export type AdminMcpKey = z.infer<typeof AdminMcpKeySchema>;
+
+export interface PipelineTriggerRequest {
+  step: string | null;
+  dry_run: boolean;
+  process_all: boolean;
+  test_mode: boolean;
+  limit: number | null;
 }

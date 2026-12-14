@@ -74,6 +74,18 @@ test.describe('representative keyboard and focus behavior', () => {
     await page.goto('/admin/jobs');
     await expect(page.getByRole('heading', { name: 'Jobs', exact: true })).toBeVisible();
 
+    // Below 900px the navigation lives in a drawer behind the menu button.
+    const openNavigation = page.getByRole('button', { name: 'Open navigation' });
+    if (await openNavigation.isVisible()) {
+      // Retry until hydration has attached the handler and the drawer opens.
+      await expect(async () => {
+        await openNavigation.focus();
+        await openNavigation.press('Enter');
+        await expect(page.getByRole('dialog', { name: 'Admin navigation menu' })).toBeVisible({
+          timeout: 1_000,
+        });
+      }).toPass();
+    }
     const navigation = page.locator('nav[aria-label="Admin navigation"]:visible');
     const jobsLink = navigation.getByRole('link', { name: 'Jobs', exact: true });
     await expect(jobsLink).toHaveAttribute('aria-current', 'page');
@@ -103,7 +115,8 @@ test.describe('representative keyboard and focus behavior', () => {
     await selectRow.press('Space');
     await expect(selectRow).toBeChecked();
 
-    const viewJob = page.getByRole('button', { name: 'View job' }).first();
+    // The title links to the job; there is no separate view button.
+    const viewJob = page.getByRole('link', { name: 'Frontend Engineering Intern' }).first();
     await viewJob.focus();
     await expect(viewJob).toBeFocused();
     await viewJob.press('Enter');

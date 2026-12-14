@@ -2,7 +2,8 @@
 
 import { Fragment, ReactNode, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Key } from 'react';
-import { ChevronDown } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown } from 'lucide-react';
 import { LoadingSpinner } from '@/components/ui';
 import Pagination from '@/components/ui/Pagination';
 
@@ -18,6 +19,8 @@ export interface AdminColumn<T> {
   readonly priority?: 'primary' | 'secondary' | 'detail';
   /** A shorter, plain-language label for stacked and expanded row details. */
   readonly mobileLabel?: ReactNode;
+  /** Server sort key; makes the header a sort link when the table has `sort`. */
+  readonly sortKey?: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly render?: (value: any, record: T, index: number) => ReactNode;
 }
@@ -32,6 +35,17 @@ export interface AdminPagination {
   readonly showTotal?: (total: number, range: [number, number]) => string;
 }
 
+export type AdminSortOrder = 'asc' | 'desc';
+
+export interface AdminSort {
+  readonly by: string;
+  readonly order: AdminSortOrder;
+  /** URL that applies a sort; tables sort on the server, through the URL. */
+  readonly buildSortUrl: (by: string, order: AdminSortOrder) => string;
+  /** Order a column starts in when first chosen (default `desc`). */
+  readonly defaultOrder?: AdminSortOrder;
+}
+
 export interface AdminRowSelection {
   readonly selectedRowKeys: Key[];
   readonly onChange: (keys: Key[]) => void;
@@ -43,6 +57,12 @@ interface AdminTableProps<T> {
   readonly rowKey: keyof T | ((record: T) => Key);
   readonly pagination?: AdminPagination | false;
   readonly rowSelection?: AdminRowSelection;
+  readonly sort?: AdminSort;
+  /**
+   * `false` for a table that fills an AdminCard (with `flush`): the card is
+   * the frame, so the table drops its own border and aligns with the card.
+   */
+  readonly bordered?: boolean;
   readonly loading?: boolean;
   readonly emptyText?: ReactNode;
   readonly size?: 'small' | 'middle';
@@ -133,6 +153,43 @@ function toggleKey(current: Set<Key>, key: Key): Set<Key> {
   return next;
 }
 
+function HeaderLabel<T>({
+  column,
+  sort,
+}: {
+  readonly column: AdminColumn<T>;
+  readonly sort?: AdminSort;
+}) {
+  if (!sort || !column.sortKey) return <>{column.title}</>;
+  const active = sort.by === column.sortKey;
+  const nextOrder: AdminSortOrder = active
+    ? sort.order === 'asc'
+      ? 'desc'
+      : 'asc'
+    : (sort.defaultOrder ?? 'desc');
+  const Icon = active ? (sort.order === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
+  return (
+    <Link
+      href={sort.buildSortUrl(column.sortKey, nextOrder)}
+      scroll={false}
+      className={`hover:text-foreground inline-flex items-center gap-1 ${active ? 'text-foreground' : ''}`}
+    >
+      {column.title}
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? '' : 'opacity-40'}`} aria-hidden />
+      {active && (
+        <span className="sr-only">
+          , sorted {sort.order === 'asc' ? 'ascending' : 'descending'}
+        </span>
+      )}
+    </Link>
+  );
+}
+
+function ariaSort<T>(column: AdminColumn<T>, sort?: AdminSort) {
+  if (!sort || !column.sortKey || sort.by !== column.sortKey) return undefined;
+  return sort.order === 'asc' ? ('ascending' as const) : ('descending' as const);
+}
+
 const paginationButtonClass =
   'border-border bg-surface text-foreground-secondary hover:bg-surface-subtle rounded-lg border px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -188,6 +245,8 @@ export function AdminTable<T>({
   rowKey,
   pagination,
   rowSelection,
+  sort,
+  bordered = true,
   loading,
   emptyText,
   size = 'middle',
@@ -216,6 +275,7 @@ export function AdminTable<T>({
   if (scroll?.y) bodyStyle.maxHeight = scroll.y;
 
   const cellPadding = size === 'small' ? 'px-3 py-2' : 'px-4 py-3';
+  const frameClass = bordered ? 'border-border rounded-lg border' : '';
   const checkboxClass = 'border-border bg-surface text-accent focus:ring-accent h-4 w-4 rounded';
 
   const primaryColumns = columns.filter((column, index) =>
@@ -245,10 +305,16 @@ export function AdminTable<T>({
   );
 
   return (
-    <div className={`relative ${className}`}>
+    <div
+      className={`relative ${
+        bordered
+          ? ''
+          : '[&_td:first-child]:pl-5 [&_td:last-child]:pr-5 [&_th:first-child]:pl-5 [&_th:last-child]:pr-5'
+      } ${className}`}
+    >
       {/* Phones use stacked records so row actions and status never leave the viewport. */}
       {viewport === 'mobile' && (
-        <div className="space-y-3">
+        <div className={`space-y-3 ${bordered ? '' : 'p-3'}`}>
           {rowSelection && dataSource.length > 0 && (
             <label className="text-foreground-secondary flex items-center gap-2 text-sm">
               <input
@@ -316,10 +382,7 @@ export function AdminTable<T>({
 
       {/* Tablets show priority columns and reveal secondary detail in-place. */}
       {viewport === 'tablet' && (
-        <div
-          className="border-border w-full overflow-x-hidden overflow-y-auto rounded-lg border"
-          style={bodyStyle}
-        >
+        <div className={`w-full overflow-x-hidden overflow-y-auto ${frameClass}`} style={bodyStyle}>
           <table className="w-full table-fixed border-collapse text-sm">
             <thead className="bg-surface-subtle dark:bg-surface-header">
               <tr>
@@ -338,8 +401,9 @@ export function AdminTable<T>({
                   <th
                     key={getColumnKey(column, columnIndex)}
                     className={`${cellPadding} text-foreground-secondary font-semibold ${alignClass(column.align)}`}
+                    aria-sort={ariaSort(column, sort)}
                   >
-                    {column.title}
+                    <HeaderLabel column={column} sort={sort} />
                   </th>
                 ))}
                 {detailColumns.length > 0 && <th className={`${cellPadding} w-12`} />}
@@ -432,7 +496,7 @@ export function AdminTable<T>({
       {/* Wide screens retain the complete data table without imposing a page-wide minimum width. */}
       {viewport === 'desktop' && (
         <div
-          className={`border-border w-full overflow-y-auto rounded-lg border ${scroll?.x ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
+          className={`w-full overflow-y-auto ${frameClass} ${scroll?.x ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
           style={bodyStyle}
         >
           <table
@@ -457,8 +521,9 @@ export function AdminTable<T>({
                     key={getColumnKey(col, columnIndex)}
                     className={`${cellPadding} text-foreground-secondary font-semibold ${alignClass(col.align)}`}
                     style={{ width: col.width }}
+                    aria-sort={ariaSort(col, sort)}
                   >
-                    {col.title}
+                    <HeaderLabel column={col} sort={sort} />
                   </th>
                 ))}
               </tr>
@@ -518,7 +583,11 @@ export function AdminTable<T>({
         </div>
       )}
 
-      <AdminTablePagination pagination={pagination} />
+      {pagination && (
+        <div className={bordered ? '' : 'px-5 pb-4'}>
+          <AdminTablePagination pagination={pagination} />
+        </div>
+      )}
 
       {loading && (
         <div className="bg-surface/70 absolute inset-0 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">

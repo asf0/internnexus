@@ -1,14 +1,16 @@
 'use client';
 
 import { Button } from '@/components/ui';
-import { X, Check, XCircle, Trash2 } from 'lucide-react';
-import { AdminPopconfirm } from '@/components/admin/ui';
+import { X, Check, XCircle } from 'lucide-react';
 
+/**
+ * Bulk activate/deactivate. There is no bulk delete: the backend's bulk
+ * "delete" only deactivates, and permanent deletion stays one job at a time.
+ */
 interface BulkActionsBarProps {
   selectedCount: number;
   onActivate: () => void;
   onDeactivate: () => void;
-  onDelete: () => void;
   onClear: () => void;
 }
 
@@ -16,7 +18,6 @@ export function BulkActionsBar({
   selectedCount,
   onActivate,
   onDeactivate,
-  onDelete,
   onClear,
 }: Readonly<BulkActionsBarProps>) {
   if (selectedCount === 0) {
@@ -59,24 +60,6 @@ export function BulkActionsBar({
                 <XCircle className="h-4 w-4" />
                 <span className="hidden sm:inline">Deactivate</span>
               </Button>
-
-              <AdminPopconfirm
-                title={`Delete ${selectedCount} ${selectedCount === 1 ? 'item' : 'items'}?`}
-                description="This action cannot be undone."
-                onConfirm={onDelete}
-                okText="Yes, delete"
-                cancelText="Cancel"
-                okButtonProps={{ danger: true }}
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="dark:border-danger/40 dark:text-danger dark:hover:bg-danger/15 border-red-300 text-red-600 hover:bg-red-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  <span className="hidden sm:inline">Delete</span>
-                </Button>
-              </AdminPopconfirm>
 
               {/* Divider */}
               <div className="bg-border mx-1 h-8 w-px" />

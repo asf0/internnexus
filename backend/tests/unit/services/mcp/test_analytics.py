@@ -177,7 +177,7 @@ async def test_mcp_events_filters_and_maps_retention_safe_ids() -> None:
 
         async def execute(self, statement):
             self.statements.append(statement)
-            return Result(count=1) if len(self.statements) == 1 else Result(rows=[event])
+            return Result(count=1) if len(self.statements) == 1 else Result(rows=[(event, "u@example.com", "my key", "inx_mcp_abc")])
 
     db = DB()
     endpoint = inspect.unwrap(get_mcp_invocation_events)
@@ -197,6 +197,9 @@ async def test_mcp_events_filters_and_maps_retention_safe_ids() -> None:
     assert response.total_pages == 1
     assert response.items[0].mcp_key_id == key_id
     assert response.items[0].called_at == event.invoked_at
+    assert response.items[0].user_email == "u@example.com"
+    assert response.items[0].mcp_key_name == "my key"
+    assert response.items[0].mcp_key_prefix == "inx_mcp_abc"
     compiled = str(db.statements[0])
     assert "mcp_invocations.tool_name" in compiled
     assert "mcp_invocations.success" in compiled

@@ -18,7 +18,7 @@ from app.schemas.admin import (
 )
 from app.auth.dependencies import AdminDep
 from app.infra.db import get_db
-from app.models import MCPInvocation
+from app.models import MCPApiKey, MCPInvocation, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
 from .shared import paginate
@@ -118,8 +118,10 @@ async def get_mcp_daily_usage(
     db: Annotated[AsyncSession, Depends(get_db)],
     days: Annotated[int, Query(ge=1, le=365)] = 30,
 ) -> list[MCPDailyUsageResponse]:
-    since = datetime.now(timezone.utc) - timedelta(days=days - 1)
-    day_expr = func.date(MCPInvocation.invoked_at)
+    now = datetime.now(timezone.utc)
+    # Start at UTC midnight so the first day is counted whole.
+    since = datetime.combine((now - timedelta(days=days - 1)).date(), time.min, tzinfo=timezone.utc)
+    day_expr = func.date(func.timezone("UTC", MCPInvocation.invoked_at))
     rows = (
         await db.execute(
             select(
@@ -133,16 +135,26 @@ async def get_mcp_daily_usage(
             .order_by(day_expr)
         )
     ).all()
-    return [
-        MCPDailyUsageResponse(
-            date=row.day.isoformat() if hasattr(row.day, "isoformat") else str(row.day),
-            total_calls=int(row.total),
-            successful_calls=int(row.successful or 0),
-            failed_calls=int(row.total) - int(row.successful or 0),
-            unique_users=int(row.unique_users or 0),
+    by_day = {
+        (row.day.isoformat() if hasattr(row.day, "isoformat") else str(row.day)): row for row in rows
+    }
+    # Dense series: a day without calls is a zero, not a missing bar.
+    series: list[MCPDailyUsageResponse] = []
+    for offset in range(days):
+        day = (now - timedelta(days=days - 1 - offset)).date().isoformat()
+        row = by_day.get(day)
+        total = int(row.total) if row else 0
+        successful = int(row.successful or 0) if row else 0
+        series.append(
+            MCPDailyUsageResponse(
+                date=day,
+                total_calls=total,
+                successful_calls=successful,
+                failed_calls=total - successful,
+                unique_users=int(row.unique_users or 0) if row else 0,
+            )
         )
-        for row in rows
-    ]
+    return series
 
 
 @router.get("/events")
@@ -173,7 +185,8 @@ async def get_mcp_invocation_events(
             < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)
         )
 
-    def _map(mcp_row) -> MCPInvocationResponse:
+    def _map(row) -> MCPInvocationResponse:
+        mcp_row = row[0]
         return MCPInvocationResponse(
             id=mcp_row.id,
             user_id=mcp_row.user_id,
@@ -186,15 +199,25 @@ async def get_mcp_invocation_events(
             result_count=mcp_row.result_count,
             error_category=mcp_row.error_category,
             metadata=mcp_row.metadata_,
+            user_email=row[1],
+            mcp_key_name=row[2],
+            mcp_key_prefix=row[3],
         )
 
     return await paginate(
         db,
-        base_query=select(MCPInvocation).where(*conditions),
+        base_query=select(
+            MCPInvocation,
+            User.email.label("user_email"),
+            MCPApiKey.name.label("mcp_key_name"),
+            MCPApiKey.key_prefix.label("mcp_key_prefix"),
+        )
+        .outerjoin(User, User.id == MCPInvocation.user_id)
+        .outerjoin(MCPApiKey, MCPApiKey.id == MCPInvocation.mcp_api_key_id)
+        .where(*conditions),
         page=page,
         page_size=page_size,
         mapper=_map,
         order_by=(MCPInvocation.invoked_at.desc(),),
         count_stmt=select(func.count(MCPInvocation.id)).where(*conditions),
-        scalars=True,
     )

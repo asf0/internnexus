@@ -287,7 +287,8 @@ export const DayClickStatsSchema = z.object({
 });
 
 export const BulkActionResponseSchema = z.object({
-  affected: z.number(),
+  affected_count: z.number(),
+  action: z.string(),
 });
 
 export const CreateJobResponseSchema = AdminJobSchema;
@@ -433,4 +434,128 @@ export const PipelineRunsListResponseSchema = z.object({
   page: z.number(),
   page_size: z.number(),
   total_pages: z.number(),
+});
+
+// ============================================================================
+// Admin overview, boards, pipeline commands, audit log, MCP keys
+// ============================================================================
+
+export const AdminOverviewSchema = z.object({
+  generated_at: z.string(),
+  maintenance_enabled: z.boolean(),
+  pipeline: z.object({
+    latest_run: PipelineRunSchema.nullable(),
+    last_success_at: z.string().nullable(),
+    pending_commands: z.number(),
+    running_commands: z.number(),
+  }),
+  jobs: z.object({
+    total: z.number(),
+    active: z.number(),
+    companies: z.number(),
+    newest_seen_at: z.string().nullable(),
+    newest_posted_at: z.string().nullable(),
+  }),
+  boards: z.object({
+    total: z.number(),
+    unverified_3d: z.number(),
+    unverified_14d: z.number(),
+  }),
+  users: z.object({
+    total: z.number(),
+    new_7d: z.number(),
+    new_prev_7d: z.number(),
+  }),
+  clicks: z.object({
+    last_7d: z.number(),
+    prev_7d: z.number(),
+  }),
+  mcp: z.object({
+    calls_7d: z.number(),
+    calls_prev_7d: z.number(),
+    success_rate_7d: z.number().nullable(),
+  }),
+});
+
+export const AdminDailyActivitySchema = z.array(
+  z.object({
+    date: z.string(),
+    clicks: z.number(),
+    signups: z.number(),
+    mcp_calls: z.number(),
+  })
+);
+
+export const BoardSourceStatsSchema = z.object({
+  source: z.string(),
+  boards: z.number(),
+  jobs_listed: z.number(),
+  active_jobs: z.number(),
+  unverified_3d: z.number(),
+  unverified_14d: z.number(),
+  last_verified_at: z.string().nullable(),
+});
+
+export const BoardStatsSchema = z.object({
+  total_boards: z.number(),
+  sources: z.array(BoardSourceStatsSchema),
+});
+
+export const AdminBoardSchema = z.object({
+  source: z.string(),
+  company_slug: z.string(),
+  job_count: z.number(),
+  last_verified_at: z.string(),
+  changed_at: z.string(),
+  days_since_verified: z.number(),
+});
+
+export const PipelineCommandSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+  step: z.string().nullable(),
+  dry_run: z.boolean(),
+  process_all: z.boolean(),
+  test_mode: z.boolean(),
+  limit: z.number().nullable(),
+  requested_by: z.string().nullable(),
+  requested_by_email: z.string().nullable().optional(),
+  run_id: z.string().nullable(),
+  error_message: z.string().nullable(),
+  result: z.record(z.string(), z.unknown()).nullable(),
+  created_at: z.string(),
+  started_at: z.string().nullable(),
+  completed_at: z.string().nullable(),
+});
+
+export const AuditLogEntrySchema = z.object({
+  id: z.string(),
+  actor_user_id: z.string().nullable(),
+  actor_email: z.string().nullable(),
+  action: z.string(),
+  target_type: z.string(),
+  target_id: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+  created_at: z.string(),
+});
+
+export const AuditLogFacetsSchema = z.object({
+  actions: z.array(z.string()),
+  target_types: z.array(z.string()),
+});
+
+export const AdminMcpKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  key_prefix: z.string(),
+  user_id: z.string(),
+  user_email: z.string(),
+  user_name: z.string().nullable(),
+  created_at: z.string(),
+  expires_at: z.string(),
+  last_used_at: z.string().nullable(),
+  revoked_at: z.string().nullable(),
+  status: z.enum(['active', 'revoked', 'expired']),
+  calls_30d: z.number(),
+  failed_30d: z.number(),
 });
