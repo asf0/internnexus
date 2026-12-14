@@ -1,6 +1,8 @@
 import { getBackendToken } from '@/lib/auth.server';
 import { firstParam } from '@/lib/search-params';
 import {
+  PaginatedResponseSchema,
+  PipelineCommandSchema,
   PipelineRunSchema,
   PipelineRunsListResponseSchema,
   PipelineStatsSchema,
@@ -8,34 +10,7 @@ import {
 import { fetchAdminData } from '@/lib/admin-api';
 import PipelineRunsClient from './PipelineRunsClient';
 
-// Types for API responses
-interface PipelineStats {
-  readonly total_runs: number;
-  readonly completed: number;
-  readonly failed: number;
-  readonly running: number;
-  readonly last_success: string | null;
-  readonly last_failure: string | null;
-}
-
-interface PipelineRun {
-  readonly id: string;
-  readonly status: string;
-  readonly step_completed: string | null;
-  readonly error_message: string | null;
-  readonly error_step: string | null;
-  readonly started_at: string;
-  readonly completed_at: string | null;
-  readonly results: string | null;
-}
-
-interface PipelineRunsListResponse {
-  readonly items: PipelineRun[];
-  readonly total: number;
-  readonly page: number;
-  readonly page_size: number;
-  readonly total_pages: number;
-}
+const RUN_STATUSES = new Set(['running', 'completed', 'failed']);
 
 export default async function PipelineRunsPage({
   searchParams,
@@ -51,25 +26,31 @@ export default async function PipelineRunsPage({
     );
   }
 
-  // Get query params
   const params = await searchParams;
-  const statusFilter = firstParam(params.status) || '';
+  const requestedStatus = firstParam(params.status) || '';
+  const statusFilter = RUN_STATUSES.has(requestedStatus) ? requestedStatus : '';
   const currentPage = Math.max(1, Number.parseInt(firstParam(params.page) || '1', 10) || 1);
+  const runsQuery = new URLSearchParams({ page: String(currentPage), page_size: '20' });
+  if (statusFilter) runsQuery.set('status', statusFilter);
 
-  // Fetch all data in parallel
-  const [pipelineStats, latestRun, pipelineRuns] = await Promise.all([
-    fetchAdminData<PipelineStats>('/admin/pipeline-runs/stats', PipelineStatsSchema),
-    fetchAdminData<PipelineRun | null>('/admin/pipeline-runs/latest', PipelineRunSchema.nullable()),
-    fetchAdminData<PipelineRunsListResponse>(
-      `/admin/pipeline-runs?page=${currentPage}&page_size=20&status=${statusFilter}`,
-      PipelineRunsListResponseSchema
+  const [pipelineStats, latestRun, pipelineRuns, commands] = await Promise.all([
+    fetchAdminData('/admin/pipeline-runs/stats', PipelineStatsSchema),
+    fetchAdminData('/admin/pipeline-runs/latest', PipelineRunSchema.nullable()),
+    fetchAdminData(`/admin/pipeline-runs?${runsQuery.toString()}`, PipelineRunsListResponseSchema),
+    fetchAdminData(
+      '/admin/pipeline-commands?page=1&page_size=10',
+      PaginatedResponseSchema(PipelineCommandSchema)
     ),
   ]);
 
   if (!pipelineStats) {
     return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Failed to load pipeline admin data.
+      <div
+        role="alert"
+        className="border-border text-foreground-secondary rounded border p-4 text-sm"
+      >
+        Pipeline data could not be loaded. Reload the page; if it keeps failing, check that the
+        backend is up.
       </div>
     );
   }
@@ -79,6 +60,7 @@ export default async function PipelineRunsPage({
       pipelineStats={pipelineStats}
       latestRun={latestRun}
       pipelineRuns={pipelineRuns}
+      commands={commands?.items ?? null}
       statusFilter={statusFilter}
       currentPage={currentPage}
     />

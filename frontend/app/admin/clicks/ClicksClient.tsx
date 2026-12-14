@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { TrendingUp, MousePointer, BarChart3, Users } from 'lucide-react';
+import { DailyBarChart } from '@/components/admin/charts/DailyBarChart';
 import DayDetailModal from '@/components/admin/DayDetailModal';
 import { Alert, LoadingSpinner, PageHeader } from '@/components/ui';
 import { AdminCard, AdminTable } from '@/components/admin/ui';
@@ -9,7 +9,6 @@ import { useClicksByUser } from './useClicksByUser';
 import { ClickStatsCards } from './ClickStatsCards';
 import {
   createTopJobsColumns,
-  createClicksByDayColumns,
   createTrafficColumns,
   createRecentClicksColumns,
   createTopUsersColumns,
@@ -41,10 +40,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
     setSelectedDate(null);
   };
 
-  const maxClicks = Math.max(...(clicksByDay?.map((d) => d.clicks) || [1]));
-
   const topJobsColumns = createTopJobsColumns();
-  const clicksByDayColumns = createClicksByDayColumns(maxClicks);
   const trafficColumns = createTrafficColumns();
   const recentClicksColumns = createRecentClicksColumns();
   const topUsersColumns = createTopUsersColumns();
@@ -52,45 +48,52 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Click Analytics"
-        description="Track job click activity and engagement metrics"
+        title="Clicks"
+        description="Who clicks through to apply, for which jobs, and from where."
       />
 
       <ClickStatsCards clickStats={clickStats} />
 
       <AdminCard
-        title={
-          <span className="text-foreground flex items-center gap-2">
-            <BarChart3 className="h-5 w-5" />
-            Clicks by Day (Last 30 Days)
-          </span>
-        }
+        title="Clicks by day"
+        description="Last 30 days, by UTC day. Select a bar to see that day in detail."
       >
-        <AdminTable
-          dataSource={clicksByDay || []}
-          columns={clicksByDayColumns}
-          rowKey="date"
-          pagination={false}
-          size="small"
-          scroll={{ y: 300 }}
-          emptyText="No click data available"
-          onRow={(record) => ({
-            onClick: () => openDayModal(record.date),
-            className: 'cursor-pointer',
-          })}
-        />
+        {clicksByDay && clicksByDay.length > 0 ? (
+          <DailyBarChart
+            data={clicksByDay.map((day) => ({ date: day.date, value: day.clicks }))}
+            valueLabel="Clicks"
+            height={220}
+            onSelectDate={openDayModal}
+          />
+        ) : (
+          <p className="text-foreground-muted py-6 text-center text-sm">
+            {clicksByDay ? 'No clicks in the last 30 days.' : 'Daily clicks could not be loaded.'}
+          </p>
+        )}
+        {clicksByDay && clicksByDay.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            <span className="text-foreground-muted mr-1 text-xs leading-6">Open a day:</span>
+            {clicksByDay
+              .filter((day) => day.clicks > 0)
+              .slice(-7)
+              .map((day) => (
+                <button
+                  key={day.date}
+                  type="button"
+                  onClick={() => openDayModal(day.date)}
+                  className="border-border text-foreground-secondary hover:bg-surface-subtle rounded border px-2 text-xs leading-6"
+                >
+                  {day.date.slice(5)}
+                </button>
+              ))}
+          </div>
+        )}
       </AdminCard>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <TrendingUp className="h-5 w-5" />
-              Top Jobs by Clicks
-            </span>
-          }
-        >
+        <AdminCard title="Top jobs by clicks" flush>
           <AdminTable
+            bordered={false}
             dataSource={clickStats.top_jobs}
             columns={topJobsColumns}
             rowKey="job_id"
@@ -100,15 +103,9 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           />
         </AdminCard>
 
-        <AdminCard
-          title={
-            <span className="text-foreground flex items-center gap-2">
-              <MousePointer className="h-5 w-5" />
-              Recent Clicks
-            </span>
-          }
-        >
+        <AdminCard title="Recent clicks" flush>
           <AdminTable
+            bordered={false}
             dataSource={recentClicks?.items || []}
             columns={recentClicksColumns}
             rowKey="id"
@@ -117,7 +114,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
             emptyText="No recent clicks"
           />
           {recentClicks && recentClicks.total > 50 && (
-            <div className="border-border mt-4 border-t pt-4 text-center">
+            <div className="border-border border-t px-5 py-3 text-center">
               <span className="text-foreground-muted text-sm">
                 Showing 50 of {recentClicks.total.toLocaleString()} total clicks
               </span>
@@ -126,16 +123,9 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
         </AdminCard>
       </div>
 
-      <AdminCard
-        title={
-          <span className="text-foreground flex items-center gap-2">
-            <Users className="h-5 w-5" />
-            Top Users by Clicks
-          </span>
-        }
-      >
+      <AdminCard title="Top users by clicks" flush>
         {clicksByUserError && (
-          <Alert type="error" className="mb-4">
+          <Alert type="error" className="m-5">
             {clicksByUserError}
           </Alert>
         )}
@@ -145,6 +135,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           </div>
         ) : (
           <AdminTable
+            bordered={false}
             dataSource={clicksByUser}
             columns={topUsersColumns}
             rowKey={(record) => record.user_id || 'anonymous'}
@@ -156,8 +147,9 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
       </AdminCard>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <AdminCard title="Top Sources">
+        <AdminCard title="Top sources" flush>
           <AdminTable
+            bordered={false}
             dataSource={clickStats.top_sources || []}
             columns={trafficColumns}
             rowKey={(record) => `source-${record.value}`}
@@ -165,8 +157,9 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
             size="small"
           />
         </AdminCard>
-        <AdminCard title="Top Mediums">
+        <AdminCard title="Top mediums" flush>
           <AdminTable
+            bordered={false}
             dataSource={clickStats.top_mediums || []}
             columns={trafficColumns}
             rowKey={(record) => `medium-${record.value}`}
@@ -174,8 +167,9 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
             size="small"
           />
         </AdminCard>
-        <AdminCard title="Top Campaigns">
+        <AdminCard title="Top campaigns" flush>
           <AdminTable
+            bordered={false}
             dataSource={clickStats.top_campaigns || []}
             columns={trafficColumns}
             rowKey={(record) => `campaign-${record.value}`}

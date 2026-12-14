@@ -1,46 +1,92 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Save, Ban, Link as LinkIcon, CheckCircle, Loader2, Trash2 } from 'lucide-react';
-import { Button, Input, Alert, LoadingSpinner } from '@/components/ui';
+import { Ban, CheckCircle, ExternalLink, Loader2, Save, ScrollText, Trash2 } from 'lucide-react';
+import { Button, Input, LoadingSpinner, PageHeader } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
-import { AdminCard, AdminPopconfirm, AdminSwitch, useAdminMessage } from '@/components/admin/ui';
+import {
+  AdminCard,
+  AdminPopconfirm,
+  AdminResult,
+  AdminTag,
+  AdminTime,
+  useAdminMessage,
+} from '@/components/admin/ui';
 import { toSafeHttpUrl } from '@/lib/utils';
-import { fetchJob, updateJob, deactivateJob, hardDeleteJob } from '@/app/actions/admin';
+import {
+  JOB_TYPE_OPTIONS,
+  WORK_MODE_OPTIONS,
+  jobTypeColor,
+  jobTypeLabel,
+  workModeColor,
+  workModeLabel,
+} from '@/lib/admin-utils';
+import {
+  fetchJob,
+  updateJob,
+  deactivateJob,
+  hardDeleteJob,
+  type AdminJob,
+} from '@/app/actions/admin';
 
-interface AdminJob {
-  id: string;
-  source: string;
+/** Only the fields this form edits go to PATCH /admin/jobs/{id}. */
+interface EditableJob {
   title: string;
   company: string;
   location: string;
-  city: string | null;
-  state: string | null;
-  country: string | null;
-  apply_url: string;
-  description_html: string;
-  description_truncated: boolean;
-  job_category: string | null;
-  job_type: string | null;
-  work_mode: string | null;
-  posted_at: string | null;
-  is_active: boolean;
-  click_count: number;
-  created_at: string | null;
+  job_category: string;
+  job_type: string;
+  work_mode: string;
 }
 
-const jobTypeOptions = [
-  { label: 'Internship', value: 'internship' },
-  { label: 'Full Time', value: 'full_time' },
-  { label: 'Part Time', value: 'part_time' },
-];
+function toEditable(job: AdminJob): EditableJob {
+  return {
+    title: job.title ?? '',
+    company: job.company ?? '',
+    location: job.location ?? '',
+    job_category: job.job_category ?? '',
+    job_type: job.job_type ?? '',
+    work_mode: job.work_mode ?? '',
+  };
+}
 
-const workModeOptions = [
-  { label: 'Remote', value: 'remote' },
-  { label: 'Hybrid', value: 'hybrid' },
-  { label: 'On Site', value: 'on_site' },
-];
+function Field({
+  id,
+  label,
+  required,
+  children,
+}: {
+  readonly id?: string;
+  readonly label: string;
+  readonly required?: boolean;
+  readonly children: React.ReactNode;
+}) {
+  const labelClass = 'text-foreground-secondary mb-1 block text-sm font-medium';
+  return (
+    <div className="min-w-0">
+      {id ? (
+        <label htmlFor={id} className={labelClass}>
+          {label}
+          {required && <span className="text-danger-text"> (required)</span>}
+        </label>
+      ) : (
+        <p className={labelClass}>{label}</p>
+      )}
+      {children}
+    </div>
+  );
+}
+
+function Stat({ label, children }: { readonly label: string; readonly children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-foreground-muted text-xs">{label}</dt>
+      <dd className="text-foreground mt-0.5 truncate text-sm">{children}</dd>
+    </div>
+  );
+}
 
 export default function AdminJobDetailPage() {
   const params = useParams();
@@ -49,333 +95,346 @@ export default function AdminJobDetailPage() {
   const message = useAdminMessage();
 
   const [job, setJob] = useState<AdminJob | null>(null);
-  const [form, setForm] = useState<Partial<AdminJob>>({});
+  const [form, setForm] = useState<EditableJob | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [isTogglingStatus, setIsTogglingStatus] = useState(false);
   const [isHardDeleting, setIsHardDeleting] = useState(false);
 
   useEffect(() => {
     fetchJob(jobId).then((result) => {
       if (result.data) {
         setJob(result.data);
-        setForm(result.data);
-      } else {
-        message.error('Failed to load job');
-        router.push('/admin/jobs');
+        setForm(toEditable(result.data));
       }
       setIsLoading(false);
     });
-  }, [jobId, router, message]);
+  }, [jobId]);
 
-  const handleChange = <K extends keyof AdminJob>(field: K, value: AdminJob[K]) => {
-    setForm((prev) => ({ ...prev, [field]: value }));
+  const handleChange = (field: keyof EditableJob, value: string) => {
+    setForm((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
-  const handleSave = async (e: React.SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
+  const isDirty =
+    job !== null &&
+    form !== null &&
+    (Object.keys(form) as (keyof EditableJob)[]).some((key) => form[key] !== toEditable(job)[key]);
+
+  const handleSave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!form.title?.trim() || !form.company?.trim()) {
+    if (!form || !job) return;
+    if (!form.title.trim() || !form.company.trim()) {
       message.error('Title and company are required');
       return;
     }
     setIsSaving(true);
-    const result = await updateJob(jobId, form);
+    const result = await updateJob(jobId, {
+      title: form.title.trim(),
+      company: form.company.trim(),
+      location: form.location,
+      job_category: form.job_category.trim() || null,
+      job_type: form.job_type || null,
+      work_mode: form.work_mode || null,
+    });
     if (result.data) {
       setJob(result.data);
-      setForm(result.data);
-      message.success('Job updated successfully');
+      setForm(toEditable(result.data));
+      message.success('Changes saved');
     } else {
-      message.error(result.error || 'Failed to update job');
+      message.error(result.error || 'Failed to save changes');
     }
     setIsSaving(false);
   };
 
   const handleDeactivate = async () => {
-    setIsDeleting(true);
+    setIsTogglingStatus(true);
     const result = await deactivateJob(jobId);
     if (result.success) {
-      message.success('Job deactivated successfully');
-      router.push('/admin/jobs');
+      setJob((prev) => (prev ? { ...prev, is_active: false } : prev));
+      message.success('Job deactivated. It is hidden from the site.');
     } else {
       message.error(result.error || 'Failed to deactivate job');
     }
-    setIsDeleting(false);
+    setIsTogglingStatus(false);
   };
 
   const handleReactivate = async () => {
-    setIsSaving(true);
+    setIsTogglingStatus(true);
     const result = await updateJob(jobId, { is_active: true });
     if (result.data) {
       setJob(result.data);
-      setForm(result.data);
-      message.success('Job reactivated successfully');
+      message.success('Job reactivated. It is visible on the site again.');
     } else {
       message.error(result.error || 'Failed to reactivate job');
     }
-    setIsSaving(false);
+    setIsTogglingStatus(false);
   };
 
   const handleHardDelete = async () => {
     setIsHardDeleting(true);
     const result = await hardDeleteJob(jobId);
     if (result.success) {
-      message.success('Job permanently deleted');
+      message.success('Job deleted permanently');
       router.push('/admin/jobs');
     } else {
       message.error(result.error || 'Failed to delete job');
+      setIsHardDeleting(false);
     }
-    setIsHardDeleting(false);
   };
 
   if (isLoading) {
     return (
       <div className="flex justify-center py-24">
         <LoadingSpinner size="lg" />
+        <span className="sr-only">Loading job</span>
       </div>
     );
   }
 
-  if (!job) {
+  if (!job || !form) {
     return (
-      <div className="py-24 text-center">
-        <h2 className="text-foreground text-xl font-semibold">Job not found</h2>
-        <Button onClick={() => router.push('/admin/jobs')} className="mt-4">
-          Back to Jobs
-        </Button>
-      </div>
+      <AdminResult
+        status="404"
+        title="Job not found"
+        subTitle="It may have been deleted permanently."
+        extra={
+          <Button variant="primary" onClick={() => router.push('/admin/jobs')}>
+            Back to jobs
+          </Button>
+        }
+      />
     );
   }
 
   const safeApplyUrl = toSafeHttpUrl(job.apply_url);
 
   return (
-    <div>
-      <Button variant="ghost" onClick={() => router.push('/admin/jobs')} className="mb-4 px-0">
-        <ArrowLeft className="h-4 w-4" />
-        Back to Jobs
-      </Button>
+    <div className="space-y-6">
+      <PageHeader
+        title={job.title || 'Untitled job'}
+        description={[job.company, job.location].filter(Boolean).join(', ')}
+        actions={
+          <>
+            {job.is_active && (
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/jobs/${job.id}`} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="h-4 w-4" />
+                  View on site
+                </Link>
+              </Button>
+            )}
+            {safeApplyUrl && (
+              <Button variant="outline" size="sm" asChild>
+                <a href={safeApplyUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="h-4 w-4" />
+                  Apply page
+                </a>
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" asChild>
+              <Link href={`/admin/audit-log?target_id=${job.id}`}>
+                <ScrollText className="h-4 w-4" />
+                History
+              </Link>
+            </Button>
+          </>
+        }
+      />
 
-      {!job.is_active && (
-        <Alert type="warning" className="mb-4">
-          This job is inactive and hidden from users.
-        </Alert>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <AdminTag color={job.is_active ? 'success' : 'default'}>
+          {job.is_active ? 'Active' : 'Inactive, hidden from the site'}
+        </AdminTag>
+        <AdminTag>{job.source}</AdminTag>
+        {job.job_category && <AdminTag color="blue">{job.job_category}</AdminTag>}
+        {job.job_type && (
+          <AdminTag color={jobTypeColor(job.job_type)}>{jobTypeLabel(job.job_type)}</AdminTag>
+        )}
+        {job.work_mode && (
+          <AdminTag color={workModeColor(job.work_mode)}>{workModeLabel(job.work_mode)}</AdminTag>
+        )}
+      </div>
 
-      <h1 className="text-foreground text-2xl font-bold">{job.title || 'Job Details'}</h1>
-      {job.company && <p className="text-foreground-muted text-lg">{job.company}</p>}
+      <dl className="border-border bg-surface grid grid-cols-2 gap-4 rounded-lg border px-5 py-4 sm:grid-cols-4">
+        <Stat label="Apply clicks">
+          <span className="tabular-nums">{(job.click_count ?? 0).toLocaleString('en-US')}</span>
+        </Stat>
+        <Stat label="Posted">
+          <AdminTime value={job.posted_at} fallback="Unknown" />
+        </Stat>
+        <Stat label="First seen">
+          <AdminTime value={job.created_at} fallback="Unknown" />
+        </Stat>
+        <Stat label="Location detail">
+          {[job.city, job.state, job.country].filter(Boolean).join(', ') || '—'}
+        </Stat>
+      </dl>
 
-      <form onSubmit={handleSave} className="mt-6 max-w-3xl space-y-6">
-        <AdminCard title="Editable Fields">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label
-                htmlFor="edit-job-title"
-                className="text-foreground-secondary mb-1 block text-sm font-medium"
-              >
-                Title <span className="text-red-500">*</span>
-              </label>
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <AdminCard title="Edit details">
+          <form onSubmit={handleSave} className="space-y-4">
+            <Field id="edit-job-title" label="Title" required>
               <Input
                 id="edit-job-title"
-                value={form.title ?? ''}
+                value={form.title}
                 onChange={(e) => handleChange('title', e.target.value)}
-                placeholder="Job title"
               />
+            </Field>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field id="edit-job-company" label="Company" required>
+                <Input
+                  id="edit-job-company"
+                  value={form.company}
+                  onChange={(e) => handleChange('company', e.target.value)}
+                />
+              </Field>
+              <Field id="edit-job-location" label="Location">
+                <Input
+                  id="edit-job-location"
+                  value={form.location}
+                  onChange={(e) => handleChange('location', e.target.value)}
+                />
+              </Field>
+              <Field id="edit-job-category" label="Category">
+                <Input
+                  id="edit-job-category"
+                  value={form.job_category}
+                  onChange={(e) => handleChange('job_category', e.target.value)}
+                />
+              </Field>
+              <Field label="Job type">
+                <SingleSelect
+                  ariaLabel="Job type"
+                  options={[{ value: '', label: 'Not set' }, ...JOB_TYPE_OPTIONS]}
+                  value={form.job_type}
+                  onChange={(value) => handleChange('job_type', value)}
+                  placeholder="Not set"
+                />
+              </Field>
+              <Field label="Work mode">
+                <SingleSelect
+                  ariaLabel="Work mode"
+                  options={[{ value: '', label: 'Not set' }, ...WORK_MODE_OPTIONS]}
+                  value={form.work_mode}
+                  onChange={(value) => handleChange('work_mode', value)}
+                  placeholder="Not set"
+                />
+              </Field>
             </div>
-            <div>
-              <label
-                htmlFor="edit-job-company"
-                className="text-foreground-secondary mb-1 block text-sm font-medium"
+            <div className="border-border flex items-center justify-end gap-3 border-t pt-4">
+              {isDirty && <span className="text-foreground-muted text-sm">Unsaved changes</span>}
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!isDirty || isSaving}
+                onClick={() => setForm(toEditable(job))}
               >
-                Company <span className="text-red-500">*</span>
-              </label>
-              <Input
-                id="edit-job-company"
-                value={form.company ?? ''}
-                onChange={(e) => handleChange('company', e.target.value)}
-                placeholder="Company name"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="edit-job-location"
-                className="text-foreground-secondary mb-1 block text-sm font-medium"
-              >
-                Location
-              </label>
-              <Input
-                id="edit-job-location"
-                value={form.location ?? ''}
-                onChange={(e) => handleChange('location', e.target.value)}
-                placeholder="Job location"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="edit-job-category"
-                className="text-foreground-secondary mb-1 block text-sm font-medium"
-              >
-                Category
-              </label>
-              <Input
-                id="edit-job-category"
-                value={form.job_category ?? ''}
-                onChange={(e) => handleChange('job_category', e.target.value)}
-                placeholder="Job category"
-              />
-            </div>
-            <div>
-              <p className="text-foreground-secondary mb-1 block text-sm font-medium">Job Type</p>
-              <SingleSelect
-                ariaLabel="Job type"
-                options={jobTypeOptions}
-                value={form.job_type ?? ''}
-                onChange={(value) => handleChange('job_type', value || null)}
-                placeholder="Select job type"
-              />
-            </div>
-            <div>
-              <p className="text-foreground-secondary mb-1 block text-sm font-medium">Work Mode</p>
-              <SingleSelect
-                ariaLabel="Work mode"
-                options={workModeOptions}
-                value={form.work_mode ?? ''}
-                onChange={(value) => handleChange('work_mode', value || null)}
-                placeholder="Select work mode"
-              />
-            </div>
-            <div className="flex items-end gap-3 md:col-span-2">
-              <AdminSwitch
-                checked={form.is_active ?? false}
-                onChange={(checked) => handleChange('is_active', checked)}
-                checkedChildren="Active"
-                unCheckedChildren="Inactive"
-              />
-              <span className="text-foreground-muted text-sm">
-                {form.is_active ? 'Active' : 'Inactive'}
-              </span>
-            </div>
-          </div>
-        </AdminCard>
-
-        <AdminCard title="Read-only Information">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <span className="text-foreground-muted text-sm">Click Count</span>
-              <p className="text-foreground text-lg font-semibold">{job.click_count ?? 0}</p>
-            </div>
-            <div>
-              <span className="text-foreground-muted text-sm">Posted At</span>
-              <p className="text-foreground">
-                {job.posted_at
-                  ? new Date(job.posted_at).toLocaleDateString('en-US', {
-                      year: 'numeric',
-                      month: 'long',
-                      day: 'numeric',
-                    })
-                  : 'N/A'}
-              </p>
-            </div>
-            <div className="md:col-span-2">
-              <span className="text-foreground-muted text-sm">Apply URL</span>
-              <div className="mt-1">
-                {safeApplyUrl ? (
-                  <a
-                    href={safeApplyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-accent inline-flex items-center gap-1 hover:underline"
-                  >
-                    <LinkIcon className="h-4 w-4" />
-                    {job.apply_url}
-                  </a>
-                ) : job.apply_url ? (
-                  <span className="text-foreground break-all">{job.apply_url}</span>
+                Discard
+              </Button>
+              <Button type="submit" variant="primary" disabled={!isDirty || isSaving}>
+                {isSaving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <span className="text-foreground-muted">N/A</span>
+                  <Save className="h-4 w-4" />
                 )}
-              </div>
+                Save changes
+              </Button>
             </div>
-            <div className="md:col-span-2">
-              <span className="text-foreground-muted text-sm">Description</span>
-              <div className="border-foreground-muted bg-foreground text-surface mt-1 max-h-72 overflow-auto rounded-lg border p-3">
-                <p className="whitespace-pre-wrap">
-                  {job.description_html ? (
-                    <div dangerouslySetInnerHTML={{ __html: job.description_html }} />
-                  ) : (
-                    'No description available'
-                  )}
-                </p>
-              </div>
-            </div>
-          </div>
+          </form>
         </AdminCard>
 
-        <hr className="border-border" />
+        <AdminCard
+          title="Description"
+          description={
+            job.description_truncated ? 'Shortened; the full text is on the apply page' : undefined
+          }
+        >
+          {job.description_html ? (
+            <div
+              className="prose prose-sm text-foreground-secondary dark:prose-invert max-h-[32rem] max-w-none overflow-auto"
+              // Sanitized by the backend (app/schemas/mappers.py sanitize_description).
+              dangerouslySetInnerHTML={{ __html: job.description_html }}
+            />
+          ) : (
+            <p className="text-foreground-muted text-sm">No description available.</p>
+          )}
+        </AdminCard>
+      </div>
 
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            {job.is_active ? (
-              <AdminPopconfirm
-                title="Deactivate this job?"
-                description="This will set the job as inactive."
-                onConfirm={handleDeactivate}
-                okText="Yes, deactivate"
-                cancelText="Cancel"
-                okButtonProps={{ danger: true, loading: isDeleting }}
-              >
-                <Button
-                  variant="outline"
-                  disabled={isDeleting}
-                  className="border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                >
-                  {isDeleting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Ban className="h-4 w-4" />
-                  )}
-                  Deactivate Job
-                </Button>
-              </AdminPopconfirm>
-            ) : (
-              <>
-                <Button variant="primary" onClick={handleReactivate} disabled={isSaving}>
-                  {isSaving ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <CheckCircle className="h-4 w-4" />
-                  )}
-                  Reactivate Job
-                </Button>
-                <AdminPopconfirm
-                  title="Delete this job permanently?"
-                  description="Are you sure? This will permanently delete this job and cannot be undone."
-                  onConfirm={handleHardDelete}
-                  okText="Yes, delete permanently"
-                  cancelText="Cancel"
-                  okButtonProps={{ danger: true, loading: isHardDeleting }}
-                >
-                  <Button
-                    variant="outline"
-                    disabled={isHardDeleting}
-                    className="border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
-                  >
-                    {isHardDeleting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-4 w-4" />
-                    )}
-                    Delete Permanently
-                  </Button>
-                </AdminPopconfirm>
-              </>
-            )}
-          </div>
-          <Button type="submit" variant="primary" disabled={isSaving}>
-            {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Save Changes
-          </Button>
+      <AdminCard title="Visibility">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-foreground-secondary text-sm">
+            {job.is_active
+              ? 'This job is listed on the site. Deactivating hides it but keeps its data and clicks.'
+              : 'This job is hidden from the site and search.'}
+          </p>
+          {job.is_active ? (
+            <AdminPopconfirm
+              title="Deactivate this job?"
+              description="It disappears from the site and search. The pipeline reactivates it if its board posts a changed version."
+              onConfirm={handleDeactivate}
+              okText="Deactivate"
+              cancelText="Cancel"
+              okButtonProps={{ danger: true, loading: isTogglingStatus }}
+            >
+              <Button variant="outline" disabled={isTogglingStatus}>
+                {isTogglingStatus ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Ban className="h-4 w-4" />
+                )}
+                Deactivate
+              </Button>
+            </AdminPopconfirm>
+          ) : (
+            <Button variant="primary" onClick={handleReactivate} disabled={isTogglingStatus}>
+              {isTogglingStatus ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle className="h-4 w-4" />
+              )}
+              Reactivate
+            </Button>
+          )}
         </div>
-      </form>
+      </AdminCard>
+
+      <section
+        aria-labelledby="danger-heading"
+        className="border-danger/40 rounded-lg border px-5 py-4"
+      >
+        <h2 id="danger-heading" className="text-danger-text text-base font-semibold">
+          Delete permanently
+        </h2>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-foreground-secondary text-sm">
+            {job.is_active
+              ? 'Deactivate the job first. Deleting removes it, its click history and every user’s saved and applied records of it.'
+              : 'Removes the job, its click history and every user’s saved and applied records of it. This cannot be undone.'}
+          </p>
+          <AdminPopconfirm
+            title="Delete this job permanently?"
+            description="The job, its clicks and users’ saved and applied records of it are removed and cannot be restored."
+            onConfirm={handleHardDelete}
+            okText="Delete permanently"
+            cancelText="Cancel"
+            okButtonProps={{ danger: true, loading: isHardDeleting }}
+          >
+            <Button
+              variant="outline"
+              disabled={job.is_active || isHardDeleting}
+              className="border-danger/50 text-danger-text hover:bg-danger/10"
+            >
+              {isHardDeleting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              Delete permanently
+            </Button>
+          </AdminPopconfirm>
+        </div>
+      </section>
     </div>
   );
 }

@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Search, RefreshCw, Eye, Edit, Plus } from 'lucide-react';
+import { Search, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { Input, Button, PageHeader } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
@@ -10,49 +10,34 @@ import { BulkActionsBar } from '@/components/admin/BulkActionsBar';
 import CreateJobModal from '@/components/admin/CreateJobModal';
 import {
   fetchJobs,
+  fetchJobCategories,
   bulkJobAction,
   type AdminJob,
   type PaginatedResponse,
 } from '@/app/actions/admin';
-import { AdminCard, AdminTable, AdminTag, useAdminMessage } from '@/components/admin/ui';
-import type { AdminColumn, AdminRowSelection } from '@/components/admin/ui';
+import { AdminCard, AdminTable, AdminTag, AdminTime, useAdminMessage } from '@/components/admin/ui';
+import type { AdminColumn, AdminRowSelection, AdminSortOrder } from '@/components/admin/ui';
+import {
+  JOB_TYPE_OPTIONS,
+  WORK_MODE_OPTIONS,
+  jobTypeColor,
+  jobTypeLabel,
+  workModeColor,
+  workModeLabel,
+} from '@/lib/admin-utils';
 
-function getJobTypeColor(type: string | null): string {
-  if (!type) return 'default';
-  const typeColors: Record<string, string> = {
-    'Full-time': 'green',
-    'Part-time': 'blue',
-    Internship: 'purple',
-    Contract: 'orange',
-    'Co-op': 'cyan',
-  };
-  return typeColors[type] || 'default';
-}
-
-function getWorkModeColor(mode: string | null): string {
-  if (!mode) return 'default';
-  const modeColors: Record<string, string> = {
-    Remote: 'green',
-    'On-site': 'blue',
-    Hybrid: 'purple',
-  };
-  return modeColors[mode] || 'default';
-}
-
-function formatDate(dateString: string | null): string {
-  if (!dateString) return '-';
-  return new Date(dateString).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-}
+const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 350;
+const SORT_KEYS = new Set(['posted_at', 'title', 'company', 'click_count']);
 
 const activeOptions = [
-  { value: 'all', label: 'All' },
-  { value: 'true', label: 'Active' },
-  { value: 'false', label: 'Inactive' },
+  { value: 'all', label: 'Active and inactive' },
+  { value: 'true', label: 'Active only' },
+  { value: 'false', label: 'Inactive only' },
 ];
+
+const jobTypeFilterOptions = [{ value: '', label: 'Any type' }, ...JOB_TYPE_OPTIONS];
+const workModeFilterOptions = [{ value: '', label: 'Any work mode' }, ...WORK_MODE_OPTIONS];
 
 export default function AdminJobsListPage() {
   const router = useRouter();
@@ -61,97 +46,109 @@ export default function AdminJobsListPage() {
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<PaginatedResponse<AdminJob> | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
-  const page = Number.parseInt(searchParams.get('page') || '1', 10);
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
   const search = searchParams.get('search') || '';
   const company = searchParams.get('company') || '';
   const category = searchParams.get('category') || '';
   const isActive = searchParams.get('is_active') || 'all';
+  const jobType = searchParams.get('job_type') || '';
+  const workMode = searchParams.get('work_mode') || '';
+  const requestedSort = searchParams.get('sort_by') || '';
+  const sortBy = SORT_KEYS.has(requestedSort) ? requestedSort : 'posted_at';
+  const sortOrder: AdminSortOrder = searchParams.get('sort_order') === 'asc' ? 'asc' : 'desc';
 
-  const [form, setForm] = useState({
-    search,
-    company,
-    category,
-    is_active: isActive || 'all',
-  });
+  // Text boxes update the URL as the admin types (debounced); the URL stays the
+  // single source of truth so a filtered view can be shared or reloaded.
+  const [searchText, setSearchText] = useState(search);
+  const [companyText, setCompanyText] = useState(company);
+  // The values this page last wrote to the URL. A URL change we caused must
+  // not overwrite the boxes, or keys typed while it was in flight are lost.
+  const pushedText = useRef({ search, company });
 
   useEffect(() => {
-    setForm({ search, company, category, is_active: isActive || 'all' });
-  }, [search, company, category, isActive]);
+    if (pushedText.current.search === search && pushedText.current.company === company) return;
+    // Back/forward, a link or "Clear filters" changed the URL: follow it.
+    pushedText.current = { search, company };
+    setSearchText(search);
+    setCompanyText(company);
+  }, [search, company]);
 
-  const loadJobs = useCallback(
-    async (
-      params: {
-        page?: number;
-        search?: string;
-        company?: string;
-        category?: string;
-        isActive?: string;
-      } = {}
-    ) => {
-      setLoading(true);
-      const activeValue = params.isActive ?? isActive;
-      const result = await fetchJobs({
-        page: params.page || page,
-        pageSize: 20,
-        search: params.search ?? search,
-        company: params.company ?? company,
-        category: params.category ?? category,
-        isActive: activeValue && activeValue !== 'all' ? activeValue === 'true' : undefined,
-        sortBy: 'posted_at',
-        sortOrder: 'desc',
-      });
-
-      if (result.data) {
-        setData(result.data);
-      } else {
-        message.error(result.error || 'Failed to load jobs');
+  const buildUrl = useCallback(
+    (changes: Record<string, string | null>, resetPage = true) => {
+      const params = new URLSearchParams(searchParams.toString());
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null || value === '' || (key === 'is_active' && value === 'all')) {
+          params.delete(key);
+        } else {
+          params.set(key, value);
+        }
       }
-      setLoading(false);
+      if (resetPage) params.delete('page');
+      const query = params.toString();
+      return query ? `/admin/jobs?${query}` : '/admin/jobs';
     },
-    [page, search, company, category, isActive, message]
+    [searchParams]
   );
+
+  useEffect(() => {
+    if (searchText.trim() === search && companyText.trim() === company) return;
+    const timer = window.setTimeout(() => {
+      const next = { search: searchText.trim(), company: companyText.trim() };
+      pushedText.current = next;
+      router.replace(buildUrl(next));
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchText, companyText, search, company, buildUrl, router]);
+
+  useEffect(() => {
+    fetchJobCategories().then((result) => {
+      if (result.data) setCategories(result.data);
+    });
+  }, []);
+
+  const loadJobs = useCallback(async () => {
+    setLoading(true);
+    const result = await fetchJobs({
+      page,
+      pageSize: PAGE_SIZE,
+      search,
+      company,
+      category,
+      isActive: isActive !== 'all' ? isActive === 'true' : undefined,
+      jobType: jobType || undefined,
+      workMode: workMode || undefined,
+      sortBy,
+      sortOrder,
+    });
+
+    if (result.data) {
+      setData(result.data);
+    } else {
+      message.error(result.error || 'Failed to load jobs');
+    }
+    setLoading(false);
+  }, [page, search, company, category, isActive, jobType, workMode, sortBy, sortOrder, message]);
 
   useEffect(() => {
     loadJobs();
   }, [loadJobs]);
 
-  const handleSearch = (e: React.SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
-    e.preventDefault();
-    const params = new URLSearchParams();
-    params.set('page', '1');
-    if (form.search) params.set('search', form.search);
-    if (form.company) params.set('company', form.company);
-    if (form.category) params.set('category', form.category);
-    if (form.is_active && form.is_active !== 'all') {
-      params.set('is_active', form.is_active);
-    }
-    router.push(`/admin/jobs?${params.toString()}`);
-  };
-
-  const handleReset = () => {
-    setForm({ search: '', company: '', category: '', is_active: 'all' });
-    router.push('/admin/jobs');
-  };
-
-  const buildPageUrl = useCallback(
-    (p: number) => {
-      const params = new URLSearchParams(searchParams.toString());
-      params.set('page', String(p));
-      return `/admin/jobs?${params.toString()}`;
-    },
-    [searchParams]
+  const filtered = Boolean(
+    search || company || category || isActive !== 'all' || jobType || workMode
   );
 
-  const handleBulkAction = async (action: 'activate' | 'deactivate' | 'delete') => {
+  const handleBulkAction = async (action: 'activate' | 'deactivate') => {
     if (selectedRowKeys.length === 0) return;
 
     const result = await bulkJobAction(selectedRowKeys as string[], action);
 
     if (result.data) {
-      message.success(`Successfully ${action}d ${result.data.affected} jobs`);
+      const verb = action === 'activate' ? 'Activated' : 'Deactivated';
+      message.success(`${verb} ${result.data.affected_count} jobs`);
       setSelectedRowKeys([]);
       loadJobs();
     } else {
@@ -159,23 +156,29 @@ export default function AdminJobsListPage() {
     }
   };
 
-  const handleBulkActivate = () => handleBulkAction('activate');
-  const handleBulkDeactivate = () => handleBulkAction('deactivate');
-  const handleBulkDelete = () => handleBulkAction('delete');
-  const handleClearSelection = () => setSelectedRowKeys([]);
-  const handleJobCreated = () => loadJobs();
+  const categoryOptions = [
+    { value: '', label: 'Any category' },
+    ...categories.map((name) => ({ value: name, label: name })),
+    // Keep a category from the URL selectable even if the list has not loaded.
+    ...(category && !categories.includes(category) ? [{ value: category, label: category }] : []),
+  ];
 
   const columns: AdminColumn<AdminJob>[] = [
     {
       title: 'Title',
       dataIndex: 'title',
       key: 'title',
+      sortKey: 'title',
       priority: 'primary',
       mobileLabel: 'Job',
       ellipsis: true,
-      width: 250,
+      // No fixed width: the title takes whatever the fixed columns leave.
       render: (_value: string, record: AdminJob) => (
-        <Link href={`/admin/jobs/${record.id}`} className="text-accent font-medium hover:underline">
+        <Link
+          href={`/admin/jobs/${record.id}`}
+          className="text-accent-text font-medium hover:underline"
+          title={record.title}
+        >
           {record.title}
         </Link>
       ),
@@ -184,8 +187,9 @@ export default function AdminJobsListPage() {
       title: 'Company',
       dataIndex: 'company',
       key: 'company',
+      sortKey: 'company',
       ellipsis: true,
-      width: 150,
+      width: 140,
       priority: 'secondary',
     },
     {
@@ -193,16 +197,18 @@ export default function AdminJobsListPage() {
       dataIndex: 'location',
       key: 'location',
       ellipsis: true,
-      width: 150,
+      width: 130,
       priority: 'detail',
+      render: (value: string) => value || '—',
     },
     {
       title: 'Category',
       dataIndex: 'job_category',
       key: 'job_category',
-      width: 130,
+      width: 140,
+      ellipsis: true,
       priority: 'detail',
-      render: (value: string | null) => (value ? <AdminTag color="blue">{value}</AdminTag> : '-'),
+      render: (value: string | null) => (value ? <AdminTag color="blue">{value}</AdminTag> : '—'),
     },
     {
       title: 'Type',
@@ -211,72 +217,45 @@ export default function AdminJobsListPage() {
       width: 110,
       priority: 'detail',
       render: (value: string | null) =>
-        value ? <AdminTag color={getJobTypeColor(value)}>{value}</AdminTag> : '-',
+        value ? <AdminTag color={jobTypeColor(value)}>{jobTypeLabel(value)}</AdminTag> : '—',
     },
     {
-      title: 'Work Mode',
+      title: 'Work mode',
       dataIndex: 'work_mode',
       key: 'work_mode',
-      width: 100,
+      width: 110,
       priority: 'detail',
       render: (value: string | null) =>
-        value ? <AdminTag color={getWorkModeColor(value)}>{value}</AdminTag> : '-',
+        value ? <AdminTag color={workModeColor(value)}>{workModeLabel(value)}</AdminTag> : '—',
     },
     {
-      title: 'Active',
+      title: 'Status',
       dataIndex: 'is_active',
       key: 'is_active',
-      width: 80,
-      align: 'center',
+      width: 95,
       priority: 'secondary',
       render: (value: boolean) => (
-        <AdminTag color={value ? 'success' : 'error'}>{value ? 'Active' : 'Inactive'}</AdminTag>
+        <AdminTag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</AdminTag>
       ),
     },
     {
       title: 'Clicks',
       dataIndex: 'click_count',
       key: 'click_count',
-      width: 80,
+      sortKey: 'click_count',
+      width: 90,
       align: 'right',
       priority: 'detail',
-      render: (value: number) => <span className="font-medium">{value.toLocaleString()}</span>,
+      render: (value: number) => <span className="tabular-nums">{value.toLocaleString()}</span>,
     },
     {
-      title: 'Posted At',
+      title: 'Posted',
       dataIndex: 'posted_at',
       key: 'posted_at',
-      width: 110,
+      sortKey: 'posted_at',
+      width: 120,
       priority: 'detail',
-      render: (value: string | null) => formatDate(value),
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      width: 100,
-      priority: 'secondary',
-      render: (_: unknown, record: AdminJob) => (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => router.push(`/admin/jobs/${record.id}`)}
-            title="View job"
-            aria-label="View job"
-          >
-            <Eye className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => router.push(`/admin/jobs/${record.id}`)}
-            title="Edit job"
-            aria-label="Edit job"
-          >
-            <Edit className="h-4 w-4" />
-          </Button>
-        </div>
-      ),
+      render: (value: string | null) => <AdminTime value={value} mode="relative" fallback="—" />,
     },
   ];
 
@@ -289,61 +268,79 @@ export default function AdminJobsListPage() {
     <div style={{ paddingBottom: selectedRowKeys.length > 0 ? 80 : 0 }}>
       <PageHeader
         title="Jobs"
+        description={
+          data
+            ? `${data.total.toLocaleString('en-US')} jobs match`
+            : 'Every job the site knows about'
+        }
         className="mb-6"
         actions={
           <Button variant="primary" size="sm" onClick={() => setIsCreateModalOpen(true)}>
             <Plus className="h-4 w-4" />
-            Create Job
+            Create job
           </Button>
         }
       />
 
       <AdminCard className="mb-4">
-        <form
-          onSubmit={handleSearch}
-          className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-5"
-        >
-          <div className="min-w-0">
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7">
+          <div className="min-w-0 sm:col-span-2">
             <Input
-              placeholder="Search title/company..."
-              value={form.search}
-              onChange={(e) => setForm((f) => ({ ...f, search: e.target.value }))}
+              placeholder="Search title or company"
+              aria-label="Search title or company"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
               icon={Search}
             />
           </div>
           <div className="min-w-0">
             <Input
-              placeholder="Filter by company"
-              value={form.company}
-              onChange={(e) => setForm((f) => ({ ...f, company: e.target.value }))}
+              placeholder="Company"
+              aria-label="Filter by company"
+              value={companyText}
+              onChange={(e) => setCompanyText(e.target.value)}
             />
           </div>
-          <div className="min-w-0">
-            <Input
-              placeholder="Filter by category"
-              value={form.category}
-              onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-            />
-          </div>
-          <div className="min-w-0">
-            <SingleSelect
-              options={activeOptions}
-              value={form.is_active}
-              onChange={(value) => setForm((f) => ({ ...f, is_active: value }))}
-              placeholder="Active status"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" variant="primary" size="sm">
-              <Search className="h-4 w-4" />
-              Search
+          <SingleSelect
+            options={categoryOptions}
+            value={category}
+            onChange={(value) => router.push(buildUrl({ category: value }))}
+            placeholder="Any category"
+            ariaLabel="Filter by category"
+          />
+          <SingleSelect
+            options={jobTypeFilterOptions}
+            value={jobType}
+            onChange={(value) => router.push(buildUrl({ job_type: value }))}
+            placeholder="Any type"
+            ariaLabel="Filter by job type"
+          />
+          <SingleSelect
+            options={workModeFilterOptions}
+            value={workMode}
+            onChange={(value) => router.push(buildUrl({ work_mode: value }))}
+            placeholder="Any work mode"
+            ariaLabel="Filter by work mode"
+          />
+          <SingleSelect
+            options={activeOptions}
+            value={isActive}
+            onChange={(value) => router.push(buildUrl({ is_active: value }))}
+            placeholder="Status"
+            ariaLabel="Filter by status"
+          />
+          {filtered && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => router.push('/admin/jobs')}
+              className="justify-self-start"
+            >
+              Clear filters
             </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={handleReset}>
-              <RefreshCw className="h-4 w-4" />
-              Reset
-            </Button>
-          </div>
-        </form>
+          )}
+        </div>
       </AdminCard>
 
       <AdminTable
@@ -352,31 +349,40 @@ export default function AdminJobsListPage() {
         rowKey="id"
         rowSelection={rowSelection}
         loading={loading}
+        size="small"
+        sort={{
+          by: sortBy,
+          order: sortOrder,
+          buildSortUrl: (by, order) => buildUrl({ sort_by: by, sort_order: order }),
+        }}
         pagination={
           data
             ? {
                 current: page,
-                pageSize: 20,
+                pageSize: PAGE_SIZE,
                 total: data.total,
-                buildPageUrl,
+                buildPageUrl: (p) => {
+                  const params = new URLSearchParams(searchParams.toString());
+                  params.set('page', String(p));
+                  return `/admin/jobs?${params.toString()}`;
+                },
               }
             : false
         }
-        emptyText="No jobs found"
+        emptyText={filtered ? 'No jobs match these filters.' : 'No jobs yet.'}
       />
 
       <BulkActionsBar
         selectedCount={selectedRowKeys.length}
-        onActivate={handleBulkActivate}
-        onDeactivate={handleBulkDeactivate}
-        onDelete={handleBulkDelete}
-        onClear={handleClearSelection}
+        onActivate={() => handleBulkAction('activate')}
+        onDeactivate={() => handleBulkAction('deactivate')}
+        onClear={() => setSelectedRowKeys([])}
       />
 
       <CreateJobModal
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
-        onSuccess={handleJobCreated}
+        onSuccess={() => loadJobs()}
       />
     </div>
   );

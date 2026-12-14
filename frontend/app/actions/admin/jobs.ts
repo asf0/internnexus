@@ -4,6 +4,7 @@ import {
   AdminJobSchema,
   BulkActionResponseSchema,
   CreateJobResponseSchema,
+  JobStatsSchema,
   PaginatedResponseSchema,
 } from '@/lib/schemas';
 import { fetchAdminEndpoint } from '@/lib/admin-api';
@@ -18,6 +19,9 @@ function buildJobsQueryParams(params: JobsListParams): URLSearchParams {
   if (params.company) searchParams.set('company', params.company);
   if (params.category) searchParams.set('category', params.category);
   if (params.isActive !== undefined) searchParams.set('is_active', String(params.isActive));
+  if (params.source) searchParams.set('source', params.source);
+  if (params.jobType) searchParams.set('job_type', params.jobType);
+  if (params.workMode) searchParams.set('work_mode', params.workMode);
   if (params.sortBy) {
     searchParams.set('sort_by', params.sortBy);
     searchParams.set('sort_order', params.sortOrder || 'desc');
@@ -99,9 +103,9 @@ export async function hardDeleteJob(jobId: string): Promise<{ success: boolean; 
 
 export async function bulkJobAction(
   jobIds: string[],
-  action: 'activate' | 'deactivate' | 'delete'
-): Promise<{ data?: { affected: number }; error?: string }> {
-  return fetchAdminEndpoint<{ affected: number }>(
+  action: 'activate' | 'deactivate'
+): Promise<{ data?: { affected_count: number; action: string }; error?: string }> {
+  return fetchAdminEndpoint<{ affected_count: number; action: string }>(
     '/admin/jobs/bulk',
     {
       method: 'POST',
@@ -111,4 +115,20 @@ export async function bulkJobAction(
     BulkActionResponseSchema,
     'Failed to perform bulk action'
   );
+}
+
+/** Category names for the jobs filter, most jobs first. */
+export async function fetchJobCategories(): Promise<{ data?: string[]; error?: string }> {
+  const result = await fetchAdminEndpoint(
+    '/admin/jobs/stats',
+    { cache: 'no-store' },
+    JobStatsSchema,
+    'Failed to fetch job categories'
+  );
+  if (!result.data) return { error: result.error };
+  return {
+    data: Object.entries(result.data.jobs_by_category)
+      .sort((a, b) => b[1] - a[1])
+      .map(([category]) => category),
+  };
 }

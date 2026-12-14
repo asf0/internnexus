@@ -1,52 +1,12 @@
 import { getBackendToken } from '@/lib/auth.server';
 import {
+  AdminDailyActivitySchema,
+  AdminOverviewSchema,
   ClickStatsSchema,
   JobStatsSchema,
-  PipelineRunSchema,
-  PipelineStatsSchema,
 } from '@/lib/schemas';
 import { fetchAdminData } from '@/lib/admin-api';
 import AdminDashboardClient from './AdminDashboardClient';
-
-interface JobStats {
-  total_jobs: number;
-  active_jobs: number;
-  total_companies: number;
-  jobs_by_category: Record<string, number>;
-}
-
-interface ClickStats {
-  total_clicks: number;
-  clicks_today: number;
-  clicks_this_week: number;
-  clicks_this_month: number;
-  top_jobs: Array<{
-    job_id: string;
-    title: string;
-    company: string;
-    click_count: number;
-  }>;
-}
-
-interface PipelineStats {
-  total_runs: number;
-  completed: number;
-  failed: number;
-  running: number;
-  last_success: string | null;
-  last_failure: string | null;
-}
-
-interface PipelineRun {
-  id: string;
-  status: string;
-  step_completed: string | null;
-  error_message: string | null;
-  error_step: string | null;
-  started_at: string;
-  completed_at: string | null;
-  results: string | null;
-}
 
 export default async function AdminDashboardPage() {
   const tokenResult = await getBackendToken();
@@ -58,27 +18,31 @@ export default async function AdminDashboardPage() {
     );
   }
 
-  const [jobStats, clickStats, pipelineStats, latestRun] = await Promise.all([
-    fetchAdminData<JobStats>('/admin/jobs/stats', JobStatsSchema),
-    fetchAdminData<ClickStats>('/admin/clicks/stats', ClickStatsSchema),
-    fetchAdminData<PipelineStats>('/admin/pipeline-runs/stats', PipelineStatsSchema),
-    fetchAdminData<PipelineRun | null>('/admin/pipeline-runs/latest', PipelineRunSchema.nullable()),
+  const [overview, daily, jobStats, clickStats] = await Promise.all([
+    fetchAdminData('/admin/overview', AdminOverviewSchema),
+    fetchAdminData('/admin/overview/daily?days=30', AdminDailyActivitySchema),
+    fetchAdminData('/admin/jobs/stats', JobStatsSchema),
+    fetchAdminData('/admin/clicks/stats', ClickStatsSchema),
   ]);
 
-  if (!jobStats || !clickStats || !pipelineStats) {
+  if (!overview) {
     return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Failed to load admin dashboard data.
+      <div
+        role="alert"
+        className="border-border text-foreground-secondary rounded border p-4 text-sm"
+      >
+        The dashboard could not load system data. Reload the page; if it keeps failing, check that
+        the backend is up.
       </div>
     );
   }
 
   return (
     <AdminDashboardClient
-      jobStats={jobStats}
-      clickStats={clickStats}
-      pipelineStats={pipelineStats}
-      latestRun={latestRun}
+      overview={overview}
+      daily={daily}
+      jobsByCategory={jobStats?.jobs_by_category ?? null}
+      topJobs={clickStats?.top_jobs ?? null}
     />
   );
 }

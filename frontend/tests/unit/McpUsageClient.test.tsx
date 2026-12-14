@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import McpUsageClient from '@/app/admin/agent-usage/McpUsageClient';
 
 const stats = {
@@ -50,6 +50,9 @@ describe('McpUsageClient', () => {
               id: 'event-1',
               user_id: 'user-1',
               mcp_key_id: 'key-1',
+              user_email: 'ada@example.com',
+              mcp_key_name: 'Laptop agent',
+              mcp_key_prefix: 'inx_abc',
               tool_name: 'search_jobs',
               called_at: '2026-07-14T12:00:00Z',
               success: true,
@@ -65,19 +68,35 @@ describe('McpUsageClient', () => {
           page_size: 50,
           total_pages: 1,
         }}
-        filters={filters}
+        filters={{ ...filters, status: 'success' }}
       />
     );
 
     expect(screen.getByRole('heading', { name: 'MCP usage' })).toBeInTheDocument();
     expect(screen.getByText('97.5%')).toBeInTheDocument();
     expect(screen.getAllByText('search_jobs').length).toBeGreaterThan(0);
-    expect(screen.getByLabelText('Status')).toBeInTheDocument();
+    expect(screen.getByLabelText('Result')).toHaveValue('success');
+    expect(screen.getByLabelText('Tool')).toBeInTheDocument();
     expect(screen.getByText('SUCCESS')).toBeInTheDocument();
+    // Events name the user and key instead of showing raw ids. Detail columns
+    // sit behind the row expander at the test viewport's width.
+    for (const expander of screen.queryAllByRole('button', { name: 'Show row details' })) {
+      fireEvent.click(expander);
+    }
+    expect(screen.getByRole('link', { name: 'ada@example.com' })).toHaveAttribute(
+      'href',
+      '/admin/users/user-1'
+    );
+    expect(screen.getByText('Laptop agent')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Reset' })).toHaveAttribute(
       'href',
       '/admin/agent-usage'
     );
+  });
+
+  it('hides the reset link when no filter is applied', () => {
+    render(<McpUsageClient stats={stats} tools={[]} daily={[]} events={null} filters={filters} />);
+    expect(screen.queryByRole('link', { name: 'Reset' })).toBeNull();
   });
 
   it('renders independent failure states for partial analytics failures', () => {
@@ -85,7 +104,7 @@ describe('McpUsageClient', () => {
       <McpUsageClient stats={stats} tools={null} daily={null} events={null} filters={filters} />
     );
     expect(screen.getByText('Failed to load tool breakdown.')).toBeInTheDocument();
-    expect(screen.getByText('Failed to load daily activity.')).toBeInTheDocument();
+    expect(screen.getByText('Daily activity could not be loaded.')).toBeInTheDocument();
     expect(screen.getByText('Failed to load recent MCP events.')).toBeInTheDocument();
   });
 });
