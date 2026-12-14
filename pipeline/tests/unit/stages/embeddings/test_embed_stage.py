@@ -71,3 +71,39 @@ async def test_batch_loop_logs_progress_without_recounting(monkeypatch):
 
     assert result[0] == 50 * (embed_stage.PROGRESS_LOG_EVERY_BATCHES + 1)
     assert progress == [(10_000, 50 * embed_stage.PROGRESS_LOG_EVERY_BATCHES, 0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_step_ends_when_the_estimate_is_positive_but_nothing_is_fetchable(monkeypatch):
+    """Rows counted by the cheap estimate but filtered by the fetch don't keep the step spinning."""
+    fetches: list[int] = []
+
+    async def _no_candidates(_db, _batch_size, after_id=None, excluded_ids=None):
+        fetches.append(1)
+        return []
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", _no_candidates)
+
+    result = await embed_stage._process_batches(object(), asyncio.Semaphore(2), object(), 50, 2, pending_estimate=5)
+
+    assert result[:3] == (0, 0, 0)
+    assert len(fetches) <= embed_stage.MAX_EMPTY_BATCHES
+
+
+@pytest.mark.asyncio
+async def test_failed_step_skips_the_slow_exact_count(monkeypatch):
+    async def _estimate(_db):
+        return 10
+
+    async def _fail(*_args, **_kwargs):
+        raise EmbeddingAuthError("401")
+
+    async def _forbidden(*_args, **_kwargs):
+        raise AssertionError("exact count must not run on a failing step")
+
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", _estimate)
+    monkeypatch.setattr(embed_stage, "_process_batches", _fail)
+    monkeypatch.setattr(embed_stage, "_log_final_stats", _forbidden)
+
+    with pytest.raises(EmbeddingAuthError):
+        await embed_stage._run_embedding_pipeline(object(), object(), batch_size=50, parallel_batches=2)

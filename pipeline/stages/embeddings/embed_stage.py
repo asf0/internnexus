@@ -76,7 +76,7 @@ async def _run_embedding_pipeline(
     # Upper-bound estimate: the exact count takes minutes on production, and
     # is only run once, for the final stats.
     initial_count = await _get_pending_count_estimate(db)
-    logger.info(f"Found up to {initial_count} jobs without embeddings")
+    logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
 
     if initial_count == 0:
         logger.info("No jobs need embeddings")
@@ -87,6 +87,7 @@ async def _run_embedding_pipeline(
     total_success, total_errors, total_skipped = 0, 0, 0
     retry_queue: list[tuple[UUID, str, str, int]] = []
 
+    completed = False
     try:
         result = await _process_batches(
             db,
@@ -110,12 +111,18 @@ async def _run_embedding_pipeline(
                 total_errors,
                 total_skipped,
             )
+        completed = True
 
     except asyncio.CancelledError:
         logger.warning("Embedding generation cancelled. Saving progress...")
         raise
     finally:
-        await _log_final_stats(db, total_success, total_errors, total_skipped)
+        if completed:
+            await _log_final_stats(db, total_success, total_errors, total_skipped)
+        else:
+            # Failing or cancelled: don't spend minutes on the exact count
+            # before surfacing the error (e.g. a rejected EMBEDDING_API_KEY).
+            _log_progress(initial_count, total_success, total_errors, total_skipped)
 
         if total_errors > 0:
             logger.info(f"Failed jobs logged to: {_get_failed_jobs_log_path()}")

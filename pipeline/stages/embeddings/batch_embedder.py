@@ -187,7 +187,10 @@ async def _get_pending_count_estimate(db: AsyncSession) -> int:
 
     ``octet_length`` reads the stored size without decompressing or cleaning
     the text, and bytes >= characters >= cleaned characters, so this never
-    undercounts; it is 0 exactly when the real count is 0. On production
+    undercounts: it is 0 whenever the real count is 0. The reverse does not
+    hold. Rows whose raw text passes but cleaned text does not (an empty
+    ``<div>`` wrapper, short multibyte text) are never fetched, so they stay
+    in this count while the real count can be 0. On production
     (Dec 2026) it took 1.6 s and returned 434,052 against the exact ~434k,
     versus ~3 minutes for the exact count.
     """
