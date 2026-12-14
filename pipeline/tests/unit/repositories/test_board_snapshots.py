@@ -198,6 +198,122 @@ async def test_second_consecutive_miss_deactivates_and_drops_from_manifest(monke
     assert session.rollbacks == 0
 
 
+def _preserve_setup(monkeypatch, manifest):
+    current = SimpleNamespace(
+        board_hash="old-hash", manifest=manifest, last_verified_at=datetime.now(timezone.utc) - timedelta(days=3)
+    )
+
+    async def _load(*_args, **_kwargs):
+        return current
+
+    monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
+    return _Session()
+
+
+@pytest.mark.asyncio
+async def test_suspicious_preserve_upserts_new_jobs_and_carries_missing_untouched(monkeypatch) -> None:
+    gone = _job("https://example.com/jobs/gone")
+    pending_gone = _job("https://example.com/jobs/pending-gone")
+    fresh = _job("https://example.com/jobs/fresh")
+    snapshot = build_board_snapshot([fresh])
+    session = _preserve_setup(
+        monkeypatch, {fingerprint_for(gone): "gone-hash", fingerprint_for(pending_gone): "pending:pg-hash"}
+    )
+
+    stats = await board_snapshots.reconcile_board(
+        session, "greenhouse", "example", snapshot, batch_size=100, verified=False, preserve_missing=True
+    )
+
+    assert stats.changed == 1
+    assert stats.deactivated == 0
+    # job upsert, snapshot upsert, one membership upsert; no UPDATE jobs, no DELETE.
+    sqls = [_sql(statement) for statement in session.statements]
+    assert len(sqls) == 3
+    assert not any(sql.startswith(("UPDATE jobs", "DELETE")) for sql in sqls)
+    members = _membership_rows(session.statements[2])
+    # The new posting is recorded; missing ones are neither written nor counted nor striked.
+    assert members == {fingerprint_for(fresh): (snapshot.manifest[fingerprint_for(fresh)], False)}
+    # Carried entries keep counting towards job_count, so the next identical fetch is suspicious again.
+    assert session.statements[1].compile(dialect=postgresql.dialect()).params["job_count"] == 3
+    assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_preserve_counts_carries_and_excludes_them_from_job_count(monkeypatch) -> None:
+    gone = _job("https://example.com/jobs/gone")
+    pending_gone = _job("https://example.com/jobs/pending-gone")
+    fresh = _job("https://example.com/jobs/fresh")
+    snapshot = build_board_snapshot([fresh])
+    session = _preserve_setup(
+        monkeypatch, {fingerprint_for(gone): "gone-hash", fingerprint_for(pending_gone): "pending:pg-hash"}
+    )
+
+    await board_snapshots.reconcile_board(
+        session,
+        "greenhouse",
+        "example",
+        snapshot,
+        batch_size=100,
+        preserve_missing=True,
+        carry_limit=board_snapshots.MAX_CARRIES,
+    )
+
+    members = _membership_rows(session.statements[2])
+    assert members[fingerprint_for(gone)] == ("c1:gone-hash", False)
+    assert members[fingerprint_for(pending_gone)] == ("c1:pg-hash", True)
+    assert session.statements[1].compile(dialect=postgresql.dialect()).params["job_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_carry_counter_increments_and_resets_when_listed_again(monkeypatch) -> None:
+    gone = fingerprint_for(_job("https://example.com/jobs/gone"))
+    back = _job("https://example.com/jobs/back")
+    snapshot = build_board_snapshot([back])
+    session = _preserve_setup(monkeypatch, {gone: "c2:gone-hash", fingerprint_for(back): "c1:stale"})
+
+    await board_snapshots.reconcile_board(
+        session,
+        "greenhouse",
+        "example",
+        snapshot,
+        batch_size=100,
+        preserve_missing=True,
+        carry_limit=board_snapshots.MAX_CARRIES,
+    )
+
+    members = _membership_rows(session.statements[-1])
+    assert members[gone] == ("c3:gone-hash", False)
+    assert members[fingerprint_for(back)] == (snapshot.manifest[fingerprint_for(back)], False)
+
+
+@pytest.mark.asyncio
+async def test_entry_carried_max_times_follows_the_normal_two_strike_rule(monkeypatch) -> None:
+    gone = fingerprint_for(_job("https://example.com/jobs/gone"))
+    gone_pending = fingerprint_for(_job("https://example.com/jobs/gone-pending"))
+    fresh = _job("https://example.com/jobs/fresh")
+    carries = board_snapshots.MAX_CARRIES
+    session = _preserve_setup(
+        monkeypatch, {gone: f"c{carries}:h1", gone_pending: f"pending:c{carries}:h2"}
+    )
+
+    stats = await board_snapshots.reconcile_board(
+        session,
+        "greenhouse",
+        "example",
+        build_board_snapshot([fresh]),
+        batch_size=100,
+        preserve_missing=True,
+        carry_limit=carries,
+    )
+
+    # first miss becomes pending (strike one); the already pending one is deactivated
+    assert stats.deactivated == 1
+    members = _membership_rows(session.statements[-1])
+    assert members[gone] == (f"c{carries}:h1", True)
+    assert gone_pending not in members
+
+
 @pytest.mark.asyncio
 async def test_deactivation_excludes_manual_jobs(monkeypatch) -> None:
     removed = _job("https://example.com/jobs/removed")
@@ -321,3 +437,91 @@ async def test_unchanged_membership_writes_nothing() -> None:
     )
 
     assert session.statements == []
+
+
+class _Board:
+    """A stateful stand-in for one board's rows, to replay several runs against reconcile_board."""
+
+    def __init__(self, monkeypatch, manifest) -> None:
+        self.manifest = dict(manifest)
+        self.job_count = len(manifest)
+        self.board_hash = "initial"
+        self.verified_flags: list[bool] = []
+        self.deactivation_updates = 0
+        board = self
+
+        async def _load(*_a, **_k):
+            return SimpleNamespace(
+                board_hash=board.board_hash, last_verified_at=datetime.now(timezone.utc), job_count=board.job_count
+            )
+
+        async def _load_manifest(*_a, **_k):
+            return dict(board.manifest)
+
+        async def _write(_session, _source, _slug, _old, new):
+            board.manifest = dict(new)
+
+        def _upsert(_source, _slug, snapshot, *, verified=True):
+            board.board_hash, board.job_count = snapshot.board_hash, snapshot.job_count
+            board.verified_flags.append(verified)
+            return "upsert"
+
+        monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+        monkeypatch.setattr(board_snapshots, "load_manifest", _load_manifest)
+        monkeypatch.setattr(board_snapshots, "_write_memberships", _write)
+        monkeypatch.setattr(board_snapshots, "_snapshot_upsert", _upsert)
+
+    async def run(self, jobs, **kwargs):
+        board = self
+
+        class _S(_Session):
+            async def execute(self, statement):
+                if str(statement).startswith("UPDATE jobs"):
+                    board.deactivation_updates += 1
+                return _Result()
+
+        return await board_snapshots.reconcile_board(
+            _S(), "greenhouse", "example", build_board_snapshot(jobs), batch_size=100, **kwargs
+        )
+
+
+def _board_jobs(count: int) -> list[JobSchema]:
+    return [_job(f"https://example.com/jobs/{i}") for i in range(count)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fetched", [10, 0])
+async def test_repeated_suspicious_drops_never_deactivate_and_keep_the_guard_armed(monkeypatch, fetched) -> None:
+    jobs = _board_jobs(100)
+    board = _Board(monkeypatch, build_board_snapshot(jobs).manifest)
+
+    for _ in range(4):
+        # 100 -> 10 (or 0) every run, as the orchestrator calls it for a suspicious drop
+        stats = await board.run(jobs[:fetched], preserve_missing=True, verified=False)
+        assert stats.deactivated == 0
+        assert board.job_count == 100  # still compared against 100: the next identical fetch is suspicious
+        assert len(board.manifest) == 100
+
+    assert board.deactivation_updates == 0
+    assert all(flag is False for flag in board.verified_flags)
+    assert all(not value.startswith("pending:") for value in board.manifest.values())
+
+
+@pytest.mark.asyncio
+async def test_partial_board_deactivates_only_the_failing_posting_after_bounded_runs(monkeypatch) -> None:
+    jobs = _board_jobs(25)
+    board = _Board(monkeypatch, build_board_snapshot(jobs).manifest)
+    failing = fingerprint_for(jobs[0])
+    carries = board_snapshots.MAX_CARRIES
+
+    for run in range(1, carries + 2):  # the failing posting is carried, then struck once
+        await board.run(jobs[1:], preserve_missing=True, carry_limit=carries, verified=True)
+        assert board.deactivation_updates == 0, f"run {run}"
+    assert board.manifest[failing].startswith("pending:")
+
+    await board.run(jobs[1:], preserve_missing=True, carry_limit=carries, verified=True)
+
+    assert board.deactivation_updates == 1
+    assert failing not in board.manifest
+    assert len(board.manifest) == 24  # the others are untouched and nothing keeps growing
+    assert all(flag is True for flag in board.verified_flags)

@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.auth.jwt import decode_access_token
-from app.infra.config import get_settings
 from app.infra.db import get_db
 from app.models import Admin, AdminRole, Session, User
 
@@ -24,31 +23,6 @@ class AuthenticatedSession:
 
     user: User
     session: Session
-
-
-def _validate_password_change(token_payload: dict, user: User) -> bool:
-    """Validate that token was issued after last password change.
-
-    Args:
-        token_payload: Decoded JWT payload
-        user: User object from database
-
-    Returns:
-        True if token is valid, False if password was changed after token issuance
-    """
-    token_pw_changed = token_payload.get("pw_changed")
-    user_pw_changed = user.password_changed_at
-
-    if token_pw_changed is None:
-        return user_pw_changed is None
-
-    if user_pw_changed is None:
-        return True
-
-    token_timestamp = token_pw_changed
-    user_timestamp = user_pw_changed.timestamp()
-
-    return token_timestamp >= user_timestamp
 
 
 async def get_authenticated_session(
@@ -129,13 +103,6 @@ async def get_authenticated_session(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if not _validate_password_change(payload, user):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invalidated by password change. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     return AuthenticatedSession(user=user, session=authoritative_session)
 
 
@@ -174,12 +141,6 @@ async def get_optional_user(
         return (await get_authenticated_session(credentials, db)).user
     except HTTPException:
         return None
-
-
-def require_password_auth() -> None:
-    """Hide email/password routes when the deployment is OAuth-only."""
-    if not get_settings().password_auth_enabled:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
 async def get_current_admin(

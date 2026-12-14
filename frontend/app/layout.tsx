@@ -1,6 +1,7 @@
 import './globals.css';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { connection } from 'next/server';
 import { MaintenancePreviewBanner, Providers } from '@/components/common';
 import { BASE_URL } from '@/lib/config';
 import { SITE_DESCRIPTION, SITE_NAME, siteOpenGraphImage } from '@/lib/seo';
@@ -49,7 +50,12 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+  // proxy.ts sends a per-request CSP nonce. Prerendered HTML has no nonce on
+  // its inline scripts, so the browser blocks them and the page never
+  // hydrates. Opting the whole tree (incl. the not-found page) into request
+  // time rendering lets Next stamp the nonce.
+  await connection();
   return (
     <html lang="en" suppressHydrationWarning={true}>
       <body className="bg-canvas text-foreground min-h-screen antialiased" suppressHydrationWarning>

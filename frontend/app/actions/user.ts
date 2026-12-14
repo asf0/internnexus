@@ -2,8 +2,9 @@
 
 import { logoutUser } from '@/app/actions/auth';
 import { BackendError, backendFetch } from '@/lib/api.server';
-import { ENABLE_CREDENTIAL_AUTH } from '@/lib/config';
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { sessionExpiredUrl } from '@/lib/session-expired';
 import {
   HomeStateSchema,
   NotificationItemSchema,
@@ -27,11 +28,17 @@ import type {
 import { userProfileSchema } from '@/lib/validation';
 import { z } from 'zod';
 
-export async function fetchUserProfile(): Promise<UserProfile | null> {
+/**
+ * A 401 for a signed-in user means the backend revoked the session. When
+ * `returnTo` is given, send the user through sign-out and back to that page
+ * instead of rendering a generic error.
+ */
+export async function fetchUserProfile(returnTo?: string): Promise<UserProfile | null> {
   try {
     return await backendFetch('/users/me', { cache: 'no-store' }, UserProfileSchema);
   } catch (error) {
     if (error instanceof BackendError && error.status === 401) {
+      if (returnTo) redirect(sessionExpiredUrl(returnTo));
       return null;
     }
     if (process.env.NODE_ENV !== 'production') {
@@ -41,14 +48,14 @@ export async function fetchUserProfile(): Promise<UserProfile | null> {
   }
 }
 
-export interface ChangePasswordData {
-  current_password: string;
-  new_password: string;
-}
-
-export async function updateUserProfile(
-  data: UpdateUserData
-): Promise<{ success: boolean; error?: string; name?: string | null; image?: string | null }> {
+export async function updateUserProfile(data: UpdateUserData): Promise<{
+  success: boolean;
+  error?: string;
+  /** The backend no longer accepts this session; the client should sign out. */
+  unauthorized?: boolean;
+  name?: string | null;
+  image?: string | null;
+}> {
   try {
     const parsed = userProfileSchema.safeParse(data);
     if (!parsed.success) {
@@ -69,32 +76,12 @@ export async function updateUserProfile(
     revalidatePath('/settings');
     return { success: true, name: updatedUser.name ?? null, image: updatedUser.image ?? null };
   } catch (error) {
+    if (error instanceof BackendError && error.status === 401) {
+      return { success: false, unauthorized: true, error: 'Your session has expired.' };
+    }
     const message = error instanceof BackendError ? error.message : 'An unexpected error occurred';
     if (process.env.NODE_ENV !== 'production') {
       console.error('Error updating user profile:', error);
-    }
-    return { success: false, error: message };
-  }
-}
-
-export async function changePassword(
-  data: ChangePasswordData
-): Promise<{ success: boolean; error?: string }> {
-  if (!ENABLE_CREDENTIAL_AUTH) {
-    return { success: false, error: 'Password sign-in is disabled.' };
-  }
-  try {
-    await backendFetch('/users/me/password', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    const logoutResult = await logoutUser();
-    return logoutResult.success ? { success: true } : { success: false, error: logoutResult.error };
-  } catch (error) {
-    const message = error instanceof BackendError ? error.message : 'An unexpected error occurred';
-    if (process.env.NODE_ENV !== 'production') {
-      console.error('Error changing password:', error);
     }
     return { success: false, error: message };
   }
@@ -278,7 +265,11 @@ export async function fetchAppliedJobIds(): Promise<string[]> {
 export async function fetchHomeState(): Promise<HomeState> {
   try {
     return await backendFetch('/users/me/home-state', { cache: 'no-store' }, HomeStateSchema);
-  } catch {
+  } catch (error) {
+    // A revoked backend session: clear the stale sign-in instead of showing it.
+    if (error instanceof BackendError && error.status === 401) {
+      redirect(sessionExpiredUrl('/'));
+    }
     return { unread_count: 0, saved_job_ids: [], applied_job_ids: [] };
   }
 }

@@ -8,7 +8,10 @@ export default async function SettingsPage() {
   const session = await auth();
   if (!session?.user) redirect('/');
 
-  const [profile, mcpKeys] = await Promise.all([getUserProfile(), fetchMCPApiKeys()]);
+  const [profile, mcpKeys] = await Promise.all([
+    getUserProfile('/?auth=required'),
+    fetchMCPApiKeys(),
+  ]);
   if (!profile) {
     return (
       <div className="bg-canvas flex min-h-screen items-center justify-center">

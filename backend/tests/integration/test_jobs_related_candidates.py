@@ -75,14 +75,15 @@ class TestRelatedCandidates:
 
         for job in [source, *same_company, *same_category, *excluded]:
             db_session.add(job)
-        await db_session.commit()
-
-        return {
+        result = {
             "source": source,
             "same_company_ids": [job.id for job in same_company],
             "same_category_ids": [job.id for job in same_category],
             "excluded_ids": {job.id for job in excluded},
         }
+        await db_session.commit()
+        await db_session.refresh(source)
+        return result
 
     async def test_company_matches_outrank_category_matches(
         self, db_session: AsyncSession, seeded

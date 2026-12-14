@@ -98,6 +98,8 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self.results = _empty_results()
         self.step_times = {}
         self.current_step = None
+        # The pipeline_runs row of the latest run (None for a dry run).
+        self.run_id = None
 
     async def run(self) -> dict:
         start = time.time()
@@ -148,7 +150,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         if not self.dry_run:
             state = self.state_manager_class(run_id=resume_run_id)
             await state.__aenter__()
-            await state.start_run()
+            self.run_id = await state.start_run()
 
         try:
             logger.info("=" * 60)

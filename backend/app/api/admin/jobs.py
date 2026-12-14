@@ -47,7 +47,7 @@ async def list_jobs(
     request: Request,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1, description='Page number')] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000, description='Page number')] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
     search: Annotated[str | None, Query(description='Search in title and company')] = None,
     company: Annotated[str | None, Query(description='Filter by company name')] = None,
@@ -373,16 +373,17 @@ async def create_job(
     )
     db.add(new_job)
     await db.flush()
+    new_job_id = new_job.id
     await _add_admin_audit_log(
         db,
         actor_user_id=admin.user_id,
         action="job.create",
         target_type="job",
-        target_id=new_job.id,
+        target_id=new_job_id,
         metadata={"source": JobSource.manual.value},
     )
     await commit_or_500(db, operation="create job", detail="Database operation failed")
-    await invalidate_job_detail_cache([new_job.id])
+    await invalidate_job_detail_cache([new_job_id])
     await db.refresh(new_job)
 
     return job_to_admin_response(new_job, click_count=0)
@@ -479,6 +480,7 @@ async def bulk_job_action(
     result = await db.execute(select(Job).where(Job.id.in_(data.job_ids)))
     jobs = result.scalars().all()
 
+    affected_ids = [job.id for job in jobs]  # read before commit expires the instances
     for job in jobs:
         job.is_active = new_is_active
 
@@ -490,6 +492,6 @@ async def bulk_job_action(
         metadata={"job_ids": [str(job_id) for job_id in data.job_ids], "affected_count": len(jobs)},
     )
     await commit_or_500(db, operation="bulk job action", detail="Database operation failed")
-    await invalidate_job_detail_cache([job.id for job in jobs])
+    await invalidate_job_detail_cache(affected_ids)
 
     return {"affected_count": len(jobs), "action": data.action}

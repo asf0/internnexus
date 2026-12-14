@@ -56,9 +56,10 @@ class TestSitemapIds:
 
         for job in [*listable, *excluded]:
             db_session.add(job)
+        listable_ids = {j.id for j in listable}
         await db_session.commit()
 
-        return {"listable_ids": {j.id for j in listable}}
+        return {"listable_ids": listable_ids}
 
     async def test_scope_matches_what_the_public_listing_serves(
         self, db_session: AsyncSession, seeded
@@ -109,6 +110,7 @@ class TestSitemapIds:
         tied = [_job(title=f"Tied {i}", posted_at=same_instant) for i in range(6)]
         for job in tied:
             db_session.add(job)
+        tied_ids = {j.id for j in tied}
         await db_session.commit()
 
         repo = JobRepository(db_session)
@@ -119,7 +121,7 @@ class TestSitemapIds:
         ]
 
         assert len(set(paged)) == 6
-        assert set(paged) == {j.id for j in tied}
+        assert set(paged) == tied_ids
 
     async def test_repeated_calls_return_a_stable_order(
         self, db_session: AsyncSession, seeded

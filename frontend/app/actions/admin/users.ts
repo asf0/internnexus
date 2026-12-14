@@ -2,10 +2,8 @@
 
 import {
   AdminUserSchema,
-  CreateUserResponseSchema,
   CurrentAdminInfoSchema,
   PaginatedResponseSchema,
-  ResetPasswordResponseSchema,
   UserClickSchema,
 } from '@/lib/schemas';
 import { fetchAdminEndpoint, fetchAdminText } from '@/lib/admin-api';
@@ -103,23 +101,6 @@ export async function fetchCurrentAdmin() {
   );
 }
 
-export async function createUser(
-  email: string,
-  password: string,
-  name?: string
-): Promise<{ data?: AdminUser; error?: string }> {
-  return fetchAdminEndpoint<AdminUser>(
-    '/admin/users',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, name }),
-    },
-    CreateUserResponseSchema,
-    'Failed to create user'
-  );
-}
-
 export async function deleteUser(userId: string): Promise<{ success: boolean; error?: string }> {
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/hard`,
@@ -129,19 +110,6 @@ export async function deleteUser(userId: string): Promise<{ success: boolean; er
   );
   if ('error' in result) return { success: false, error: result.error };
   return { success: true };
-}
-
-export async function resetUserPassword(
-  userId: string
-): Promise<{ success?: boolean; error?: string; message?: string }> {
-  const result = await fetchAdminEndpoint<{ message: string }>(
-    `/admin/users/${userId}/reset-password`,
-    { method: 'POST' },
-    ResetPasswordResponseSchema,
-    'Failed to reset password'
-  );
-  if ('error' in result) return result;
-  return { success: true, message: result.data.message };
 }
 
 export async function getUserClicks(

@@ -11,17 +11,6 @@ export interface AuthResponse {
   };
 }
 
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-export interface RegisterRequest {
-  email: string;
-  password: string;
-  name?: string | null;
-}
-
 export interface OAuthCallbackRequest {
   provider: 'google' | 'github';
   provider_account_id: string;
@@ -31,13 +20,4 @@ export interface OAuthCallbackRequest {
   access_token: string;
   refresh_token: string | null;
   expires_at: string | null;
-}
-
-export interface SetPasswordRequest {
-  password: string;
-}
-
-export interface ChangePasswordRequest {
-  current_password?: string | null;
-  new_password: string;
 }

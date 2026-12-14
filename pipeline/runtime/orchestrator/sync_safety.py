@@ -180,11 +180,20 @@ class SyncSafetyMixin(_Base):
 
     async def cleanup_sync_sightings(
         self,
-        sync_id: UUID,
+        sync_id: UUID | None,
         session: AsyncSession | None = None,
     ) -> None:
+        """Delete this run's sightings, then prune old sightings and pipeline runs.
+
+        ``sync_id=None`` (snapshot mode records no sightings) only prunes.
+        A dry run never writes or deletes anything.
+        """
+        if self.dry_run:
+            logger.info("[DRY RUN] Would clean up job sightings and prune expired pipeline runs")
+            return
+
         async def cleanup(active_session: AsyncSession) -> tuple[int, int, int]:
-            deleted = await delete_sightings(active_session, sync_id)
+            deleted = await delete_sightings(active_session, sync_id) if sync_id is not None else 0
             pruned = await prune_abandoned_sightings(
                 active_session,
                 retention_days=self.config.sync.sightings_retention_days,
@@ -230,6 +239,10 @@ class SyncSafetyMixin(_Base):
         """
         run_session = getattr(state, "session", None)
         if ingest.snapshot_mode:
+            try:
+                await self.cleanup_sync_sightings(None)
+            except Exception:  # noqa: BLE001  # housekeeping must not fail the run
+                logger.exception("Pruning old sightings and pipeline runs failed; continuing")
             if state:
                 await state.mark_step_complete(
                     "delete_inactive",

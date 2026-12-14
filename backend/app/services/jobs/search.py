@@ -27,6 +27,21 @@ MAX_PAGINATION_OFFSET = 100_000
 JobSelect = Select[Job]
 
 
+_FREE_TEXT_FIELDS = (
+    "search",
+    "company",
+    "location",
+    "category",
+    "job_type",
+    "work_mode",
+    "posted_within",
+    "match_ids",
+)
+
+# Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
+_INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
+
+
 @dataclass
 class JobSearchParams:
     """Parameters for job search."""
@@ -50,6 +65,11 @@ class JobSearchParams:
         self.page = max(1, self.page)
         self.page_size = min(max(1, self.page_size), 100)
         self.page = min(self.page, (MAX_PAGINATION_OFFSET // self.page_size) + 1)
+        # PostgreSQL text cannot hold NUL bytes; they would raise DataError (HTTP 500).
+        for name in _FREE_TEXT_FIELDS:
+            value = getattr(self, name)
+            if value and "\x00" in value:
+                setattr(self, name, value.replace("\x00", ""))
         self.search = self.search[:MAX_SEARCH_LENGTH].strip() if self.search else None
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
 
@@ -348,7 +368,7 @@ class JobSearchService:
         conditions = []
         for jt in job_types:
             if jt == "internship":
-                conditions.append(or_(Job.job_type == "internship", Job.title.ilike("%intern%")))
+                conditions.append(or_(Job.job_type == "internship", Job.title.regexp_match(_INTERN_TITLE_REGEX, flags="i")))
             elif jt == "full-time":
                 conditions.append(or_(Job.job_type == "full_time", Job.title.ilike("%full%time%")))
             elif jt == "part-time":

@@ -278,9 +278,8 @@ Compose validation. On pushes to `main` only, once every check passes, the
 
 Images are tagged with the full commit SHA and `latest`. Pull requests build the
 same images without pushing and never see deploy secrets. The frontend bakes in
-`NEXT_PUBLIC_BASE_URL` (default `https://jobfinder.asf0.dev`) and
-`NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH` (default `false`); both can be overridden
-with repository variables.
+`NEXT_PUBLIC_BASE_URL` (default `https://jobfinder.asf0.dev`), which can be
+overridden with a repository variable. Sign-in is OAuth-only (Google and GitHub).
 
 ### Deployment
 

@@ -13,14 +13,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Admin, AdminRole, User
+from tests.auth_helpers import oauth_sign_in
 
 
 async def _register_admin(client, db_session: AsyncSession) -> str:
     email = f"admin_{uuid4().hex[:8]}@example.com"
-    response = await client.post(
-        "/auth/register",
-        json={"email": email, "password": "SecurePass123!", "name": "Admin User"},
-    )
+    response = await oauth_sign_in(client, email, name="Admin User")
     assert response.status_code == 200, response.text
     token = response.json()["access_token"]
     user_id = UUID(response.json()["user"]["id"])
@@ -43,19 +41,14 @@ class TestAdminUsersExportAndNotes:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/csv")
         assert "attachment; filename=users_export_" in response.headers["content-disposition"]
-        assert "id,email,name,is_active,has_password,admin_role,provider,created_at,notes" in response.text
+        assert "id,email,name,is_active,admin_role,provider,created_at,notes" in response.text
 
     @pytest.mark.asyncio
     async def test_notes_persist_reload_and_export(self, client, db_session):
         token = await _register_admin(client, db_session)
 
-        register = await client.post(
-            "/auth/register",
-            json={
-                "email": f"noted_{uuid4().hex[:8]}@example.com",
-                "password": "SecurePass123!",
-                "name": "Noted User",
-            },
+        register = await oauth_sign_in(
+            client, f"noted_{uuid4().hex[:8]}@example.com", name="Noted User"
         )
         target_id = register.json()["user"]["id"]
 

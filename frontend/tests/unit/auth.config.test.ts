@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => {
     })),
     github: vi.fn((options) => ({ id: 'github', options })),
     google: vi.fn((options) => ({ id: 'google', options })),
-    credentials: vi.fn((options) => ({ id: 'credentials', options })),
   };
 });
 
@@ -23,7 +22,6 @@ vi.mock('next-auth', () => ({ default: mocks.nextAuth }));
 vi.mock('next/headers', () => ({ headers: vi.fn() }));
 vi.mock('next-auth/providers/github', () => ({ default: mocks.github }));
 vi.mock('next-auth/providers/google', () => ({ default: mocks.google }));
-vi.mock('next-auth/providers/credentials', () => ({ default: mocks.credentials }));
 
 import { headers } from 'next/headers';
 import { getEnabledOAuthProviderNames } from '@/auth';
@@ -50,7 +48,6 @@ describe('Auth.js configuration', () => {
   it('registers no OAuth providers when none are configured', () => {
     expect(mocks.github).not.toHaveBeenCalled();
     expect(mocks.google).not.toHaveBeenCalled();
-    expect(mocks.credentials).toHaveBeenCalledOnce();
   });
 
   it('exchanges only provider and access_token with the backend', async () => {
@@ -84,9 +81,9 @@ describe('Auth.js configuration', () => {
     );
   });
 
-  // The backend rate-limits sign-in per client IP. Without the visitor's IP
+  // The backend rate-limits the OAuth exchange per client IP. Without the visitor's IP
   // every sign-in on the site shares this container's one bucket.
-  const backendLoginResponse = () =>
+  const backendExchangeResponse = () =>
     new Response(
       JSON.stringify({
         access_token: 'backend-token',
@@ -99,7 +96,7 @@ describe('Auth.js configuration', () => {
     vi.mocked(headers).mockResolvedValue(
       new Headers({ 'cf-connecting-ip': '198.51.100.9' }) as never
     );
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendExchangeResponse()));
     const config = mocks.nextAuth.mock.calls[0]![0];
 
     await config.callbacks.jwt({
@@ -119,7 +116,7 @@ describe('Auth.js configuration', () => {
   });
 
   it('still signs in when request headers are unavailable', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendExchangeResponse()));
     const config = mocks.nextAuth.mock.calls[0]![0];
 
     const token = await config.callbacks.jwt({
@@ -138,46 +135,23 @@ describe('Auth.js configuration', () => {
     });
   });
 
-  it('sends the visitor IP from the sign-in request with the password login', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
-    const { authorize } = mocks.credentials.mock.calls[0]![0];
-
-    const user = await authorize(
-      { email: 'a@example.com', password: 'pw' },
-      new Request('http://localhost/api/auth/callback/credentials', {
-        headers: { 'cf-connecting-ip': '2001:db8::1', 'user-agent': 'UA/1' },
-      })
-    );
-
-    expect(user).toMatchObject({ id: 'user-1', backendToken: 'backend-token' });
-    expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
-      'CF-Connecting-IP': '2001:db8::1',
-      'User-Agent': 'UA/1',
-      'Content-Type': 'application/json',
-    });
-  });
-
-  // Auth.js passes `account = { type: 'credentials', ... }` to jwt() on a
-  // password sign-in too. It has no provider access token, so it must not be
-  // sent to the OAuth exchange.
-  it('keeps the backend token from a password sign-in', async () => {
+  it('ignores a non-OAuth account instead of exchanging it', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const config = mocks.nextAuth.mock.calls[0]![0];
 
     const token = await config.callbacks.jwt({
       token: {},
-      user: { id: 'user-1', backendToken: 'backend-token' },
       account: { type: 'credentials', provider: 'credentials', providerAccountId: 'user-1' },
       trigger: 'signIn',
     });
 
-    expect(token).toMatchObject({ backendToken: 'backend-token', id: 'user-1' });
+    expect(token.backendToken).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('exchanges the Google (OIDC) sign-in for a backend token', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendLoginResponse()));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendExchangeResponse()));
     const config = mocks.nextAuth.mock.calls[0]![0];
 
     const token = await config.callbacks.jwt({

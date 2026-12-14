@@ -128,7 +128,6 @@ export const UserProfileSchema = z.object({
   linkedin_url: z.string().nullable(),
   portfolio_url: z.string().nullable(),
   preferred_locations: z.array(z.string()),
-  has_password: z.boolean(),
 });
 
 export const UserResumeSchema = z.object({
@@ -230,7 +229,6 @@ export const AdminUserSchema = z.object({
   name: z.string().nullable(),
   is_active: z.boolean(),
   created_at: z.string(),
-  has_password: z.boolean(),
   admin_role: z.string().nullable(),
   provider: z.string().nullable(),
   notes: z.string().nullable(),
@@ -293,12 +291,6 @@ export const BulkActionResponseSchema = z.object({
 });
 
 export const CreateJobResponseSchema = AdminJobSchema;
-
-export const CreateUserResponseSchema = AdminUserSchema;
-
-export const ResetPasswordResponseSchema = z.object({
-  message: z.string(),
-});
 
 export const CurrentAdminInfoSchema = z.object({
   id: z.string(),

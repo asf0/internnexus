@@ -93,6 +93,8 @@ class TestClickTrackingIntegration:
         )
         db_session.add(click)
         await db_session.commit()
+        await db_session.refresh(job)
+        await db_session.refresh(user)
 
         # Act - Query the click from database
         result = await db_session.execute(select(JobClick).where(JobClick.job_id == job.id))
@@ -129,6 +131,7 @@ class TestClickTrackingIntegration:
         )
         db_session.add(click)
         await db_session.commit()
+        await db_session.refresh(job)
 
         # Act - Query the click from database
         result = await db_session.execute(
@@ -162,6 +165,8 @@ class TestClickTrackingIntegration:
             )
             db_session.add(click)
         await db_session.commit()
+        await db_session.refresh(job)
+        await db_session.refresh(user)
 
         # Act - Query all clicks for the job
         result = await db_session.execute(
@@ -261,6 +266,7 @@ class TestClickTrackingAdminRetrieval:
         await db_session.commit()
         await db_session.refresh(admin_user)
         await db_session.refresh(admin)
+        await db_session.refresh(regular_user)
         await db_session.refresh(job)
 
         return {
@@ -292,6 +298,7 @@ class TestClickTrackingAdminRetrieval:
             )
             db_session.add(click)
         await db_session.commit()
+        await db_session.refresh(job)
 
         # Act - Query clicks directly (simulating admin endpoint query)
         from sqlalchemy import func
@@ -345,6 +352,7 @@ class TestClickTrackingAdminRetrieval:
         )
         db_session.add(job2)
         await db_session.commit()
+        await db_session.refresh(job1)
         await db_session.refresh(job2)
 
         # Create clicks for both jobs
@@ -358,6 +366,8 @@ class TestClickTrackingAdminRetrieval:
                 )
                 db_session.add(click)
         await db_session.commit()
+        await db_session.refresh(job1)
+        await db_session.refresh(job2)
 
         # Act - Filter by job1
         result = await db_session.execute(select(JobClick).where(JobClick.job_id == job1.id))

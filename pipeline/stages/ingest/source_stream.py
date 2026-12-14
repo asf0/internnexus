@@ -17,6 +17,7 @@ from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
 from pipeline.infra.pipeline_config import get_config
 from pipeline.stages.ingest.fetch_one import SlugFetchError, fetch_one
+from pipeline.stages.ingest.sources.client_base import PartialJobList
 from pipeline.stages.ingest.slug_cooldown import (
     load_slug_404_cache,
     partition_cooldown_slugs,
@@ -33,6 +34,9 @@ class BoardFetchResult:
     slug: str
     jobs: list[JobSchema]
     error: SlugFetchError | None = None
+    # Some postings are missing because their detail requests failed (not
+    # because they closed): upsert what is here, deactivate nothing.
+    partial: bool = False
 
 
 def log_suppressed_slugs(
@@ -141,9 +145,7 @@ async def fetch_source_jobs_streamed(
     slug_404_cache = load_slug_404_cache()
     source_cache = slug_404_cache.setdefault(source_name.lower(), {})
 
-    active_slugs, retired_slugs, transient_suppressed_count = partition_cooldown_slugs(
-        slugs, source_cache, now_ts
-    )
+    active_slugs, retired_slugs, transient_suppressed_count = partition_cooldown_slugs(slugs, source_cache, now_ts)
     log_suppressed_slugs(source_name, stats, transient_suppressed_count, len(retired_slugs))
 
     for slug in retired_slugs:
@@ -214,6 +216,7 @@ async def fetch_source_jobs_streamed(
                     slug=slug,
                     jobs=source_jobs,
                     error=error,
+                    partial=isinstance(source_jobs, PartialJobList),
                 )
             del finished
     finally:

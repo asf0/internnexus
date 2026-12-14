@@ -20,7 +20,7 @@ async def test_put_me_only_forwards_fields_present_in_body() -> None:
             "created_at": "2024-01-01T00:00:00Z", "bio": "x", "phone": None,
             "location": None, "job_title": None, "company": None, "industry": None,
             "skills": [], "linkedin_url": None, "portfolio_url": None,
-            "preferred_locations": [], "has_password": False,
+            "preferred_locations": [],
         }
     )
     endpoint = profile.update_user_profile.__wrapped__

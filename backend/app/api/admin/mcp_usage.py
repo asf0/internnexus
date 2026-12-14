@@ -151,7 +151,7 @@ async def get_mcp_invocation_events(
     request: Request,
     _admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 50,
     tool: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
     status: Literal["success", "failure"] | None = None,

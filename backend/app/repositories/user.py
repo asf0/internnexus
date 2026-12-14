@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import User
@@ -15,16 +15,20 @@ class UserRepository(BaseRepository[User]):
     def __init__(self, session: AsyncSession):
         super().__init__(User, session)
 
-    async def get_by_email(self, email: str) -> User | None:
-        """Get a user by email address."""
-        stmt = select(User).where(User.email == email)
+    async def get_by_email_ci(self, email: str) -> User | None:
+        """Get a user by email, ignoring case (exact-case, then verified, then oldest wins if several match)."""
+        stmt = (
+            select(User)
+            .where(func.lower(User.email) == email.lower())
+            .order_by((User.email == email).desc(), User.email_verified.desc(), User.created_at, User.id)
+            .limit(1)
+        )
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def create_user(
         self,
         email: str,
-        hashed_password: str | None = None,
         name: str | None = None,
         image: str | None = None,
         email_verified: bool = False,
@@ -32,7 +36,6 @@ class UserRepository(BaseRepository[User]):
         """Create a new user."""
         return await self.create(
             email=email,
-            hashed_password=hashed_password,
             name=name,
             image=image,
             email_verified=email_verified,

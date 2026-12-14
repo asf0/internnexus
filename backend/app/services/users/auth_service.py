@@ -5,28 +5,17 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException, status
 from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.jwt import create_access_token, get_password_hash, verify_password
+from app.auth.jwt import create_access_token
 from app.infra.config import get_settings
 from app.infra.db import get_db
 from app.models import Account, MCPApiKey, PasswordHistory, Session, User
-from app.repositories.account import AccountRepository, PasswordHistoryRepository
+from app.repositories.account import AccountRepository
 from app.repositories.user import UserRepository
-from app.services.errors import AuthErrorMessages, ConflictError, create_auth_error
-
-
-_DUMMY_PASSWORD_HASH: str | None = None
-
-
-def _dummy_hash() -> str:
-    """Valid Argon2 hash used to equalise login timing for accounts without a password."""
-    global _DUMMY_PASSWORD_HASH
-    if _DUMMY_PASSWORD_HASH is None:
-        _DUMMY_PASSWORD_HASH = get_password_hash("dummy-password-for-timing")
-    return _DUMMY_PASSWORD_HASH
 
 
 class AuthService:
@@ -36,7 +25,6 @@ class AuthService:
         self.session = session
         self.user_repo = UserRepository(session)
         self.account_repo = AccountRepository(session)
-        self.password_repo = PasswordHistoryRepository(session)
 
     async def _issue_session(self, user: User) -> str:
         """Create a JWT and its authoritative session in the current transaction."""
@@ -54,7 +42,6 @@ class AuthService:
         )
         return create_access_token(
             data={"sub": str(user.id), "email": user.email},
-            password_changed_at=user.password_changed_at,
             jti=jti,
             issued_at=now,
             expires_at=expires_at,
@@ -69,71 +56,47 @@ class AuthService:
         await self.session.delete(authoritative_session)
         await self.session.commit()
 
-    async def register_user(
+    async def _find_oauth_user(
+        self, provider: str, provider_account_id: str, email: str
+    ) -> tuple[User | None, bool]:
+        """Find the user for a verified provider identity.
+
+        The provider account id is the stable identity, so it is checked first;
+        a changed provider email must not look like a new user. Only then does
+        the (case-insensitive) email decide. Returns (user, matched_by_account).
+        """
+        account = await self.account_repo.get_by_provider_account_id(provider, provider_account_id)
+        if account is not None:
+            user = await self.user_repo.get_by_id(account.user_id)
+            if user is not None:
+                return user, True
+        return await self.user_repo.get_by_email_ci(email), False
+
+    async def _create_oauth_user(
         self,
+        provider: str,
+        provider_account_id: str,
         email: str,
-        password: str,
-        name: str | None = None,
-    ) -> tuple[User, str]:
-        """Register a new user with email and password.
-
-        Returns:
-            Tuple of (User, access_token)
-
-        Raises:
-            ConflictError: If email already registered
-        """
-        existing_user = await self.user_repo.get_by_email(email)
-
-        if existing_user:
-            # One generic message so registration cannot be used to probe which
-            # emails exist or how they sign in.
-            raise ConflictError(message=AuthErrorMessages.REGISTRATION_FAILED)
-
-        hashed_password = get_password_hash(password)
-        user = await self.user_repo.create_user(
-            email=email,
-            hashed_password=hashed_password,
-            name=name,
-            email_verified=False,
-        )
-
-        await self.account_repo.create_credentials_account(user.id, email)
-        access_token = await self._issue_session(user)
-        await self.session.commit()
-
-        return user, access_token
-
-    async def login_user(self, email: str, password: str) -> tuple[User, str]:
-        """Login a user with email and password.
-
-        Returns:
-            Tuple of (User, access_token)
-
-        Raises:
-            HTTPException: If credentials invalid
-        """
-        from fastapi import HTTPException, status
-
-        user = await self.user_repo.get_by_email(email)
-
-        # Always spend one Argon2 verification so unknown, OAuth-only and
-        # password accounts are indistinguishable by response time or message.
-        hash_to_check = user.hashed_password if user and user.hashed_password else _dummy_hash()
-        password_ok = verify_password(password, hash_to_check)
-
-        if not user or not user.hashed_password or not password_ok:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=create_auth_error(
-                    "INVALID_CREDENTIALS", AuthErrorMessages.INVALID_CREDENTIALS
-                ),
-            )
-
-        access_token = await self._issue_session(user)
-        await self.session.commit()
-
-        return user, access_token
+        name: str | None,
+        picture: str | None,
+    ) -> User | None:
+        """Create a user and its OAuth account; None if a concurrent sign-in won the race."""
+        try:
+            async with self.session.begin_nested():
+                user = await self.user_repo.create_user(
+                    email=email,
+                    name=name,
+                    image=picture,
+                    email_verified=True,
+                )
+                await self.account_repo.create_oauth_account(
+                    user_id=user.id,
+                    provider=provider,
+                    provider_account_id=provider_account_id,
+                )
+            return user
+        except IntegrityError:
+            return None
 
     async def handle_oauth_callback(
         self,
@@ -148,15 +111,29 @@ class AuthService:
         Returns:
             Tuple of (User, access_token)
         """
-        user = await self.user_repo.get_by_email(email)
+        user, by_account = await self._find_oauth_user(provider, provider_account_id, email)
 
-        if user:
+        if user is None:
+            user = await self._create_oauth_user(provider, provider_account_id, email, name, picture)
+            if user is None:
+                # A concurrent first sign-in inserted the same email/account;
+                # the savepoint rolled ours back, so re-read what won.
+                user, by_account = await self._find_oauth_user(provider, provider_account_id, email)
+                if user is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={"message": "Could not complete sign-in. Please try again."},
+                    )
+            else:
+                by_account = True  # fresh user and account: nothing left to link
+
+        if not by_account:
             if not user.email_verified:
                 # The email is now proven by the OAuth provider. Anyone who
                 # pre-registered it with a password (unverified) must not keep
                 # access, so the OAuth login claims the account.
                 user.hashed_password = None
-                user.password_changed_at = datetime.now(timezone.utc)
+                user.password_changed_at = None
                 user.email_verified = True
                 await self.session.execute(
                     delete(Account).where(
@@ -172,125 +149,43 @@ class AuthService:
             existing_account = await self.account_repo.get_by_provider(
                 user.id, provider, provider_account_id
             )
-
             if not existing_account:
-                await self.account_repo.create_oauth_account(
-                    user_id=user.id,
-                    provider=provider,
-                    provider_account_id=provider_account_id,
-                )
+                try:
+                    async with self.session.begin_nested():
+                        await self.account_repo.create_oauth_account(
+                            user_id=user.id,
+                            provider=provider,
+                            provider_account_id=provider_account_id,
+                        )
+                except IntegrityError:
+                    # A concurrent sign-in (e.g. a double-submitted callback)
+                    # linked the same provider account first; reload `user`,
+                    # which the savepoint rollback expired.
+                    await self.session.refresh(user)
+        elif user.email.lower() != email.lower():
+            # The provider reports a new primary email for a known account.
+            # Follow it only when no other user already owns that address.
+            if await self.user_repo.get_by_email_ci(email) is None:
+                try:
+                    async with self.session.begin_nested():
+                        user.email = email
+                        await self.session.flush()
+                except IntegrityError:
+                    # Lost a race for the address; keep the old one. Rolling
+                    # back the savepoint expired `user`, so reload it before
+                    # the reads below (a lazy load here is MissingGreenlet).
+                    await self.session.refresh(user)
 
-            if name and not user.name:
-                user.name = name
-            if picture and not user.image:
-                user.image = picture
-
-        else:
-            user = await self.user_repo.create_user(
-                email=email,
-                name=name,
-                image=picture,
-                email_verified=True,
-            )
-
-            await self.account_repo.create_oauth_account(
-                user_id=user.id,
-                provider=provider,
-                provider_account_id=provider_account_id,
-            )
+        if name and not user.name:
+            user.name = name
+        if picture and not user.image:
+            user.image = picture
 
         jwt_token = await self._issue_session(user)
         await self.session.commit()
         await self.user_repo.refresh(user)
 
         return user, jwt_token
-
-    async def set_password(self, user: User, password: str) -> tuple[User, str]:
-        """Set a password for an OAuth user.
-
-        Returns:
-            Tuple of (User, access_token)
-        """
-        from fastapi import HTTPException, status
-
-        if user.hashed_password:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "message": "Password is already set. Use the change-password endpoint.",
-                    "action": "CHANGE_PASSWORD",
-                },
-            )
-
-        hashed_password = get_password_hash(password)
-        user.hashed_password = hashed_password
-        user.password_changed_at = datetime.now(timezone.utc)
-
-        credentials_account = await self.account_repo.get_credentials_account(user.id)
-        if not credentials_account:
-            await self.account_repo.create_credentials_account(user.id, user.email)
-
-        await self.revoke_all_sessions(user.id)
-        access_token = await self._issue_session(user)
-        await self.session.commit()
-        await self.user_repo.refresh(user)
-
-        return user, access_token
-
-    async def change_password(
-        self,
-        user: User,
-        current_password: str | None,
-        new_password: str,
-    ) -> None:
-        """Change a user's password.
-
-        Raises:
-            HTTPException: If current password is incorrect or new password is reused
-        """
-        from fastapi import HTTPException, status
-
-        if user.hashed_password:
-            if not current_password:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={"message": "Current password is required"},
-                )
-            if not verify_password(current_password, user.hashed_password):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail={"message": "Current password is incorrect"},
-                )
-
-        if current_password and new_password == current_password:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={"message": "New password cannot be the same as the current password"},
-            )
-
-        password_history = await self.password_repo.get_recent_passwords(user.id, limit=3)
-        for history_entry in password_history:
-            if verify_password(new_password, history_entry.hashed_password):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "message": "Cannot reuse a previous password. Please choose a different password."
-                    },
-                )
-
-        if user.hashed_password:
-            await self.password_repo.add_password_history(user.id, user.hashed_password)
-            await self.password_repo.delete_old_password_history(user.id, keep=3)
-
-        user.hashed_password = get_password_hash(new_password)
-        user.password_changed_at = datetime.now(timezone.utc)
-
-        credentials_account = await self.account_repo.get_credentials_account(user.id)
-        if not credentials_account:
-            await self.account_repo.create_credentials_account(user.id, user.email)
-
-        await self.revoke_all_sessions(user.id)
-        await self.session.commit()
 
 
 def get_auth_service(db: AsyncSession = Depends(get_db)) -> AuthService:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pipeline.tests.paths import PROJECT_ROOT
+import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
 
@@ -76,7 +78,7 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_streamed_ingest_closes_clients_on_failure(monkeypatch):
+async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monkeypatch):
     clients: list[_FakeClient] = []
 
     def _client_factory(*_args, **_kwargs):
@@ -105,16 +107,25 @@ async def test_streamed_ingest_closes_clients_on_failure(monkeypatch):
 
     monkeypatch.setattr(board_processing, "upsert_jobs", _fail_upsert)
 
-    with pytest.raises(RuntimeError, match="upsert failed"):
-        await pipeline.fetch_and_ingest_streamed(
-            cast(AsyncSession, object()),
-            chunk_size=10,
-            upsert_batch_size=10,
-            api_fetch_concurrency=1,
-            not_found_cooldown_hours=1,
-            sync_id=uuid4(),
-        )
+    rollbacks = []
 
+    async def _rollback():
+        rollbacks.append(1)
+
+    result = await pipeline.fetch_and_ingest_streamed(
+        cast(AsyncSession, SimpleNamespace(rollback=_rollback)),
+        chunk_size=10,
+        upsert_batch_size=10,
+        api_fetch_concurrency=1,
+        not_found_cooldown_hours=1,
+        sync_id=uuid4(),
+    )
+
+    # The board error is contained: rolled back, counted, source marked incomplete.
+    assert rollbacks == [1]
+    assert result.boards_incomplete == 1
+    assert result.boards_failed == 1
+    assert result.source_complete["greenhouse"] is False
     assert len(clients) == 3
     assert all(client.closed for client in clients)
 
@@ -165,3 +176,84 @@ async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(mo
     # Only sources with slugs count toward the bootstrap "no jobs fetched" rule.
     assert result.configured_sources == ("lever",)
     assert lever_kwargs == [{"eu_slugs": ["aavelabs"]}]
+
+
+@pytest.mark.asyncio
+async def test_streamed_ingest_closes_clients_on_cancellation(monkeypatch):
+    clients: list[_FakeClient] = []
+
+    def _client_factory(*_args, **_kwargs):
+        client = _FakeClient()
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
+    monkeypatch.setattr(pipeline, "LeverClient", _client_factory)
+    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
+
+    monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
+    monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
+    monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
+    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
+
+    async def _bootstrap_incomplete(_db):
+        return False
+
+    monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_incomplete)
+
+    async def _fail_upsert(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(board_processing, "upsert_jobs", _fail_upsert)
+
+    with pytest.raises(asyncio.CancelledError):
+        await pipeline.fetch_and_ingest_streamed(
+            cast(AsyncSession, object()),
+            chunk_size=10,
+            upsert_batch_size=10,
+            api_fetch_concurrency=1,
+            not_found_cooldown_hours=1,
+            sync_id=uuid4(),
+        )
+
+    assert len(clients) == 3
+    assert all(client.closed for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_partial_bootstrap_board_makes_its_source_incomplete(monkeypatch):
+    from pipeline.stages.ingest.source_stream import BoardFetchResult
+
+    async def _stream(**kwargs):
+        if kwargs["source_name"] == "Greenhouse":
+            yield BoardFetchResult("greenhouse", "acme", [], partial=True)
+        return
+        yield
+
+    monkeypatch.setattr(pipeline, "GreenhouseClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "LeverClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "AshbyClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
+    monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "fetch_source_jobs_streamed", _stream)
+
+    async def _bootstrap_incomplete(_db):
+        return False
+
+    monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_incomplete)
+
+    result = await pipeline.fetch_and_ingest_streamed(
+        cast(AsyncSession, object()),
+        chunk_size=10,
+        upsert_batch_size=10,
+        api_fetch_concurrency=1,
+        not_found_cooldown_hours=1,
+        sync_id=uuid4(),
+    )
+
+    assert result.source_complete["greenhouse"] is False
+    assert result.boards_incomplete == 1

@@ -119,7 +119,9 @@ class User(Base):
         cascade=DELETE_ORPHAN_CASCADE,
         foreign_keys="[Admin.user_id]",
     )
-    job_clicks: Mapped[list[JobClick]] = relationship("JobClick", back_populates="user", cascade=DELETE_ORPHAN_CASCADE)
+    # No delete cascade: job_clicks.user_id is ON DELETE SET NULL so click
+    # analytics survive hard-deleting a user (the user link is just anonymised).
+    job_clicks: Mapped[list[JobClick]] = relationship("JobClick", back_populates="user", passive_deletes=True)
     resume: Mapped[UserResume | None] = relationship(
         "UserResume",
         back_populates="user",

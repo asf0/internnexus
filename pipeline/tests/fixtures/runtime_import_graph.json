@@ -141,6 +141,14 @@
     },
     {
       "source_file": "repositories/board_snapshots.py",
+      "from_module": "re",
+      "imported_names": [
+        "re"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/board_snapshots.py",
       "from_module": "sqlalchemy",
       "imported_names": [
         "delete",
@@ -1468,7 +1476,8 @@
         "CommandLease",
         "claim_next_pending_command",
         "mark_command_completed",
-        "mark_command_failed"
+        "mark_command_failed",
+        "release_command"
       ],
       "kind": "top-level"
     },

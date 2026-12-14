@@ -89,7 +89,7 @@ export async function requestBackend<T>(
   // The visitor's IP goes on every call: the backend rate-limits per client IP
   // and path, so without it all visitors share this container's one bucket
   // per path (e.g. every signed-in homepage render on /users/me/home-state,
-  // every registration on /auth/register). Explicit caller headers win.
+  // every match upload on /match). Explicit caller headers win.
   const extraHeaders = {
     ...(await getClientForwardHeaders()),
     ...((init.headers as Record<string, string> | undefined) ?? {}),

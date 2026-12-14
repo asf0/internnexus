@@ -53,14 +53,18 @@ export function useJobListData({
   const postedWithin = searchParams.get('posted_within') || '';
   const savedOnly = searchParams.get('saved_only') === '1';
 
+  // Saved filtering is derived at render time (not inside the fetch effect), so
+  // saving a job never refetches the matched page.
+  const matchedJobs = savedOnly ? clientJobs.filter((job) => savedJobIds.has(job.id)) : clientJobs;
   const jobs = matched
-    ? clientJobs
+    ? matchedJobs
     : [...(serverJobs || []), ...appendedJobs].filter(
         (job) => !savedOnly || savedJobIds.has(job.id)
       );
-  const total = matched ? clientTotal : serverTotal || 0;
+  const matchedTotal = savedOnly ? matchedJobs.length : clientTotal;
+  const total = matched ? matchedTotal : serverTotal || 0;
   const totalPagesComputed = matched
-    ? Math.ceil(clientTotal / DEFAULT_PAGE_SIZE)
+    ? Math.ceil(matchedTotal / DEFAULT_PAGE_SIZE)
     : serverTotalPages || 1;
 
   useEffect(() => {
@@ -120,11 +124,8 @@ export function useJobListData({
             posted_at: match.posted_at ?? null,
             is_active: true,
           }));
-          const filteredJobs = savedOnly
-            ? jobsFromMatches.filter((job) => savedJobIds.has(job.id))
-            : jobsFromMatches;
-          setClientJobs(filteredJobs);
-          setClientTotal(savedOnly ? filteredJobs.length : data.total);
+          setClientJobs(jobsFromMatches);
+          setClientTotal(data.total);
         }
       } catch {
         if (ignore) return;
@@ -152,8 +153,6 @@ export function useJobListData({
     jobType,
     workMode,
     postedWithin,
-    savedOnly,
-    savedJobIds,
     clearMatches,
   ]);
 

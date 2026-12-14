@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
 from app.api.users.dependencies import (
-    auth_service_dependency,
     current_user_dependency,
     user_service_dependency,
 )
@@ -30,79 +29,6 @@ def override_dependencies(overrides: dict):
     finally:
         for dependency in overrides:
             app.dependency_overrides.pop(dependency, None)
-
-
-@pytest.mark.e2e
-class TestUserRegistrationFlow:
-    """E2E tests for user registration workflow."""
-
-    @pytest.mark.asyncio
-    async def test_complete_registration_flow(self, client):
-        """Test complete user registration flow."""
-        # Arrange - Registration data
-        register_data = {
-            "email": "newuser@example.com",
-            "password": "SecurePass123!",
-            "name": "New User",
-        }
-
-        # Act - Register
-        with patch("app.api.auth.get_auth_service") as mock_get_service:
-            mock_service = AsyncMock()
-            mock_user = MagicMock()
-            mock_user.id = uuid4()
-            mock_user.email = "newuser@example.com"
-            mock_user.name = "New User"
-            mock_service.register_user.return_value = (mock_user, "access-token")
-            mock_get_service.return_value = mock_service
-
-            response = await client.post("/auth/register", json=register_data)
-
-        # Assert - Registration successful
-        assert response.status_code == 200
-        data = response.json()
-        assert "access_token" in data
-        assert data["user"]["email"] == "newuser@example.com"
-
-    @pytest.mark.asyncio
-    async def test_registration_to_login_flow(self, client):
-        """Test registration followed by login."""
-        # Arrange - First register
-        register_data = {
-            "email": "test@example.com",
-            "password": "SecurePass123!",
-            "name": "Test User",
-        }
-
-        with patch("app.api.auth.get_auth_service") as mock_get_service:
-            mock_service = AsyncMock()
-            mock_user = MagicMock()
-            mock_user.id = uuid4()
-            mock_user.email = "test@example.com"
-            mock_user.name = "Test User"
-            mock_user.hashed_password = "$argon2id$..."
-            mock_user.password_changed_at = None
-            mock_service.register_user.return_value = (mock_user, "register-token")
-            mock_get_service.return_value = mock_service
-
-            # Register
-            response = await client.post("/auth/register", json=register_data)
-            assert response.status_code == 200
-
-        # Now login with same credentials
-        login_data = {"email": "test@example.com", "password": "SecurePass123!"}
-
-        with patch("app.api.auth.get_auth_service") as mock_get_service:
-            mock_service = AsyncMock()
-            mock_service.login_user.return_value = (mock_user, "login-token")
-            mock_get_service.return_value = mock_service
-
-            response = await client.post("/auth/login", json=login_data)
-
-        # Assert - Login successful
-        assert response.status_code == 200
-        data = response.json()
-        assert "access_token" in data
 
 
 @pytest.mark.e2e
@@ -306,7 +232,6 @@ class TestUserProfileWorkflow:
             mock_user.linkedin_url = None
             mock_user.portfolio_url = None
             mock_user.preferred_locations = None
-            mock_user.hashed_password = None
 
             mock_service.update_profile.return_value = mock_user
             mock_service.parse_user_profile = Mock(
@@ -326,7 +251,6 @@ class TestUserProfileWorkflow:
                     "linkedin_url": mock_user.linkedin_url,
                     "portfolio_url": mock_user.portfolio_url,
                     "preferred_locations": [],
-                    "has_password": False,
                 }
             )
 
@@ -338,31 +262,3 @@ class TestUserProfileWorkflow:
         assert data["name"] == "Updated Name"
         assert data["bio"] == "Software Developer"
         assert data["skills"] == ["Python", "JavaScript"]
-
-    @pytest.mark.asyncio
-    async def test_password_change_workflow(self, client):
-        """Test changing password."""
-        # Arrange
-        from uuid import uuid4
-
-        password_data = {"current_password": "OldPass123!", "new_password": "NewSecurePass123!"}
-
-        # Act
-        mock_user = MagicMock()
-        mock_user.id = uuid4()
-        mock_user.email = "test@example.com"
-        mock_user.hashed_password = "old-hash"
-        mock_service = AsyncMock()
-
-        with override_dependencies(
-            {
-                current_user_dependency: mock_user,
-                auth_service_dependency: mock_service,
-            }
-        ):
-            response = await client.put("/users/me/password", json=password_data)
-
-        # Assert
-        assert response.status_code == 200
-        data = response.json()
-        assert "updated successfully" in data["message"]

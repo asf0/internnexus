@@ -45,7 +45,7 @@ How a job stops being active:
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
    alone is not enough.
-   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30), so
+   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
    and trusted, so not a confirmed 404 and not a preserved suspicious drop.
@@ -74,9 +74,43 @@ COMMIT;
 
 When the sweep refuses or runs dry, it logs orphan counts by source and the
 top companies, so they can be checked against the roster first. A board that
-truly shrinks past `ingest.suspicious_drop_ratio` keeps its old snapshot and is
-never re-verified, so after the staleness window it is retired once. Its
+truly shrinks past `ingest.suspicious_drop_ratio` (or comes back empty) never
+deactivates anything: new and changed postings are still upserted, but every
+posting missing from the fetch stays in the snapshot untouched and the board is
+not re-verified, so after the staleness window it is retired once. Its
 remaining postings come back on the next run.
+
+Admin `PipelineCommand` rows are claimed by a bare one-shot `internnexus-pipeline`
+(no `--step`, `--resume`, `--fresh`, `--dry-run`, `--limit`, `--all`, `--test`,
+`--delete-inactive` or `--allow-large-sweep`) and by the continuous loop. A bare
+run executes every pending command first (each with its own options, for that
+command only). At most one command that ingests (a non-dry-run full run or the
+`ingest` step) runs per invocation, so two ingests never run minutes apart (that would compress the two-strike
+window). A later full-run command is merged into an earlier full-run one
+(completed, pointing at its run); after an `ingest`-step command it is put back
+to pending for the next invocation. If any command ingested, successfully or
+not, the normal full run is skipped. A failed command does not stop the rest; the process exits non-zero.
+In continuous mode a failed run is resumed at most `MAX_CONSECUTIVE_RESUMES`
+(3) times before a fresh run starts. After an admin command that only ingests (the `ingest` step), cleanup, classify and
+embed run on the next invocation.
+
+Rippling and SmartRecruiters fetch one detail request per posting. A failed
+detail request (other than 404/410, which mean closed) skips that posting and
+marks the board *partial*: new and changed postings are upserted, nothing on
+the board is deactivated, and the board stays verified, so one permanently
+failing posting cannot get the board retired. A posting missing from a partial
+fetch is carried without a strike at most `MAX_CARRIES` (3) runs in a row,
+counted in its manifest entry as `c<N>:`; after that the normal two-strike rule
+applies, so the manifest cannot grow forever and a posting whose detail keeps
+failing is eventually deactivated (on its own; the rest of the board is
+untouched). Carried entries do not count towards the board's `job_count`.
+A suspicious drop is different: its missing entries are carried uncounted and
+still count towards `job_count`, so the next identical fetch is suspicious
+again, nothing is ever deactivated through reconcile, and the board stays
+unverified and ages into sweep retirement. A board that is both partial and
+suspicious follows the suspicious rules. If every detail request fails the
+board fails like any failed fetch. During the bootstrap a partial board is
+treated as a failed fetch.
 
 A deactivated job is reactivated by the normal upsert when it reappears.
 Inactive jobs are never deleted by the pipeline; retention is a separate,

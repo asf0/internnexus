@@ -123,7 +123,7 @@ async def list_pipeline_runs(
     request: Request,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1, description='Page number')] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000, description='Page number')] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
     status: Annotated[str | None, Query(description='Filter by status (running, completed, failed)')] = None,
 ) -> AdminListResponse[PipelineRunResponse]:

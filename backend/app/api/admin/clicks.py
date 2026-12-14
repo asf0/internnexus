@@ -253,7 +253,7 @@ async def list_clicks(
     request: Request,
     _admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
     job_id: Annotated[UUID | None, Query()] = None,
 ) -> AdminListResponse[JobClickResponse]:

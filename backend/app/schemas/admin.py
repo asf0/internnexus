@@ -4,6 +4,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from internnexus_core.jobs import JobType, WorkMode
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -15,20 +16,11 @@ class AdminUserResponse(BaseModel):
     name: str | None
     is_active: bool
     created_at: datetime
-    has_password: bool
     admin_role: str | None = None
     provider: str | None = None
     notes: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class UserCreateRequest(BaseModel):
-    """Schema for user creation request."""
-
-    email: str = Field(..., min_length=1, max_length=255)
-    password: str = Field(..., min_length=8)
-    name: str | None = Field(None, max_length=255)
 
 
 class UserNotesUpdateRequest(BaseModel):
@@ -63,15 +55,32 @@ class AdminJobResponse(BaseModel):
 
 
 class AdminJobUpdateRequest(BaseModel):
-    """Schema for admin job update request."""
+    """Schema for admin job update request.
 
-    title: str | None = None
-    company: str | None = None
+    Omitted fields are left unchanged. ``job_category``, ``job_type`` and
+    ``work_mode`` may be explicitly null to clear them; the other fields are
+    non-nullable columns, so an explicit null is rejected.
+    """
+
+    # No max_length: the columns are unbounded and the admin form sends the
+    # stored values back on every save, so a cap would block editing any row
+    # with a longer title or company.
+    title: str | None = Field(default=None, min_length=1)
+    company: str | None = Field(default=None, min_length=1)
+    # Unbounded, may be empty: pipeline jobs can have location "" or very long values,
+    # and the admin edit form sends the stored value back on every save.
     location: str | None = None
-    job_category: str | None = None
-    job_type: str | None = None
-    work_mode: str | None = None
+    job_category: str | None = Field(default=None, max_length=100)
+    job_type: JobType | None = None
+    work_mode: WorkMode | None = None
     is_active: bool | None = None
+
+    @field_validator("title", "company", "location", "is_active", mode="before")
+    @classmethod
+    def _not_null_when_provided(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("must not be null")
+        return value
 
 
 class AdminListResponse[T](BaseModel):

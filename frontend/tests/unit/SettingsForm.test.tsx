@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   updateSession: vi.fn(),
   updateUserProfile: vi.fn(),
-  changePassword: vi.fn(),
   deleteAccount: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -19,11 +19,11 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('next-auth/react', () => ({
   useSession: () => ({ update: mocks.updateSession }),
+  signOut: mocks.signOut,
 }));
 
 vi.mock('@/app/actions/user', () => ({
   updateUserProfile: mocks.updateUserProfile,
-  changePassword: mocks.changePassword,
   deleteAccount: mocks.deleteAccount,
 }));
 
@@ -45,7 +45,6 @@ const profile: UserProfile = {
   linkedin_url: null,
   portfolio_url: null,
   preferred_locations: [],
-  has_password: true,
 };
 
 describe('SettingsForm', () => {
@@ -87,5 +86,18 @@ describe('SettingsForm', () => {
     );
     await waitFor(() => expect(saveButton).toBeDisabled());
     expect(screen.getByText('All changes are saved.')).toBeInTheDocument();
+  });
+
+  it('signs out and prompts to sign in again when the backend rejects the session', async () => {
+    const user = userEvent.setup();
+    mocks.updateUserProfile.mockResolvedValue({ success: false, unauthorized: true });
+    render(<SettingsForm profile={profile} />);
+
+    await user.type(screen.getByLabelText('Full Name'), ' X');
+    await user.click(screen.getByRole('button', { name: /save all changes/i }));
+
+    await waitFor(() =>
+      expect(mocks.signOut).toHaveBeenCalledWith({ redirectTo: '/?auth=required' })
+    );
   });
 });

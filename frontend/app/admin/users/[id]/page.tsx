@@ -14,7 +14,6 @@ import {
   reactivateUser,
   getUserClicks,
   updateUserNotes,
-  resetUserPassword,
   deleteUser,
   type AdminUser,
   type UserClick,
@@ -202,17 +201,6 @@ export default function AdminUserDetailPage() {
     setIsNotesLoading(false);
   };
 
-  const handleResetPassword = async () => {
-    setIsActionLoading(true);
-    const result = await resetUserPassword(userId);
-    if (result.success) {
-      message.success(result.message || 'Password reset request completed');
-    } else {
-      message.error(result.error || 'Password reset email delivery is not configured');
-    }
-    setIsActionLoading(false);
-  };
-
   const handleDeleteUser = async () => {
     setIsActionLoading(true);
     const result = await deleteUser(userId);
@@ -304,7 +292,6 @@ export default function AdminUserDetailPage() {
           onRevokeAdminClick={() => openModal(setShowRevokeAdminModal)}
           onDeactivateClick={() => openModal(setShowDeactivateModal)}
           onReactivateClick={() => openModal(setShowReactivateModal)}
-          onResetPassword={handleResetPassword}
           onDeleteUser={handleDeleteUser}
         />
       ),

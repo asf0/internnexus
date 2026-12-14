@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from pipeline.stages.ingest.sources.client_base import PartialJobList
 from pipeline.stages.ingest.sources import smartrecruiters as sr
 from pipeline.stages.ingest.sources.smartrecruiters import SmartRecruitersClient, SmartRecruitersListingTooLarge
 
@@ -104,12 +105,14 @@ def test_smartrecruiters_keeps_paging_when_total_found_is_missing(fake_http, mon
         assert len(client.fetch_jobs("Acme")) == 4
 
 
-def test_smartrecruiters_persistent_detail_errors_fail_the_board(fake_http) -> None:
+def test_smartrecruiters_persistent_detail_errors_keep_the_rest_and_mark_board_partial(fake_http) -> None:
     def router(url, params):
         if url == BASE:
             return 200, {"totalFound": 3, "content": [{"id": i} for i in ("1", "2", "3")]}
         return (403, {}) if url.endswith(("/1", "/2")) else (200, _detail("3"))
 
     fake_http(router)
-    with SmartRecruitersClient() as client, pytest.raises(httpx.HTTPStatusError):
-        client.fetch_jobs("Acme")
+    with SmartRecruitersClient() as client:
+        jobs = client.fetch_jobs("Acme")
+    assert len(jobs) == 1
+    assert isinstance(jobs, PartialJobList)

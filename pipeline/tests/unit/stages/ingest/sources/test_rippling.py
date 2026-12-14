@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from pipeline.stages.ingest.sources.client_base import PartialJobList
 from pipeline.stages.ingest.sources.rippling import RipplingClient
 
 BASE = "https://api.rippling.com/platform/api/ats/v1/board/acme/jobs"
@@ -56,7 +57,7 @@ def test_rippling_hydrates_details_and_drops_closed_postings(fake_http) -> None:
     assert job.posted_at is not None
 
 
-def test_rippling_detail_failures_beyond_tolerance_fail_the_board(fake_http) -> None:
+def test_rippling_all_details_failing_fails_the_board(fake_http) -> None:
     def router(url, params):
         return {BASE: (200, _listing()), f"{BASE}/u1": (500, {}), f"{BASE}/u2": (403, {})}[url]
 
@@ -65,13 +66,15 @@ def test_rippling_detail_failures_beyond_tolerance_fail_the_board(fake_http) -> 
         client.fetch_jobs("acme")
 
 
-def test_rippling_single_detail_failure_is_tolerated(fake_http) -> None:
+def test_rippling_single_detail_failure_keeps_other_postings_and_marks_board_partial(fake_http) -> None:
     def router(url, params):
         return {BASE: (200, _listing()), f"{BASE}/u1": (200, _detail()), f"{BASE}/u2": (403, {})}[url]
 
     fake_http(router)
     with RipplingClient() as client:
-        assert [job.title for job in client.fetch_jobs("acme")] == ["SWE Intern"]
+        jobs = client.fetch_jobs("acme")
+    assert [job.title for job in jobs] == ["SWE Intern"]
+    assert isinstance(jobs, PartialJobList)
 
 
 def test_rippling_listing_404_propagates_for_cooldown(fake_http) -> None:

@@ -33,7 +33,6 @@ def test_admin_combined_router_preserves_representative_paths():
     assert "GET" in routes["/admin/jobs/stats"]
     assert "POST" in routes["/admin/jobs/bulk"]
     assert "GET" in routes["/admin/users"]
-    assert "POST" in routes["/admin/users"]
     assert "GET" in routes["/admin/users/export"]
     assert "GET" in routes["/admin/me"]
     assert "GET" in routes["/admin/pipeline-runs"]

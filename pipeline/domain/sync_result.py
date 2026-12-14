@@ -64,6 +64,8 @@ class IngestResult:
     boards_changed: int = 0
     boards_unchanged: int = 0
     boards_incomplete: int = 0
+    # Boards whose processing raised (counted in ``boards_incomplete`` too).
+    boards_failed: int = 0
     # Why rows were written this run (see repositories.job_upsert.CHANGE_REASONS).
     change_reasons: dict[str, int] = field(default_factory=dict)
     # Sources that had at least one slug configured this run. ``None`` (a
@@ -96,6 +98,7 @@ class IngestResult:
             "boards_changed": self.boards_changed,
             "boards_unchanged": self.boards_unchanged,
             "boards_incomplete": self.boards_incomplete,
+            "boards_failed": self.boards_failed,
             "change_reasons": dict(self.change_reasons),
             "configured_sources": list(self.configured_sources) if self.configured_sources is not None else None,
         }
@@ -127,6 +130,7 @@ class IngestResult:
                 boards_changed=int(value.get("boards_changed", 0)),
                 boards_unchanged=int(value.get("boards_unchanged", 0)),
                 boards_incomplete=int(value.get("boards_incomplete", 0)),
+                boards_failed=int(value.get("boards_failed", 0)),
                 change_reasons=_parse_change_reasons(value.get("change_reasons")),
                 configured_sources=_parse_configured_sources(value.get("configured_sources")),
             )

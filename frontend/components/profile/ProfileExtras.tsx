@@ -1,5 +1,7 @@
 'use client';
 
+import { RESUME_UPLOAD_FAILED_MESSAGE, resumeSizeError } from '@/lib/resume-upload';
+import { formatDisplayDate } from '@/lib/format-date';
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import {
@@ -73,10 +75,21 @@ export default function ProfileExtras({
 
   const onResumeUpload = async (file: File | null) => {
     if (!file) return;
+    const sizeError = resumeSizeError(file);
+    if (sizeError) {
+      setMessage(`Failed to upload resume. ${sizeError}`);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
     setSelectedResumeName(file.name);
     setBusy(true);
     setMessage('Uploading resume and generating embedding...');
-    const result = await uploadUserResume(file);
+    let result: Awaited<ReturnType<typeof uploadUserResume>>;
+    try {
+      result = await uploadUserResume(file);
+    } catch {
+      result = { success: false, error: RESUME_UPLOAD_FAILED_MESSAGE };
+    }
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -164,13 +177,7 @@ export default function ProfileExtras({
             </div>
             <p className="text-foreground-muted mt-2 text-xs">
               Uploaded{' '}
-              <time dateTime={resume.uploaded_at}>
-                {new Date(resume.uploaded_at).toLocaleDateString('en-US', {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </time>
+              <time dateTime={resume.uploaded_at}>{formatDisplayDate(resume.uploaded_at)}</time>
             </p>
             {resume.embedding_error && (
               <p className="text-danger mt-2 text-sm">

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -9,6 +10,19 @@ from pydantic import BaseModel, ConfigDict, field_validator
 JobSource = Literal["greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters", "manual"]
 JobType = Literal["internship", "full_time", "part_time"]
 WorkMode = Literal["remote", "hybrid", "on_site"]
+
+
+_LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
+
+
+def strip_lone_surrogates(text: str) -> str:
+    """Drop unpaired UTF-16 surrogates (e.g. from a JSON ``"\\ud83d"`` escape).
+
+    ``json`` joins valid surrogate pairs into one code point, so any surrogate
+    left in a ``str`` is lone. It cannot be encoded as UTF-8, which would make
+    snapshot hashing and asyncpg both raise ``UnicodeEncodeError``.
+    """
+    return _LONE_SURROGATES.sub("", text)
 
 
 class JobSchema(BaseModel):
@@ -30,6 +44,13 @@ class JobSchema(BaseModel):
     job_type: JobType | None = None
     work_mode: WorkMode | None = None
     description_embedding: list[float] | None = None
+
+    @field_validator(
+        "title", "company", "location", "city", "state", "country", "apply_url", "description_text", mode="before"
+    )
+    @classmethod
+    def drop_lone_surrogates(cls, value: object) -> object:
+        return strip_lone_surrogates(value) if isinstance(value, str) else value
 
     @field_validator("apply_url")
     @classmethod

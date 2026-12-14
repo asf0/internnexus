@@ -70,7 +70,6 @@ const profile = {
   linkedin_url: 'https://www.linkedin.com/in/example',
   portfolio_url: 'https://example.test',
   preferred_locations: ['Denver, CO', 'Remote'],
-  has_password: true,
 };
 
 function send(response, status, body) {

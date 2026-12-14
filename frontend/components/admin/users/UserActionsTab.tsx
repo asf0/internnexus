@@ -1,13 +1,4 @@
-import {
-  Loader2,
-  ShieldAlert,
-  UserCog,
-  Ban,
-  RotateCcw,
-  KeyRound,
-  Trash2,
-  FileText,
-} from 'lucide-react';
+import { Loader2, ShieldAlert, UserCog, Ban, RotateCcw, Trash2, FileText } from 'lucide-react';
 import { Button, Alert } from '@/components/ui';
 import { AdminCard, AdminPopconfirm } from '@/components/admin/ui';
 import { type AdminUser } from '@/app/actions/admin';
@@ -25,7 +16,6 @@ interface UserActionsTabProps {
   readonly onRevokeAdminClick: () => void;
   readonly onDeactivateClick: () => void;
   readonly onReactivateClick: () => void;
-  readonly onResetPassword: () => void;
   readonly onDeleteUser: () => void;
 }
 
@@ -46,7 +36,6 @@ export function UserActionsTab({
   onRevokeAdminClick,
   onDeactivateClick,
   onReactivateClick,
-  onResetPassword,
   onDeleteUser,
 }: UserActionsTabProps) {
   const isSuperAdmin = currentAdmin?.role === 'super_admin';
@@ -143,28 +132,6 @@ export function UserActionsTab({
                   </Button>
                 )}
               </div>
-            </div>
-
-            <div className="bg-surface-subtle flex items-center justify-between rounded-lg p-4">
-              <div>
-                <h4 className="text-foreground font-medium">Password</h4>
-                <p className="text-foreground-muted text-sm">
-                  Password reset email delivery is not configured yet
-                </p>
-              </div>
-              <AdminPopconfirm
-                title="Reset Password"
-                description="Record a password reset request for this user?"
-                onConfirm={onResetPassword}
-                okText="Record request"
-                cancelText="Cancel"
-                okButtonProps={{ loading: isActionLoading }}
-              >
-                <Button variant="outline">
-                  <KeyRound className="h-4 w-4" />
-                  Reset Password
-                </Button>
-              </AdminPopconfirm>
             </div>
 
             <div className="dark:border-danger/40 dark:bg-surface-inset flex items-center justify-between rounded-lg border border-red-200 bg-red-50 p-4">

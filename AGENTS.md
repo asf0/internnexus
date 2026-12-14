@@ -209,7 +209,8 @@ cd frontend && pnpm run lint && pnpm test
   service, no published ports, `migrate` as a one-shot that backend/mcp wait on
   with `service_completed_successfully`, and only frontend/mcp on `edge`.
 - Pipeline and retention runs are manual on the VPS.
-- Admin `PipelineCommand` rows are claimed by the next manual pipeline run.
+- Admin `PipelineCommand` rows are claimed by the next bare one-shot pipeline run
+  (no `--step`/`--resume`/`--fresh`/`--dry-run`/... flags) or by the continuous loop.
 - Keep secret usage in workflow files via `${{ secrets.* }}` and `${{ vars.* }}` only.
 
 ## Environment and Security

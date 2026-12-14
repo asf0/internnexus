@@ -3,6 +3,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from internnexus_core.jobs import JobType, WorkMode
+
 from app.schemas.admin import AdminJobCreateRequest
 
 
@@ -27,3 +29,37 @@ def test_http_schemes_accepted(url: str) -> None:
 def test_non_http_schemes_rejected(url: str) -> None:
     with pytest.raises(ValidationError):
         AdminJobCreateRequest(**_payload(url))
+
+
+class TestAdminJobUpdateRequestValidation:
+    """PATCH /admin/jobs/{id} bodies must be rejected up front (422), not 500 at flush."""
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"job_type": "contractor"},
+            {"work_mode": "office"},
+            {"title": None},
+            {"company": None},
+            {"location": None},
+            {"is_active": None},
+            {"job_category": "x" * 101},
+        ],
+    )
+    def test_invalid_payloads_are_rejected(self, payload) -> None:
+        from pydantic import ValidationError
+
+        from app.schemas.admin import AdminJobUpdateRequest
+
+        with pytest.raises(ValidationError):
+            AdminJobUpdateRequest(**payload)
+
+    def test_valid_payload_and_nullable_clears(self) -> None:
+        from app.schemas.admin import AdminJobUpdateRequest
+
+        req = AdminJobUpdateRequest(job_type="internship", work_mode="on_site", job_category=None)
+        assert req.model_dump(exclude_unset=True) == {
+            "job_type": JobType.internship,
+            "work_mode": WorkMode.on_site,
+            "job_category": None,
+        }

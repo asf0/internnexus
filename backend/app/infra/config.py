@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from cryptography.fernet import Fernet
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
@@ -37,14 +37,6 @@ class Settings(PostgresSettingsMixin):
     jwt_algorithm: str = "HS256"
     jwt_expiration_hours: int = 24
     app_name: str = "InternNexus API"
-    # Email/password register, login and password changes. Off = OAuth-only:
-    # those routes 404 so accounts can't be pre-registered by email. Falls back
-    # to the frontend's flag so one .env value controls both sides.
-    password_auth_enabled: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("PASSWORD_AUTH_ENABLED", "NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH"),
-    )
-
     # A provider is enabled only when its complete client ID/secret pair exists.
     gh_client_id: str = ""
     gh_client_secret: str = ""
@@ -99,15 +91,6 @@ class Settings(PostgresSettingsMixin):
         env_file_encoding="utf-8",
         extra="ignore",
     )
-
-    @field_validator("password_auth_enabled", mode="before")
-    @classmethod
-    def parse_password_auth_flag(cls, value: object) -> object:
-        # Same rule as frontend/lib/config.ts parseBooleanFlag: only "true" (any
-        # case) enables it, so the two sides can never disagree (e.g. on "1").
-        if isinstance(value, str):
-            return value.lower() == "true"
-        return value
 
     @field_validator("embedding_query_prefix")
     @classmethod

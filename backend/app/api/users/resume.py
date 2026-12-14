@@ -82,6 +82,7 @@ async def upload_resume_metadata(
     file: UploadFile = File(...),
     cache_service: MatchCacheService = Depends(get_match_cache_service),
 ) -> UserResumeResponse:
+    user_id = current_user.id  # read before commits expire the ORM instance
     if not file.filename:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is required")
 
@@ -169,7 +170,7 @@ async def upload_resume_metadata(
             detail="Failed to update resume metadata",
             error_mapper=map_resume_schema_commit_error,
         )
-        await cache_service.invalidate_user_sessions(current_user.id)
+        await cache_service.invalidate_user_sessions(user_id)
         try:
             await db.refresh(existing)
         except ProgrammingError as exc:
@@ -241,7 +242,8 @@ async def delete_resume_metadata(
     db: AsyncSession = Depends(get_db),
     cache_service: MatchCacheService = Depends(get_match_cache_service),
 ) -> dict[str, str]:
-    await db.execute(delete(UserResume).where(UserResume.user_id == current_user.id))
+    user_id = current_user.id  # read before commit expires the ORM instance
+    await db.execute(delete(UserResume).where(UserResume.user_id == user_id))
     await commit_or_500(db, operation="delete resume metadata")
-    await cache_service.invalidate_user_sessions(current_user.id)
+    await cache_service.invalidate_user_sessions(user_id)
     return {"message": "Resume metadata deleted"}

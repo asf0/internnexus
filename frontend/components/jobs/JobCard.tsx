@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDisplayDate } from '@/lib/format-date';
 import Link from 'next/link';
 import { Bookmark, BookmarkCheck, CircleCheck, CheckCircle2 } from 'lucide-react';
 import { Badge, IconButton } from '@/components/ui';
@@ -78,14 +79,7 @@ export function JobCard({
             {job.posted_at && (
               <>
                 <span aria-hidden="true">·</span>
-                <time dateTime={job.posted_at}>
-                  Posted{' '}
-                  {new Date(job.posted_at).toLocaleDateString('en-US', {
-                    year: 'numeric',
-                    month: 'short',
-                    day: 'numeric',
-                  })}
-                </time>
+                <time dateTime={job.posted_at}>Posted {formatDisplayDate(job.posted_at)}</time>
               </>
             )}
           </div>

@@ -27,7 +27,7 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 interface CompaniesPageProps {
-  searchParams: Promise<{ page?: string; q?: string }>;
+  searchParams: Promise<{ page?: string | string[]; q?: string | string[] }>;
 }
 
 const paginationLinkClass =

@@ -108,9 +108,12 @@ async def test_reconcile_is_verified_only_for_trusted_fetches(monkeypatch, board
 
 
 @pytest.mark.asyncio
-async def test_preserved_suspicious_drop_does_not_refresh_verification(monkeypatch) -> None:
-    async def _reconcile(*_a, **_k):
-        raise AssertionError("a preserved board must not be reconciled (or re-verified)")
+async def test_suspicious_drop_still_upserts_but_deactivates_nothing_and_is_unverified(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, _snapshot, *, batch_size, verified, preserve_missing):
+        seen.update(verified=verified, preserve_missing=preserve_missing)
+        return BoardReconcileStats(changed=1, deactivated=0, snapshot_changed=True)
 
     async def _load(*_a, **_k):
         return SimpleNamespace(job_count=100)
@@ -122,7 +125,113 @@ async def test_preserved_suspicious_drop_does_not_refresh_verification(monkeypat
 
     await board_processing.process_ingest_board(object(), board, **kwargs)
 
+    assert seen == {"verified": False, "preserve_missing": True}
     assert kwargs["totals"].boards_incomplete == 1
+    assert kwargs["totals"].total_changed == 1
+    assert kwargs["totals"].total_deactivated == 0
+
+
+@pytest.mark.asyncio
+async def test_board_dropping_to_zero_is_preserved_not_frozen(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, snapshot, *, batch_size, verified, preserve_missing):
+        seen.update(jobs=len(snapshot.manifest), preserve_missing=preserve_missing)
+        return BoardReconcileStats()
+
+    async def _load(*_a, **_k):
+        return SimpleNamespace(job_count=5)
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_snapshot", _load)
+    kwargs = _process_kwargs(bootstrap=False)
+
+    await board_processing.process_ingest_board(object(), BoardFetchResult("greenhouse", "empty", []), **kwargs)
+
+    assert seen == {"jobs": 0, "preserve_missing": True}
+    assert kwargs["totals"].boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_board_upserts_without_deactivating_and_stays_verified(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, _snapshot, *, batch_size, verified, preserve_missing, carry_limit):
+        seen.update(verified=verified, preserve_missing=preserve_missing, carry_limit=carry_limit)
+        return BoardReconcileStats(changed=1, snapshot_changed=True)
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+    board = BoardFetchResult("rippling", "acme", [_posting(1)], partial=True)
+    kwargs = _process_kwargs(bootstrap=False)
+
+    await board_processing.process_ingest_board(object(), board, **kwargs)
+
+    assert seen == {"verified": True, "preserve_missing": True, "carry_limit": board_processing.MAX_CARRIES}
+    assert kwargs["totals"].boards_incomplete == 0
+    assert kwargs["totals"].total_changed == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_and_suspicious_board_follows_the_suspicious_rules(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, _snapshot, *, batch_size, verified, **flags):
+        seen.update(verified=verified, **flags)
+        return BoardReconcileStats()
+
+    async def _load(*_a, **_k):
+        return SimpleNamespace(job_count=100)
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_snapshot", _load)
+    kwargs = _process_kwargs(bootstrap=False)
+
+    await board_processing.process_ingest_board(
+        object(), BoardFetchResult("rippling", "acme", [_posting(1)], partial=True), **kwargs
+    )
+
+    # unbounded, uncounted carry and unverified: no carry_limit passed
+    assert seen == {"verified": False, "preserve_missing": True}
+    assert kwargs["totals"].boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_bootstrap_board_is_treated_as_failed_fetch(monkeypatch) -> None:
+    async def _persist(*_a, **_k):
+        raise AssertionError("a partial board must not become a bootstrap snapshot")
+
+    monkeypatch.setattr(board_processing, "persist_bootstrap_snapshot", _persist)
+    kwargs = _process_kwargs(bootstrap=True)
+
+    await board_processing.process_ingest_board(
+        object(), BoardFetchResult("rippling", "acme", [_posting(1)], partial=True), **kwargs
+    )
+
+    assert kwargs["totals"].boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_suspicious_board_whose_reconcile_raises_is_not_counted_twice(monkeypatch) -> None:
+    async def _reconcile(*_a, **_k):
+        raise RuntimeError("db down")
+
+    async def _load(*_a, **_k):
+        return SimpleNamespace(job_count=100)
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_snapshot", _load)
+    kwargs = _process_kwargs(bootstrap=False)
+
+    with pytest.raises(RuntimeError):
+        await board_processing.process_ingest_board(
+            object(), BoardFetchResult("greenhouse", "shrunk", [_posting(1)]), **kwargs
+        )
+
+    assert kwargs["totals"].boards_incomplete == 0  # the caller counts a raised board once
 
 
 @pytest.mark.asyncio

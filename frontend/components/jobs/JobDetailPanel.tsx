@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDisplayDate } from '@/lib/format-date';
 import { X, ExternalLink, CheckCircle2, CircleCheck } from 'lucide-react';
 import { Badge, Button, LoadingSpinner } from '@/components/ui';
 import { JOB_TYPE_LABEL_MAP, WORK_MODE_LABEL_MAP } from '@/lib/constants';
@@ -86,12 +87,7 @@ export default function JobDetailPanel({
         {/* Posted date */}
         {job.posted_at && (
           <time dateTime={job.posted_at} className="text-foreground-muted mt-4 block text-sm">
-            Posted{' '}
-            {new Date(job.posted_at).toLocaleDateString('en-US', {
-              year: 'numeric',
-              month: 'short',
-              day: 'numeric',
-            })}
+            Posted {formatDisplayDate(job.posted_at)}
           </time>
         )}
 

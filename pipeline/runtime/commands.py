@@ -171,3 +171,20 @@ async def mark_command_failed(
     await _finish_command(
         command_id, status=PipelineCommandStatus.failed, run_id=run_id, claimed_at=claimed_at, error_message=str(error)
     )
+
+
+async def release_command(command_id, claimed_at: datetime | None = None) -> None:
+    """Put a claimed-but-unrun command back to pending (only under our claim)."""
+    conditions = [
+        PipelineCommand.id == command_id,
+        PipelineCommand.status == PipelineCommandStatus.running,
+    ]
+    if claimed_at is not None:
+        conditions.append(PipelineCommand.started_at == claimed_at)
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(PipelineCommand)
+            .where(*conditions)
+            .values(status=PipelineCommandStatus.pending, started_at=None, error_message=None)
+        )
+        await session.commit()

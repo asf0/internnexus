@@ -6,11 +6,13 @@
  * This keeps the server-side filter cheap and the response bounded.
  */
 
+import { firstParam } from '@/lib/search-params';
+
 export const COMPANY_PAGE_SIZE = 200;
 
 export interface CompanyDirectoryParams {
-  readonly page?: string;
-  readonly q?: string;
+  readonly page?: string | string[];
+  readonly q?: string | string[];
 }
 
 export interface CompanyDirectoryPage {
@@ -25,14 +27,14 @@ export function buildCompanyDirectory(
   companies: readonly string[],
   params: CompanyDirectoryParams = {}
 ): CompanyDirectoryPage {
-  const query = (params.q ?? '').trim();
+  const query = (firstParam(params.q) ?? '').trim();
   const normalized = query.toLowerCase();
   const filtered = normalized
     ? companies.filter((company) => company.toLowerCase().includes(normalized))
     : companies;
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / COMPANY_PAGE_SIZE));
-  const parsedPage = Number.parseInt(params.page ?? '1', 10);
+  const parsedPage = Number.parseInt(firstParam(params.page) ?? '1', 10);
   const page =
     Number.isInteger(parsedPage) && parsedPage > 0 ? Math.min(parsedPage, totalPages) : 1;
   const start = (page - 1) * COMPANY_PAGE_SIZE;

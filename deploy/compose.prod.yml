@@ -218,9 +218,6 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
-      # Google sign-in only: email register/login/password routes stay off
-      # unless explicitly enabled (matches the frontend image's baked default).
-      PASSWORD_AUTH_ENABLED: ${NEXT_PUBLIC_ENABLE_CREDENTIAL_AUTH:-false}
       # Requests reach the backend only from containers on its own networks
       # (the frontend's /api proxy), so any private source may forward the
       # Cloudflare client IP. Docker can hand out 172.x or 192.168.x subnets.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,24 @@ SYNC_STATE_ID = 1
 # stored as JSONB, so existing hashes stay valid. In the database it is one
 # ``job_board_memberships`` row per entry with ``pending`` as a boolean.
 _PENDING_PREFIX = "pending:"
+
+# A preserved (suspicious or partial) fetch carries the entries missing from it
+# instead of striking them. The number of consecutive carries is kept in the
+# entry's hash as ``c<N>:<hash>`` (after any ``pending:``), which needs no
+# schema change. An entry carried ``MAX_CARRIES`` times is treated as normally
+# missing (strike, then deactivation), so a posting that is really gone cannot
+# stay active, and a board cannot grow its manifest, forever. The counter is
+# dropped when the posting is listed again (its plain hash then differs).
+MAX_CARRIES = 3
+_CARRY_RE = re.compile(r"c(\d+):")
+
+
+def _split_entry(value: str) -> tuple[str, int, str]:
+    """Return ``(pending prefix or "", carries so far, bare hash)`` of a manifest value."""
+    prefix = _PENDING_PREFIX if value.startswith(_PENDING_PREFIX) else ""
+    rest = value[len(prefix) :]
+    match = _CARRY_RE.match(rest)
+    return (prefix, int(match.group(1)), rest[match.end() :]) if match else (prefix, 0, rest)
 
 # Rows per membership INSERT/DELETE: 5 bind parameters each, far below
 # PostgreSQL's 32767-parameter limit.
@@ -271,6 +290,8 @@ async def reconcile_board(
     *,
     batch_size: int | None = None,
     verified: bool = True,
+    preserve_missing: bool = False,
+    carry_limit: int | None = None,
 ) -> BoardReconcileStats:
     """Atomically reconcile one successfully fetched board without sightings.
 
@@ -280,6 +301,17 @@ async def reconcile_board(
     fetch is deactivated only once it's been missing for two consecutive
     reconciles (see `_PENDING_PREFIX`), so a single scrape gap doesn't read as
     a closure.
+
+    ``preserve_missing`` keeps a fetch from deactivating anything: new and
+    changed postings are still upserted and every missing fingerprint is carried
+    into the persisted manifest. With ``carry_limit=None`` (a suspicious fetch:
+    a mass drop or an empty board) entries are carried exactly as they were,
+    uncounted and forever, and still count towards ``job_count``, so the next
+    identical fetch is suspicious again; pair it with ``verified=False``. With
+    a ``carry_limit`` (a partial fetch: some detail requests failed) the number
+    of consecutive carries is counted per entry and, once an entry has been
+    carried ``carry_limit`` times, it follows the normal two-strike rule; carried
+    entries then do not count towards ``job_count``.
     """
     normalized_source = JobSource(source)
     # The outer job-sync advisory lock serializes reconcilers. Avoid
@@ -303,14 +335,24 @@ async def reconcile_board(
         if old_manifest.get(fingerprint) != content_hash
     ]
     missing_fingerprints = old_manifest.keys() - snapshot.manifest.keys()
+    # Preserved fetch: entries not yet carried MAX_CARRIES times are carried
+    # as they are (no strike, no deactivation); the rest follow the normal rule.
+    counted = preserve_missing and carry_limit is not None
+    if not preserve_missing:
+        carried: set[str] = set()
+    elif carry_limit is None:
+        carried = set(missing_fingerprints)
+    else:
+        carried = {fp for fp in missing_fingerprints if _split_entry(old_manifest[fp])[1] < carry_limit}
+    expiring = missing_fingerprints - carried
 
     # First miss: carry the fingerprint forward into the persisted manifest
     # (tagged pending) instead of deactivating. Second consecutive miss: it's
     # already tagged, so it's genuinely gone.
     already_pending = {
-        fingerprint for fingerprint in missing_fingerprints if old_manifest[fingerprint].startswith(_PENDING_PREFIX)
+        fingerprint for fingerprint in expiring if old_manifest[fingerprint].startswith(_PENDING_PREFIX)
     }
-    newly_missing = missing_fingerprints - already_pending
+    newly_missing = expiring - already_pending
     removed_fingerprints = list(already_pending)
 
     changed = 0
@@ -353,14 +395,29 @@ async def reconcile_board(
             deactivated += len(ids) or _rowcount(result)
 
         persisted_snapshot = snapshot
-        if newly_missing:
+        if newly_missing or carried:
             persisted_manifest = dict(snapshot.manifest)
             for fingerprint in newly_missing:
                 persisted_manifest[fingerprint] = _PENDING_PREFIX + old_manifest[fingerprint]
+            for fingerprint in carried:
+                if counted:
+                    prefix, count, bare = _split_entry(old_manifest[fingerprint])
+                    persisted_manifest[fingerprint] = f"{prefix}c{count + 1}:{bare}"
+                else:
+                    persisted_manifest[fingerprint] = old_manifest[fingerprint]
+            if preserve_missing and persisted_manifest == old_manifest:
+                now = datetime.now(timezone.utc)
+                if verified and current is not None and _needs_verify_refresh(current, now):
+                    await _refresh_verified(session, normalized_source, company_slug, now)
+                return BoardReconcileStats()
             persisted_snapshot = BoardSnapshot(
                 board_hash=hashlib.sha256(canonical_json(persisted_manifest)).hexdigest(),
                 manifest=persisted_manifest,
                 jobs_by_fingerprint=snapshot.jobs_by_fingerprint,
+                # Bounded carries are not listed: they must not inflate the count
+                # the next fetch is compared against for a suspicious drop.
+                # Uncounted (suspicious) carries do count, keeping the guard armed.
+                listed_count=len(persisted_manifest) - len(carried) if counted else None,
             )
 
         await session.execute(_snapshot_upsert(normalized_source, company_slug, persisted_snapshot, verified=verified))

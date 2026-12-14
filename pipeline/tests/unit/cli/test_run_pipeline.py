@@ -371,3 +371,56 @@ async def test_run_is_blocked_when_database_check_fails(monkeypatch):
 
     with pytest.raises(SystemExit):
         await run_pipeline._exit_if_unhealthy(runner, args)
+
+
+def _plain_args(**overrides):
+    base = dict(
+        step=None, resume=False, fresh=False, dry_run=False, test=False, all=False, limit=None,
+        delete_inactive=False, allow_large_sweep=False,
+    )
+    return SimpleNamespace(**{**base, **overrides})
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["step", "resume", "fresh", "dry_run", "test", "all", "limit", "delete_inactive", "allow_large_sweep"],
+)
+def test_only_a_bare_run_serves_admin_commands(flag) -> None:
+    assert run_pipeline._is_plain_run(_plain_args()) is True
+    assert run_pipeline._is_plain_run(_plain_args(**{flag: 3 if flag == "limit" else True})) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ran_full", "expect_run"), [(False, True), (True, False)])
+async def test_plain_one_shot_runs_pending_commands_then_the_pipeline_unless_one_ingested(
+    monkeypatch, ran_full, expect_run
+) -> None:
+    runs: list[str] = []
+
+    class _Runner:
+        async def run(self):
+            runs.append("run")
+
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: _Runner())
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(run_pipeline, "run_pending_commands", AsyncMock(return_value=(1, ran_full, 0)))
+
+    await run_pipeline._run_once(_plain_args(check=False, skip_check=True))
+
+    assert runs == (["run"] if expect_run else [])
+
+
+@pytest.mark.asyncio
+async def test_explicit_flags_never_claim_commands(monkeypatch) -> None:
+    class _Runner:
+        async def run(self):
+            return {}
+
+    claim = AsyncMock(side_effect=AssertionError("must not claim"))
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: _Runner())
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(run_pipeline, "run_pending_commands", claim)
+
+    await run_pipeline._run_once(_plain_args(check=False, skip_check=True, dry_run=True))
+
+    claim.assert_not_called()

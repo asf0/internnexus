@@ -106,17 +106,6 @@ def test_match_pool_and_fallback_must_be_positive(field: str) -> None:
         Settings(**_settings_kwargs(**{field: 0}))
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("true", True), ("TRUE", True), ("false", False), ("1", False), ("yes", False), ("", False), (True, True)],
-)
-def test_password_auth_flag_parses_like_the_frontend(raw, expected) -> None:
-    """Only "true" enables it, matching frontend/lib/config.ts, so the UI and API never disagree."""
-    from app.infra.config import Settings
-
-    assert Settings.parse_password_auth_flag(raw) is expected
-
-
 def test_embedding_query_prefix_defaults_to_qwen_resume_instruction() -> None:
     prefix = Settings(**_settings_kwargs()).embedding_query_prefix
     assert prefix.startswith("Instruct: ")
