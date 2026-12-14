@@ -20,10 +20,14 @@ class BoardSnapshot:
     board_hash: str
     manifest: dict[str, str]
     jobs_by_fingerprint: dict[str, JobSchema]
+    # Entries actually listed by the fetch, when the manifest also carries
+    # entries that were missing from it (see ``reconcile_board``). ``None``
+    # means every manifest entry was listed.
+    listed_count: int | None = None
 
     @property
     def job_count(self) -> int:
-        return len(self.manifest)
+        return len(self.manifest) if self.listed_count is None else self.listed_count
 
 
 def _clean_description(text: str) -> str:

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pipeline.domain.board_snapshot import build_board_snapshot
 from pipeline.domain.schemas import JobSchema
 from pipeline.repositories.board_snapshots import (
+    MAX_CARRIES,
     load_snapshot,
     persist_bootstrap_snapshot,
     reconcile_board,
@@ -114,7 +115,7 @@ async def _should_preserve_suspicious_drop(
     ):
         return False
     logger.warning(
-        "Preserving snapshot for suspicious board drop %s/%s (%d -> %d jobs)",
+        "Suspicious board drop %s/%s (%d -> %d jobs): upserting new/changed postings, deactivating none",
         board.source,
         board.slug,
         previous_count,
@@ -134,11 +135,22 @@ async def _reconcile_ingest_board(
     suspicious_drop_min_count: int,
     totals: IngestTotals,
 ) -> None:
-    if not confirmed_retired and await _should_preserve_suspicious_drop(
+    # A suspicious drop (or an empty board) still upserts new and changed
+    # postings, but never deactivates: missing postings stay in the snapshot
+    # untouched, and the board is not re-verified.
+    suspicious = not confirmed_retired and await _should_preserve_suspicious_drop(
         db, board, snapshot, ratio=suspicious_drop_ratio, min_count=suspicious_drop_min_count
-    ):
-        totals.boards_incomplete += 1
-        return
+    )
+    # A partial board (some detail requests failed) is handled the same way but
+    # stays verified: the fetch itself worked, so the sweep must not retire the
+    # board over one posting whose detail endpoint keeps failing. Its closed
+    # postings are deactivated on a later run where every detail succeeds.
+    # Suspicious rules win: carried entries are uncounted and the board is unverified.
+    preserve_kwargs: dict = {}
+    if suspicious:
+        preserve_kwargs = {"preserve_missing": True}
+    elif board.partial:
+        preserve_kwargs = {"preserve_missing": True, "carry_limit": MAX_CARRIES}
     reconcile_stats = await reconcile_board(
         db,
         board.source,
@@ -147,11 +159,16 @@ async def _reconcile_ingest_board(
         batch_size=upsert_batch_size,
         # A confirmed 404 is drained through the two-strike reconcile, but
         # it is not evidence that the board is alive.
-        verified=not confirmed_retired,
+        verified=not confirmed_retired and not suspicious,
+        **preserve_kwargs,
     )
     totals.total_changed += reconcile_stats.changed
     totals.change_reasons.update(reconcile_stats.change_reasons)
     totals.total_deactivated += reconcile_stats.deactivated
+    if suspicious:
+        # Counted only once the reconcile succeeded: a raise is counted by the caller.
+        totals.boards_incomplete += 1
+        return
     if reconcile_stats.snapshot_changed:
         totals.boards_changed += 1
     else:
@@ -173,6 +190,12 @@ async def process_ingest_board(
     totals.boards_fetched += 1
     confirmed_retired = bool(board.error and board.error.get("error_type") == "http_404_confirmed")
     if board.error is not None and not confirmed_retired:
+        totals.boards_incomplete += 1
+        return 0
+
+    if board.partial and bootstrap:
+        # No previous snapshot to merge into: treat it like a failed fetch.
+        logger.warning("Skipping partial bootstrap board %s/%s (detail requests failed)", board.source, board.slug)
         totals.boards_incomplete += 1
         return 0
 

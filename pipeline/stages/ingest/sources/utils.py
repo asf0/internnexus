@@ -7,6 +7,14 @@ import re
 from typing import Literal
 
 
+# Word matches ("_" separates words here): "intern" as a substring also hits
+# "International", "Internal" and "Internist"; "remote" also hits "Remote Sensing Scientist".
+_WORD_START = r"(?<![^\W_])"
+_WORD_END = r"(?![^\W_])"
+_INTERN_RE = re.compile(rf"{_WORD_START}interns?(?:hips?)?{_WORD_END}")
+_REMOTE_RE = re.compile(rf"{_WORD_START}remote(?:ly)?{_WORD_END}(?!\s+(?:sensing|control){_WORD_END})")
+
+
 def parse_iso_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -21,7 +29,7 @@ def parse_unix_timestamp(value: int | None) -> datetime | None:
         return None
     try:
         return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
-    except (TypeError, ValueError, OSError):
+    except TypeError, ValueError, OSError:
         return None
 
 
@@ -29,7 +37,7 @@ def parse_job_type(value: str | None) -> Literal["internship", "full_time", "par
     if not value:
         return None
     value_lower = value.lower().strip()
-    if "intern" in value_lower:
+    if _INTERN_RE.search(value_lower):
         return "internship"
     if "part" in value_lower and "time" in value_lower:
         return "part_time"
@@ -46,7 +54,7 @@ def parse_work_mode(value: str | None) -> Literal["remote", "hybrid", "on_site"]
     if not value:
         return None
     value_lower = value.lower().strip()
-    if "remote" in value_lower:
+    if _REMOTE_RE.search(value_lower):
         return "remote"
     if "hybrid" in value_lower:
         return "hybrid"
@@ -61,7 +69,7 @@ def detect_job_type_from_title(
     if not title:
         return None
     title_lower = title.lower()
-    if "intern" in title_lower:
+    if _INTERN_RE.search(title_lower):
         return "internship"
     if re.search(r"part[\s-]?time", title_lower):
         return "part_time"
@@ -70,7 +78,7 @@ def detect_job_type_from_title(
 
 def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "hybrid", "on_site"] | None:
     combined = f"{title} {location}".lower()
-    if "remote" in combined:
+    if _REMOTE_RE.search(combined):
         return "remote"
     if "hybrid" in combined:
         return "hybrid"

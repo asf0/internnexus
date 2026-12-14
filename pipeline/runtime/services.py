@@ -15,6 +15,7 @@ from pipeline.runtime.commands import (
     claim_next_pending_command,
     mark_command_completed,
     mark_command_failed,
+    release_command,
 )
 from pipeline.runtime.sync_lock import job_sync_lock
 
@@ -95,6 +96,14 @@ async def resolve_resume_run_id(*, resume_requested: bool, get_incomplete_run, l
 
 _SYNC_STEPS = {"ingest", "delete_inactive"}
 
+#: Runner attributes an admin command overrides for its own run only.
+_COMMAND_RUNNER_OPTIONS = ("dry_run", "process_all", "test_mode", "limit", "resume_run_id", "run_id")
+
+#: A failed run is resumed at most this many times in a row by the continuous
+#: loop; after that a fresh run starts, so a step that always fails (e.g. bad
+#: embedding credentials) cannot starve ingest forever.
+MAX_CONSECUTIVE_RESUMES = 3
+
 
 class AIStepSkippedError(RuntimeError):
     """An explicitly requested AI step could not run: its endpoint is unreachable."""
@@ -122,8 +131,13 @@ async def run_selected_step(runner, args) -> None:
                 if args.delete_inactive:
                     await runner.finalize_sync(None, ingest)
                     await runner.sweep_orphans(None)
-                elif not runner.dry_run and not ingest.snapshot_mode:
-                    await runner.cleanup_sync_sightings(ingest.sync_id)
+                elif not runner.dry_run:
+                    # Snapshot mode has no sightings of its own, but old
+                    # sightings and pipeline_runs rows are still pruned.
+                    try:
+                        await runner.cleanup_sync_sightings(None if ingest.snapshot_mode else ingest.sync_id)
+                    except Exception:  # noqa: BLE001  # housekeeping must not fail the step
+                        logger.exception("Pruning old sightings and pipeline runs failed; continuing")
             else:
                 raise ValueError("delete_inactive requires run-scoped sightings; use --step ingest --delete-inactive")
     elif args.step == "cleanup":
@@ -146,6 +160,9 @@ async def run_selected_step(runner, args) -> None:
 
 async def run_pipeline_command(runner, command, logger) -> None:
     logger.info("Claimed pipeline command %s (step=%s)", command.id, command.step or "full")
+    # The command's options apply to this command only: the runner is shared
+    # with later scheduled runs in continuous mode, so they are restored.
+    saved = {name: getattr(runner, name, None) for name in _COMMAND_RUNNER_OPTIONS}
     # command.skip_discover is ignored: the discovery step was retired. The
     # column and its admin-API field still exist and are inert.
     runner.dry_run = bool(command.dry_run)
@@ -153,37 +170,92 @@ async def run_pipeline_command(runner, command, logger) -> None:
     runner.test_mode = bool(command.test_mode)
     runner.limit = command.limit
     runner.resume_run_id = None
+    runner.run_id = None
 
     lease = CommandLease(command.id, getattr(command, "started_at", None))
     try:
-        async with lease:
-            if command.step:
-                args = SimpleNamespace(
-                    step=command.step,
-                    delete_inactive=False,
-                    test=bool(command.test_mode),
-                    limit=command.limit,
+        try:
+            async with lease:
+                if command.step:
+                    args = SimpleNamespace(
+                        step=command.step,
+                        delete_inactive=False,
+                        test=bool(command.test_mode),
+                        limit=command.limit,
+                    )
+                    await run_selected_step(runner, args)
+                    outcome = {"step": command.step}
+                else:
+                    outcome = await runner.run()
+            await mark_command_completed(
+                command.id, outcome, getattr(runner, "run_id", None), claimed_at=lease.started_at
+            )
+        except AIStepSkippedError as exc:
+            # Recorded as failed for the admin, but it is not a pipeline crash:
+            # don't propagate into the continuous loop's error backoff.
+            logger.info("Pipeline command %s not run: %s", command.id, exc)
+            await mark_command_failed(command.id, exc, getattr(runner, "run_id", None), claimed_at=lease.started_at)
+        except Exception as exc:  # noqa: BLE001  # record command failure, then re-raise
+            await mark_command_failed(command.id, exc, getattr(runner, "run_id", None), claimed_at=lease.started_at)
+            raise
+    finally:
+        runner.last_command_run_id = getattr(runner, "run_id", None)
+        for name, value in saved.items():
+            setattr(runner, name, value)
+
+
+def _ingests(command) -> bool:
+    """Whether running ``command`` for real fetches boards (a full run or the ingest step)."""
+    return not command.dry_run and command.step in (None, "ingest")
+
+
+async def run_pending_commands(runner, logger) -> tuple[int, bool, int]:
+    """Claim and run pending admin commands; return (ran, ingested, failed).
+
+    At most one ingest-performing command (a non-dry-run full run or ``ingest``
+    step) executes per call: two ingests minutes apart would compress the
+    two-strike window. A later full-run command is completed as merged into an
+    earlier full-run one. Any other later ingest-performing command is put back
+    to pending and processing stops, leaving it for the next invocation.
+    ``ingested`` is true once one started (succeeded or failed), so the caller
+    does not ingest again on top of it. A failed command is recorded as failed
+    and does not stop the others.
+    """
+    ran = failed = 0
+    ingested_by_full_run: bool | None = None  # None: nothing ingested yet
+    ingest_run_id = None
+    while (command := await claim_next_pending_command()) is not None:
+        if _ingests(command) and ingested_by_full_run is not None:
+            claimed_at = getattr(command, "started_at", None)
+            if ingested_by_full_run and command.step is None:
+                ran += 1
+                logger.info("Pipeline command %s merged into the full run already made by this invocation", command.id)
+                await mark_command_completed(
+                    command.id,
+                    {"merged": True, "reason": "a full run already ran in this invocation"},
+                    ingest_run_id,
+                    claimed_at=claimed_at,
                 )
-                await run_selected_step(runner, args)
-                outcome, run_id = {"step": command.step}, None
-            else:
-                outcome = await runner.run()
-                run_id = getattr(runner, "resume_run_id", None)
-        await mark_command_completed(command.id, outcome, run_id, claimed_at=lease.started_at)
-    except AIStepSkippedError as exc:
-        # Recorded as failed for the admin, but it is not a pipeline crash:
-        # don't propagate into the continuous loop's error backoff.
-        logger.info("Pipeline command %s not run: %s", command.id, exc)
-        await mark_command_failed(command.id, exc, None, claimed_at=lease.started_at)
-    except Exception as exc:  # noqa: BLE001  # record command failure, then re-raise
-        await mark_command_failed(
-            command.id, exc, getattr(runner, "resume_run_id", None), claimed_at=lease.started_at
-        )
-        raise
+                continue
+            logger.info("Pipeline command %s left pending: an ingest already ran in this invocation", command.id)
+            await release_command(command.id, claimed_at)
+            break
+        ran += 1
+        if _ingests(command):
+            ingested_by_full_run = command.step is None
+        try:
+            await run_pipeline_command(runner, command, logger)
+        except Exception:  # noqa: BLE001  # already recorded on the command; keep going
+            failed += 1
+            logger.exception("Pipeline command %s failed", command.id)
+        if _ingests(command) and ingest_run_id is None:
+            ingest_run_id = getattr(runner, "last_command_run_id", None)
+    return ran, ingested_by_full_run is not None, failed
 
 
 async def run_continuous_loop(*, runner, interval: int, get_incomplete_run, logger) -> None:
     backoff = 1
+    resume_attempts: dict = {}
     while True:
         try:
             command = await claim_next_pending_command()
@@ -192,6 +264,7 @@ async def run_continuous_loop(*, runner, interval: int, get_incomplete_run, logg
             else:
                 await runner.run()
             backoff = 1
+            resume_attempts.clear()
             runner.resume_run_id = None
             await cleanup_resources()
         except KeyboardInterrupt:
@@ -207,7 +280,17 @@ async def run_continuous_loop(*, runner, interval: int, get_incomplete_run, logg
             await asyncio.sleep(sleep_time)
             backoff += 1
             incomplete = await get_incomplete_run()
-            if incomplete:
+            if incomplete is None:
+                continue
+            resume_attempts[incomplete.id] = resume_attempts.get(incomplete.id, 0) + 1
+            if resume_attempts[incomplete.id] > MAX_CONSECUTIVE_RESUMES:
+                logger.error(
+                    "Run %s failed %d times in a row; abandoning it and starting a fresh run",
+                    incomplete.id,
+                    resume_attempts[incomplete.id],
+                )
+                runner.resume_run_id = None
+            else:
                 runner.resume_run_id = incomplete.id
             continue
 

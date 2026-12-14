@@ -317,7 +317,63 @@ async def test_snapshot_mode_never_reaches_the_bootstrap_shortcut() -> None:
     runner = _finalize_runner(_assessment_for(ingest), calls)
 
     assert await runner.finalize_sync(None, ingest) == 5
-    assert calls == []
+    # No bootstrap/global mark-stale, but history is still pruned (no sync_id: no sightings of its own).
+    assert calls == ["cleanup_sightings"]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_mode_prune_failure_does_not_fail_the_run() -> None:
+    ingest = _bootstrap_ingest(snapshot_bootstrap=False, snapshot_mode=True, jobs_deactivated=5)
+    runner = _finalize_runner(_assessment_for(ingest), [])
+
+    async def boom(_sync_id, session=None):
+        raise RuntimeError("db hiccup")
+
+    runner.cleanup_sync_sightings = boom
+
+    assert await runner.finalize_sync(None, ingest) == 5
+
+
+@pytest.mark.asyncio
+async def test_cleanup_prunes_in_snapshot_mode_and_skips_sighting_delete_without_sync_id(monkeypatch) -> None:
+    from pipeline.runtime.orchestrator import sync_safety
+
+    calls: list[str] = []
+
+    async def _delete(_s, _id):
+        calls.append("delete_sightings")
+        return 0
+
+    async def _prune_sightings(*_a, **_k):
+        calls.append("prune_sightings")
+        return 0
+
+    async def _prune_runs(*_a, **_k):
+        calls.append("prune_runs")
+        return 0
+
+    monkeypatch.setattr(sync_safety, "delete_sightings", _delete)
+    monkeypatch.setattr(sync_safety, "prune_abandoned_sightings", _prune_sightings)
+    monkeypatch.setattr(sync_safety, "prune_expired_pipeline_runs", _prune_runs)
+
+    await PipelineRunner().cleanup_sync_sightings(None, session=object())
+
+    assert calls == ["prune_sightings", "prune_runs"]
+
+
+@pytest.mark.asyncio
+async def test_dry_run_cleanup_deletes_and_prunes_nothing(monkeypatch) -> None:
+    from pipeline.runtime.orchestrator import sync_safety
+
+    async def _forbidden(*_a, **_k):
+        raise AssertionError("a dry run must not write or delete")
+
+    for name in ("delete_sightings", "prune_abandoned_sightings", "prune_expired_pipeline_runs"):
+        monkeypatch.setattr(sync_safety, name, _forbidden)
+
+    runner = PipelineRunner(dry_run=True)
+    await runner.cleanup_sync_sightings(uuid4(), session=object())
+    await runner.cleanup_sync_sightings(None, session=object())
 
 
 class _SweepSession:

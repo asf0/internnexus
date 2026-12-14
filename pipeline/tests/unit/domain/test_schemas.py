@@ -96,3 +96,36 @@ def test_domain_literals_match_core_enum(domain_literal, core_enum, expected_siz
     literal_values = set(get_args(domain_literal))
     assert literal_values == {m.value for m in core_enum}
     assert len(literal_values) == len(core_enum) == expected_size
+
+
+def test_lone_surrogates_are_stripped_so_snapshots_and_the_database_can_encode_them() -> None:
+    from pipeline.domain.board_snapshot import build_board_snapshot, job_content_hash
+
+    job = JobSchema(
+        source="greenhouse",
+        title="Engineer \ud83d",
+        company="Ex\udc00ample",
+        location="Remote \ud800",
+        city="\ud83dParis",
+        apply_url="https://example.com/jobs/1\ud83d",
+        description_text="desc \ud83d here",
+    )
+
+    assert (job.title, job.company, job.location, job.city) == ("Engineer ", "Example", "Remote ", "Paris")
+    assert job.apply_url == "https://example.com/jobs/1"
+    assert job.description_text == "desc  here"
+    job_content_hash(job).encode()
+    build_board_snapshot([job])
+
+
+def test_valid_surrogate_pair_is_kept() -> None:
+    job = JobSchema(
+        source="greenhouse",
+        title="Engineer \U0001f600",
+        company="Example",
+        location="Remote",
+        apply_url="https://example.com/jobs/2",
+        description_text="desc",
+    )
+
+    assert job.title == "Engineer \U0001f600"

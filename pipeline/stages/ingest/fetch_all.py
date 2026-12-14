@@ -99,6 +99,7 @@ async def fetch_and_ingest_streamed(
     totals = IngestTotals()
     bootstrap = not await is_bootstrap_complete(db)
     source_stats: dict[str, SourceFetchStats] = {}
+    failed_boards: list[str] = []
     try:
         for source_name, slugs, client in (
             ("Greenhouse", gh_slugs, greenhouse),
@@ -130,16 +131,32 @@ async def fetch_and_ingest_streamed(
             ) as boards:
                 async for board in boards:
                     board_index += 1
-                    source_total += await process_ingest_board(
-                        db,
-                        board,
-                        bootstrap=bootstrap,
-                        sync_id=sync_id,
-                        upsert_batch_size=upsert_batch_size,
-                        suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
-                        suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
-                        totals=totals,
-                    )
+                    if bootstrap and board.partial:
+                        # Skipped by process_ingest_board: its jobs have no
+                        # snapshot, so the source must not count as complete.
+                        stats.record_error("partial_board")
+                    try:
+                        source_total += await process_ingest_board(
+                            db,
+                            board,
+                            bootstrap=bootstrap,
+                            sync_id=sync_id,
+                            upsert_batch_size=upsert_batch_size,
+                            suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
+                            suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
+                            totals=totals,
+                        )
+                    except Exception:  # noqa: BLE001  # one bad board must not end the run (CancelledError is not an Exception)
+                        # Treated like a failed fetch: the board keeps its previous
+                        # snapshot, so nothing on it is deactivated, and the
+                        # source is reported incomplete.
+                        logger.exception(
+                            "Failed to ingest board %s/%s; keeping its previous snapshot", board.source, board.slug
+                        )
+                        await db.rollback()
+                        totals.boards_incomplete += 1
+                        failed_boards.append(f"{board.source}/{board.slug}")
+                        stats.record_error("board_processing_error")
                     del board
                     await asyncio.sleep(0)
             logger.info(
@@ -151,6 +168,15 @@ async def fetch_and_ingest_streamed(
     finally:
         _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
+    if failed_boards:
+        # Such a board keeps its old snapshot and ages towards retirement if it
+        # fails every run, so make it visible.
+        logger.warning(
+            "%d board(s) failed processing and kept their previous snapshots: %s%s",
+            len(failed_boards),
+            ", ".join(failed_boards[:20]),
+            " ..." if len(failed_boards) > 20 else "",
+        )
     logger.info(
         "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated (by reason: %s)",
         totals.total_fetched,
@@ -171,6 +197,7 @@ async def fetch_and_ingest_streamed(
         boards_changed=totals.boards_changed,
         boards_unchanged=totals.boards_unchanged,
         boards_incomplete=totals.boards_incomplete,
+        boards_failed=len(failed_boards),
         change_reasons=dict(totals.change_reasons),
         configured_sources=tuple(source for source, stats in source_stats.items() if stats.configured_slugs > 0),
     )

@@ -54,7 +54,7 @@ class SmartRecruitersClient(PipelineATSClient):
                 normalized.append(self._normalize_job(company_slug, detail))
             except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
                 logger.warning("Skipping malformed smartrecruiters posting for %s: %s", company_slug, exc)
-        return normalized
+        return self._board_jobs(details, normalized)
 
     def _list_postings(self, company_slug: str) -> list[dict[str, Any]]:
         postings: list[dict[str, Any]] = []

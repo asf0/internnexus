@@ -42,7 +42,7 @@ class RipplingClient(PipelineATSClient):
                 normalized.append(self._normalize_job(company_slug, item, detail))
             except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
                 logger.warning("Skipping malformed rippling posting for %s: %s", company_slug, exc)
-        return normalized
+        return self._board_jobs(details, normalized)
 
     def _normalize_job(self, company_slug: str, item: dict[str, Any], detail: dict[str, Any]) -> JobSchema:
         title = (detail.get("name") or item.get("name") or "").strip()

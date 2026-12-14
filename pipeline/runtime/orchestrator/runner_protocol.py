@@ -36,11 +36,12 @@ class RunnerProtocol(Protocol):
     results: dict[str, Any]
     step_times: dict[str, float]
     current_step: str | None
+    run_id: UUID | None
 
     async def step_mark_stale_jobs(self, state: Any, sync_id: UUID) -> int:
         """Defined by :class:`~.steps.StepsMixin`."""
         ...
 
-    async def cleanup_sync_sightings(self, sync_id: UUID, session: Any = None) -> None:
+    async def cleanup_sync_sightings(self, sync_id: UUID | None, session: Any = None) -> None:
         """Defined by :class:`~.sync_safety.SyncSafetyMixin`."""
         ...

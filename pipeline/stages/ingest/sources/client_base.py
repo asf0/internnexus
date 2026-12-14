@@ -27,6 +27,20 @@ logger = logging.getLogger(__name__)
 _GONE_STATUSES = frozenset({404, 410})
 
 
+class PartialJobList(list[JobSchema]):
+    """A board's jobs when some detail requests failed, so postings are missing.
+
+    The missing postings are not known to be closed: the reconciler upserts
+    these jobs but deactivates nothing on the board.
+    """
+
+
+class DetailResults(list[tuple[_Item, Any]]):
+    """Successful ``(item, detail)`` pairs plus the count of failed detail requests."""
+
+    failed: int = 0
+
+
 class PipelineATSClient(BaseATSClient):
     """Template-method base for pipeline ATS adapters."""
 
@@ -41,49 +55,52 @@ class PipelineATSClient(BaseATSClient):
     #: listing omits descriptions. Boards themselves are already fetched
     #: ``api.fetch_concurrency`` at a time, so the total is the product.
     detail_concurrency: ClassVar[int] = 4
-    #: Share of a board's detail requests that may fail (after retries) before
-    #: the whole board fails; at least one is always tolerated. A posting whose
-    #: detail persistently errors must not keep its source incomplete forever,
-    #: since any incomplete source pauses stale-job cleanup for every source.
-    detail_failure_tolerance: ClassVar[float] = 0.05
 
-    def _fetch_details(self, items: Sequence[_Item], url_for: Callable[[_Item], str]) -> list[tuple[_Item, Any]]:
+    def _fetch_details(self, items: Sequence[_Item], url_for: Callable[[_Item], str]) -> DetailResults[_Item]:
         """GET each item's detail URL in parallel, preserving order.
 
         A 404/410 means the posting closed between the listing and the detail
-        request, so that item is dropped. Other failures (after the shared
-        retries) drop the item too, up to ``detail_failure_tolerance``; past
-        that the remaining requests are cancelled and the error propagates,
-        failing the board so the reconciler keeps its previous jobs instead of
-        writing a mostly empty board.
+        request, so that item is dropped. Any other failure (after the shared
+        retries) also skips the item but is counted in ``failed``: the posting
+        is not known to be closed, so the caller must return its board through
+        :meth:`_board_jobs` and the reconciler then deactivates nothing on it.
+        If every request fails (and none was gone) the last error propagates
+        and the board fails like any failed fetch.
         """
+        results: DetailResults[_Item] = DetailResults()
+        last_error: Exception | None = None
         if not items:
-            return []
-        allowed_failures = max(1, int(len(items) * self.detail_failure_tolerance))
-        results: list[Any] = [None] * len(items)
-        failures = 0
+            return results
+        details: list[Any] = [None] * len(items)
         pool = ThreadPoolExecutor(max_workers=min(self.detail_concurrency, len(items)))
         try:
             futures = {pool.submit(self._get_json, url_for(item)): index for index, item in enumerate(items)}
             for future in as_completed(futures):
                 index = futures[future]
                 try:
-                    results[index] = future.result()
+                    details[index] = future.result()
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code in _GONE_STATUSES:
                         continue
-                    failures += 1
-                    if failures > allowed_failures:
-                        raise
-                    logger.warning("Dropping posting after detail request failed: %s", exc)
-                except Exception as exc:  # noqa: BLE001  # counted against the tolerance like an HTTP error
-                    failures += 1
-                    if failures > allowed_failures:
-                        raise
-                    logger.warning("Dropping posting after detail request failed: %s", exc)
+                    results.failed += 1
+                    last_error = exc
+                    logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
+                except Exception as exc:  # noqa: BLE001  # counted like an HTTP error
+                    results.failed += 1
+                    last_error = exc
+                    logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
-        return [(item, detail) for item, detail in zip(items, results, strict=True) if detail is not None]
+        if last_error is not None and results.failed == len(items):
+            # Every detail failed: a provider outage, not a few bad postings.
+            raise last_error
+        results.extend((item, detail) for item, detail in zip(items, details, strict=True) if detail is not None)
+        return results
+
+    @staticmethod
+    def _board_jobs(details: DetailResults[Any], jobs: list[JobSchema]) -> list[JobSchema]:
+        """Mark ``jobs`` partial when some detail requests failed (see ``PartialJobList``)."""
+        return PartialJobList(jobs) if details.failed else jobs
 
     def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
         """Fetch and normalize all jobs for one company slug."""

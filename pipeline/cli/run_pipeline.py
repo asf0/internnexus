@@ -54,6 +54,7 @@ from pipeline.runtime.services import (
     AIStepSkippedError,
     resolve_resume_run_id,
     run_continuous_loop,
+    run_pending_commands,
     run_selected_step,
 )
 
@@ -88,6 +89,26 @@ async def _exit_if_unhealthy(runner: _RuntimePipelineRunner, args) -> None:
             sys.exit(1)
 
 
+def _is_plain_run(args) -> bool:
+    """A bare ``internnexus-pipeline`` (what production runs) serves admin commands.
+
+    Any flag that narrows or changes the run (a step, resume, fresh, dry-run,
+    limit, ...) is an explicit operator request, so pending commands are left
+    for the next plain run or the continuous loop.
+    """
+    return not (
+        args.step
+        or args.resume
+        or args.fresh
+        or args.dry_run
+        or args.test
+        or args.all
+        or args.limit
+        or args.delete_inactive
+        or getattr(args, "allow_large_sweep", False)
+    )
+
+
 async def _run_once(args) -> None:
     if args.check:
         if not await run_and_report_health(strict=True):
@@ -111,11 +132,19 @@ async def _run_once(args) -> None:
             sys.exit(1)
         return
 
-    if args.fresh:
-        cleared = await clear_incomplete_runs()
-        if cleared:
-            logger.info(f"Cleared {cleared} incomplete run(s)")
-    await runner.run()
+    ran_ingest = False
+    failed_commands = 0
+    if _is_plain_run(args):
+        _ran, ran_ingest, failed_commands = await run_pending_commands(runner, logger)
+
+    if not ran_ingest:
+        if args.fresh:
+            cleared = await clear_incomplete_runs()
+            if cleared:
+                logger.info(f"Cleared {cleared} incomplete run(s)")
+        await runner.run()
+    if failed_commands:
+        sys.exit(1)
 
 
 async def _run_continuous_main(args, interval: int) -> None:
