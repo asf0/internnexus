@@ -364,7 +364,8 @@ async def test_auth_error_during_per_item_fallback_never_marks_skip(monkeypatch)
     from internnexus_core.embedding import EmbeddingAuthError, EmbeddingError
 
     _config(monkeypatch)
-    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: None)
+    logged = []
+    monkeypatch.setattr(batch_embedder, "_log_failed_job", lambda *a, **k: logged.append(a))
     jobs = _jobs(3)
     texts = [j.description_text for j in jobs]
 
@@ -386,3 +387,4 @@ async def test_auth_error_during_per_item_fallback_never_marks_skip(monkeypatch)
         await batch_embedder._embed_and_save(_Db(), jobs, texts, SimpleNamespace(embed_many=_embed_many), 1, 0)
 
     assert statements == []
+    assert logged == []

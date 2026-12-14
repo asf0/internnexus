@@ -888,6 +888,14 @@
     },
     {
       "source_file": "runtime/health.py",
+      "from_module": "internnexus_core.embedding",
+      "imported_names": [
+        "embedding_auth_headers"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/health.py",
       "from_module": "logging",
       "imported_names": [
         "logging"
