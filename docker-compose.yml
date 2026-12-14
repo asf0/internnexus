@@ -295,8 +295,8 @@ services:
             SIMPLIFY_JOBS_NEW_GRAD_URL: ${SIMPLIFY_JOBS_NEW_GRAD_URL}
             DATA_DIR: /app/data
             DISCOVERY_OUTPUT_DIR: /app/data/discovery
-            DB_POOL_SIZE: ${PIPELINE_DB_POOL_SIZE:-2}
-            DB_MAX_OVERFLOW: ${PIPELINE_DB_MAX_OVERFLOW:-2}
+            DB_POOL_SIZE: ${PIPELINE_DB_POOL_SIZE:-5}
+            DB_MAX_OVERFLOW: ${PIPELINE_DB_MAX_OVERFLOW:-5}
             FRONTEND_INTERNAL_URL: ${FRONTEND_INTERNAL_URL:-http://frontend:3000}
             JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET}
         volumes:

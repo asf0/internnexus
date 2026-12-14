@@ -57,8 +57,10 @@ class PipelineStateManager:
                             completed_at=None,
                         )
                     )
-                    await session.commit()
                     logger.info("Resumed failed pipeline run: %s", self.run_id)
+                # Also ends the read transaction on the plain-resume path, so this
+                # session does not hold a pooled connection through the steps.
+                await session.commit()
                 return self.run_id
 
         run = PipelineRun(status=PipelineRunStatus.running)

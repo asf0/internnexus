@@ -16,27 +16,27 @@ from pipeline.stages.embeddings.batch_embedder import (
     _get_remaining_count,
     _process_with_semaphore,
 )
-from pipeline.stages.embeddings.batch_records import classify_failures
+from pipeline.stages.embeddings.batch_records import BatchResult, classify_failures
 from pipeline.stages.embeddings.retry_handler import (
     _log_exhausted_retries,
     _process_retry_queue,
 )
 from pipeline.infra.db import AsyncSessionLocal
+from pipeline.infra.settings import get_settings
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-PARALLEL_BATCHES = 2
-MAX_EMPTY_BATCHES = 3
+PARALLEL_BATCHES = 8
 PROGRESS_LOG_EVERY_BATCHES = 5
 MAX_RETRY_QUEUE_MULTIPLIER = 5
 
 
 async def generate_embeddings(
     session: AsyncSession | None = None,
-    batch_size: int = 50,
+    batch_size: int = 64,
     parallel_batches: int = PARALLEL_BATCHES,
 ) -> tuple[int, int]:
     """Generate embeddings for jobs without them using parallel processing."""
@@ -86,7 +86,7 @@ async def _run_embedding_pipeline(
         logger.info("No jobs need embeddings")
         return 0, 0
 
-    effective_parallel_batches = max(1, parallel_batches)
+    effective_parallel_batches = _bounded_parallelism(parallel_batches)
     semaphore = asyncio.Semaphore(effective_parallel_batches)
     total_success, total_errors, total_skipped = 0, 0, 0
     retry_queue: list[tuple[UUID, str, str, int]] = []
@@ -134,6 +134,25 @@ async def _run_embedding_pipeline(
     return total_success, total_errors
 
 
+def _bounded_parallelism(parallel_batches: int) -> int:
+    """Cap in-flight batches so each, plus the cursor session, gets a DB connection.
+
+    Every batch holds a pooled connection while its embeddings are computed;
+    asking for more batches than the pool allows would leave them waiting on
+    the pool (and time out) instead of on the embedding server.
+    """
+    settings = get_settings()
+    pool_limit = max(1, settings.db_pool_size + settings.db_max_overflow - 1)
+    if parallel_batches > pool_limit:
+        logger.warning(
+            "embeddings.parallel_batches=%d exceeds the DB pool (DB_POOL_SIZE + DB_MAX_OVERFLOW - 1 = %d); using %d",
+            parallel_batches,
+            pool_limit,
+            pool_limit,
+        )
+    return max(1, min(parallel_batches, pool_limit))
+
+
 async def _handle_retries(
     retry_queue: list[tuple[UUID, str, str, int]],
     embedder: EmbeddingService,
@@ -174,7 +193,13 @@ async def _process_batches(
     parallel_batches: int,
     pending_estimate: int | None = None,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]], bool]:
-    """Process all batches of jobs.
+    """Process all batches of jobs in a rolling window.
+
+    Up to ``parallel_batches`` batches are in flight at once, and a new one is
+    started as soon as any finishes. The previous form ran fixed rounds and
+    waited for the slowest batch of each round (plus its DB write) before
+    fetching the next IDs, which left the embedding server idle between
+    rounds.
 
     ``pending_estimate`` is the run's initial pending count; progress lines
     derive "remaining" from it by subtraction instead of re-counting.
@@ -182,95 +207,69 @@ async def _process_batches(
     total_success, total_errors, total_skipped = 0, 0, 0
     retry_queue: list[tuple[UUID, str, str, int]] = []
     cancelled = False
+    stopping = False
     batch_num = 0
-    consecutive_empty = 0
     batches_since_progress_log = 0
     cursor_id: UUID | None = None
+    window = max(1, parallel_batches)
+    retry_queue_limit = batch_size * window * MAX_RETRY_QUEUE_MULTIPLIER
+    in_flight: set[asyncio.Task[BatchResult]] = set()
 
-    while True:
-        (
-            pending_batches,
-            batch_num,
-            consecutive_empty,
-            cursor_id,
-            should_break,
-        ) = await _collect_pending_batches(
-            db,
-            semaphore,
-            embedder,
-            batch_size,
-            batch_num,
-            consecutive_empty,
-            parallel_batches,
-            cursor_id,
-        )
+    try:
+        while True:
+            while not stopping and len(in_flight) < window:
+                # The cursor only moves forward, so an empty fetch means the
+                # candidates are exhausted for this run.
+                job_ids = await _fetch_job_ids_batch(db, batch_size, after_id=cursor_id)
+                if not job_ids:
+                    logger.info("No more jobs to process")
+                    stopping = True
+                    break
+                cursor_id = job_ids[-1]
+                batch_num += 1
+                in_flight.add(asyncio.create_task(_process_with_semaphore(semaphore, job_ids, embedder, batch_num)))
 
-        if should_break or not pending_batches:
-            break
+            if not in_flight:
+                break
 
-        results = await asyncio.gather(*pending_batches, return_exceptions=True)
-        cancelled = _process_results(results, retry_queue, batch_size)
+            done, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+            results = [_task_outcome(task) for task in done]
+            if _process_results(results, retry_queue, batch_size):
+                # Let the batches already running finish; start no new ones.
+                cancelled = True
+                stopping = True
 
-        if cancelled:
-            break
-
-        total_success, total_errors, total_skipped = _accumulate_results(
-            results, total_success, total_errors, total_skipped, retry_queue, batch_size
-        )
-        retry_queue_limit = batch_size * parallel_batches * MAX_RETRY_QUEUE_MULTIPLIER
-        if len(retry_queue) >= retry_queue_limit:
-            logger.warning(
-                "Stopping embedding collection early because retry queue reached %d jobs; "
-                "provider may be failing systemically",
-                len(retry_queue),
+            total_success, total_errors, total_skipped = _accumulate_results(
+                results, total_success, total_errors, total_skipped, retry_queue, batch_size
             )
-            break
-        batches_since_progress_log += len(pending_batches)
-        if batches_since_progress_log >= PROGRESS_LOG_EVERY_BATCHES:
-            _log_progress(pending_estimate, total_success, total_errors, total_skipped)
-            batches_since_progress_log = 0
+            if not stopping and len(retry_queue) >= retry_queue_limit:
+                logger.warning(
+                    "Stopping embedding collection early because retry queue reached %d jobs; "
+                    "provider may be failing systemically",
+                    len(retry_queue),
+                )
+                stopping = True
+            batches_since_progress_log += len(done)
+            if batches_since_progress_log >= PROGRESS_LOG_EVERY_BATCHES:
+                _log_progress(pending_estimate, total_success, total_errors, total_skipped)
+                batches_since_progress_log = 0
+    finally:
+        # Only reached with tasks left on an error (a rejected API key, a failed
+        # cursor fetch) or when this coroutine is cancelled: stop them before
+        # the caller moves on.
+        for task in in_flight:
+            task.cancel()
+        if in_flight:
+            await asyncio.gather(*in_flight, return_exceptions=True)
 
     return total_success, total_errors, total_skipped, retry_queue, cancelled
 
 
-async def _collect_pending_batches(
-    db: AsyncSession,
-    semaphore: asyncio.Semaphore,
-    embedder: EmbeddingService,
-    batch_size: int,
-    batch_num: int,
-    consecutive_empty: int,
-    parallel_batches: int,
-    cursor_id: UUID | None,
-) -> tuple[list, int, int, UUID | None, bool]:
-    """Collect pending batches for processing."""
-    pending_batches = []
-    should_break = False
-    collected_ids: set[UUID] = set()
-
-    for _ in range(max(1, parallel_batches)):
-        batch_num += 1
-        job_ids = await _fetch_job_ids_batch(
-            db,
-            batch_size,
-            after_id=cursor_id,
-            excluded_ids=collected_ids,
-        )
-
-        if not job_ids:
-            consecutive_empty += 1
-            if consecutive_empty >= MAX_EMPTY_BATCHES:
-                logger.info("No more jobs to process (empty batches)")
-                should_break = True
-                break
-            continue
-
-        consecutive_empty = 0
-        collected_ids.update(job_ids)
-        cursor_id = job_ids[-1]
-        pending_batches.append(_process_with_semaphore(semaphore, job_ids, embedder, batch_num))
-
-    return pending_batches, batch_num, consecutive_empty, cursor_id, should_break
+def _task_outcome(task: asyncio.Task[BatchResult]) -> BatchResult | BaseException:
+    """Return a finished batch task's result, or the exception it ended with."""
+    if task.cancelled():
+        return asyncio.CancelledError()
+    return task.exception() or task.result()
 
 
 def _process_results(
@@ -282,8 +281,9 @@ def _process_results(
 
     Raises ``EmbeddingAuthError`` if any batch hit one: a rejected API key fails
     every request, so the step (and the run) stops instead of walking the
-    whole backlog. Rounds that finished earlier are committed; the failing
-    batch's own sub-batch writes are not, and are redone on the next run.
+    whole backlog. Batches that finished earlier are committed; the failing
+    batch's uncommitted writes, and those of batches still running (which are
+    cancelled), are redone on the next run.
     """
     del retry_queue, batch_size
     for result in results:

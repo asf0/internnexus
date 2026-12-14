@@ -76,8 +76,10 @@ class SyncConfig(BaseModel):
 
 
 class EmbeddingsConfig(BaseModel):
-    batch_size: int = 50
-    parallel_batches: int = 2
+    batch_size: int = 64
+    # Rolling window of batches in flight (stages/embeddings/embed_stage.py),
+    # capped by the DB pool since each batch holds a connection while it embeds.
+    parallel_batches: int = 8
     api_batch_size: int = 32  # texts per embed_many() call; raise to reduce API round-trips
     # The matching query filters candidates to this recency window (jobs with
     # no posted_at are retained). Embedding older jobs is wasted work: the

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
+from types import SimpleNamespace
 
 import pytest
 from internnexus_core.embedding import EmbeddingAuthError, EmbeddingError
 
 from pipeline.stages.embeddings import embed_stage
+from pipeline.stages.embeddings.batch_records import BatchResult
 
 
 def test_auth_error_in_any_batch_stops_the_step():
@@ -58,6 +61,20 @@ def test_progress_never_goes_negative_and_handles_a_missing_estimate(caplog):
     assert "unknown remaining" in caplog.text
 
 
+def _id_source(batches: int, batch_size: int = 50):
+    """Fake ``_fetch_job_ids_batch``: ``batches`` batches of sequential IDs, then nothing."""
+    ids = [uuid.UUID(int=i + 1) for i in range(batches * batch_size)]
+    fetches: list[uuid.UUID | None] = []
+
+    async def _fetch(_db, size, after_id=None, excluded_ids=None):
+        del excluded_ids
+        fetches.append(after_id)
+        start = 0 if after_id is None else ids.index(after_id) + 1
+        return ids[start : start + size]
+
+    return _fetch, fetches
+
+
 @pytest.mark.asyncio
 async def test_batch_loop_logs_progress_without_recounting(monkeypatch):
     """The exact count is never run inside the batch loop."""
@@ -65,28 +82,24 @@ async def test_batch_loop_logs_progress_without_recounting(monkeypatch):
     async def _forbidden(_db):
         raise AssertionError("exact pending count must not run per progress line")
 
-    rounds = iter([True] * (embed_stage.PROGRESS_LOG_EVERY_BATCHES + 1) + [False])
+    batches = embed_stage.PROGRESS_LOG_EVERY_BATCHES + 1
+    fetch, _ = _id_source(batches)
 
-    async def _collect(_db, _sem, _embedder, _batch_size, batch_num, consecutive_empty, _parallel, cursor):
-        if not next(rounds):
-            return [], batch_num, consecutive_empty, cursor, True
-
-        async def _batch():
-            return (50, 0, 0, [])
-
-        return [_batch()], batch_num + 1, 0, cursor, False
+    async def _batch(_sem, job_ids, _embedder, _batch_num, retry_attempt=0):
+        return BatchResult(len(job_ids), 0, 0, [])
 
     progress: list[tuple] = []
     monkeypatch.setattr(embed_stage, "_get_remaining_count", _forbidden)
     monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", _forbidden)
-    monkeypatch.setattr(embed_stage, "_collect_pending_batches", _collect)
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
     monkeypatch.setattr(embed_stage, "_log_progress", lambda *args: progress.append(args))
 
     result = await embed_stage._process_batches(
         object(), asyncio.Semaphore(1), object(), 50, 1, pending_estimate=10_000
     )
 
-    assert result[0] == 50 * (embed_stage.PROGRESS_LOG_EVERY_BATCHES + 1)
+    assert result[0] == 50 * batches
     assert progress == [(10_000, 50 * embed_stage.PROGRESS_LOG_EVERY_BATCHES, 0, 0)]
 
 
@@ -104,7 +117,145 @@ async def test_step_ends_when_the_estimate_is_positive_but_nothing_is_fetchable(
     result = await embed_stage._process_batches(object(), asyncio.Semaphore(2), object(), 50, 2, pending_estimate=5)
 
     assert result[:3] == (0, 0, 0)
-    assert len(fetches) <= embed_stage.MAX_EMPTY_BATCHES
+    assert len(fetches) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_slow_batch_does_not_hold_back_the_others(monkeypatch):
+    """A new batch starts as soon as any finishes, not when the whole round does."""
+    fetch, _ = _id_source(6)
+    release_slow = asyncio.Event()
+    finished: list[int] = []
+
+    async def _batch(_sem, job_ids, _embedder, batch_num, retry_attempt=0):
+        if batch_num == 1:
+            await release_slow.wait()
+        finished.append(batch_num)
+        if len(finished) == 5:
+            release_slow.set()
+        return BatchResult(len(job_ids), 0, 0, [])
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+
+    result = await asyncio.wait_for(
+        embed_stage._process_batches(object(), asyncio.Semaphore(2), object(), 50, 2), timeout=5
+    )
+
+    # Batches 2-6 all ran while batch 1 was still pending; fixed rounds of two
+    # would have deadlocked waiting for batch 1 before fetching batch 3.
+    assert finished == [2, 3, 4, 5, 6, 1]
+    assert result[0] == 300
+
+
+@pytest.mark.asyncio
+async def test_window_bounds_batches_in_flight(monkeypatch):
+    fetch, _ = _id_source(10)
+    running = 0
+    peak = 0
+
+    async def _batch(_sem, job_ids, _embedder, _batch_num, retry_attempt=0):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        running -= 1
+        return BatchResult(len(job_ids), 0, 0, [])
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+
+    result = await embed_stage._process_batches(object(), asyncio.Semaphore(3), object(), 50, 3)
+
+    assert result[0] == 500
+    assert peak == 3
+
+
+@pytest.mark.asyncio
+async def test_auth_error_cancels_the_batches_still_running(monkeypatch):
+    fetch, _ = _id_source(4)
+    cancelled: list[int] = []
+
+    async def _batch(_sem, job_ids, _embedder, batch_num, retry_attempt=0):
+        if batch_num == 1:
+            raise EmbeddingAuthError("401")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(batch_num)
+            raise
+        return BatchResult(len(job_ids), 0, 0, [])
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+
+    with pytest.raises(EmbeddingAuthError):
+        await asyncio.wait_for(embed_stage._process_batches(object(), asyncio.Semaphore(3), object(), 50, 3), timeout=5)
+
+    assert sorted(cancelled) == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_full_retry_queue_stops_new_batches_but_drains_running_ones(monkeypatch):
+    fetch, fetches = _id_source(100)
+
+    async def _batch(_sem, job_ids, _embedder, _batch_num, retry_attempt=0):
+        await asyncio.sleep(0)
+        failed = [(job_id, EmbeddingError("timeout", retryable=True)) for job_id in job_ids]
+        return BatchResult(0, 0, 0, failed)
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+
+    result = await embed_stage._process_batches(object(), asyncio.Semaphore(2), object(), 50, 2)
+
+    limit = 50 * 2 * embed_stage.MAX_RETRY_QUEUE_MULTIPLIER
+    retry_queue = result[3]
+    assert limit <= len(retry_queue) <= limit + 50
+    assert len(fetches) == len(retry_queue) // 50
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_step_cancels_and_awaits_running_batches(monkeypatch):
+    fetch, _ = _id_source(4)
+    started = 0
+    all_started = asyncio.Event()
+    cancelled: list[int] = []
+
+    async def _batch(_sem, job_ids, _embedder, batch_num, retry_attempt=0):
+        nonlocal started
+        started += 1
+        if started == 3:
+            all_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(batch_num)
+            raise
+        return BatchResult(len(job_ids), 0, 0, [])
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+
+    step = asyncio.create_task(embed_stage._process_batches(object(), asyncio.Semaphore(3), object(), 50, 3))
+    await asyncio.wait_for(all_started.wait(), timeout=5)
+    step.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await step
+
+    assert sorted(cancelled) == [1, 2, 3]
+
+
+def test_parallelism_is_capped_by_the_db_pool(monkeypatch, caplog):
+    monkeypatch.setattr(embed_stage, "get_settings", lambda: SimpleNamespace(db_pool_size=5, db_max_overflow=5))
+    with caplog.at_level("WARNING"):
+        assert embed_stage._bounded_parallelism(8) == 8
+    assert "exceeds the DB pool" not in caplog.text
+    with caplog.at_level("WARNING"):
+        assert embed_stage._bounded_parallelism(20) == 9
+    assert "exceeds the DB pool" in caplog.text
+    assert embed_stage._bounded_parallelism(0) == 1
 
 
 @pytest.mark.asyncio
