@@ -25,6 +25,8 @@ class Settings(PostgresSettingsMixin):
     embedding_dimensions: int = 1024
     openai_base_url: str
     embedding_timeout_seconds: float = 180.0
+    # Bearer token for the embeddings endpoint; unset or blank sends no header.
+    embedding_api_key: SecretStr | None = None
     openai_classification_url: str | None = None
 
     classification_model: str | None = None

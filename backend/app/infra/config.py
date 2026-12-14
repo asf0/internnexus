@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from cryptography.fernet import Fernet
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
@@ -19,6 +19,9 @@ class Settings(PostgresSettingsMixin):
     embedding_dimensions: int = 1024
     openai_base_url: str
     embedding_timeout_seconds: float = 180.0
+    # Bearer token for the embeddings endpoint (resume and query embeddings);
+    # unset or blank sends no Authorization header.
+    embedding_api_key: SecretStr | None = None
     # Prepended to resume text before embedding. Qwen3-Embedding is asymmetric:
     # queries carry a task instruction, documents (jobs) do not. Measured on
     # production jobs, it lifted title-to-job retrieval from 34.7% to 42.9%.

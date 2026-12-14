@@ -40,6 +40,7 @@ def _settings(dimensions: int) -> SimpleNamespace:
         openai_base_url="http://embed/v1",
         embedding_model="model",
         embedding_dimensions=dimensions,
+        embedding_api_key=None,
     )
 
 
@@ -180,3 +181,34 @@ async def test_job_api_check_is_non_critical(monkeypatch: pytest.MonkeyPatch) ->
 
     assert result.healthy is False
     assert result.critical is False
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        (None, {}),
+        ("  ", {}),
+        ("secret\n", {"Authorization": "Bearer secret"}),
+    ],
+)
+async def test_check_embedding_service_sends_the_embedding_api_key(
+    monkeypatch: pytest.MonkeyPatch, key: str | None, expected: dict[str, str]
+) -> None:
+    from pydantic import SecretStr
+
+    settings = _settings(4)
+    settings.embedding_api_key = SecretStr(key) if key is not None else None
+    sent: list[object] = []
+
+    class _RecordingClient(_Client):
+        async def post(self, _url: str, **kwargs: object) -> _Response:
+            sent.append(kwargs.get("headers"))
+            return await super().post(_url, **kwargs)
+
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health.httpx, "AsyncClient", lambda **_kwargs: _RecordingClient([0.1] * 4))
+
+    result = await health.check_embedding_service()
+
+    assert result.healthy is True
+    assert sent == [expected]

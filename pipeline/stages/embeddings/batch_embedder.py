@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from internnexus_core.embedding import EmbeddingAuthError
 from internnexus_core.text import clean_text_for_embedding, embedding_input_hash, job_embedding_text
 from pipeline.infra.daily_json_logger import DailyJsonLogger
 from pipeline.infra.db import AsyncSessionLocal
@@ -347,11 +348,15 @@ async def _embed_sub_batch(
     about which item caused it, so each item is retried on its own; only the
     items that still fail permanently are reported as failures. Retryable
     failures are reported for the whole sub-batch and left to the retry queue.
+
+    A rejected API key (``EmbeddingAuthError``) is raised, never reported per
+    job: it is a configuration error, and recording it would mark healthy jobs
+    ``embedding_permanent_error`` or fill the failed-jobs log with every job.
     """
     try:
         embeddings = await embedder.embed_many(batch_texts, batch_size=api_batch_size)
         return list(zip(batch_jobs, embeddings)), []
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, EmbeddingAuthError):
         raise
     except Exception as e:  # noqa: BLE001  # any embedding failure is classified and recorded per job
         _, is_retryable = _classify_error(e)
@@ -369,7 +374,7 @@ async def _embed_sub_batch(
         try:
             item_embeddings = await embedder.embed_many([text], batch_size=1)
             embedded.append((job, item_embeddings[0]))
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, EmbeddingAuthError):
             raise
         except Exception as item_error:  # noqa: BLE001  # classified below like batch failures
             failures.append((job, item_error))

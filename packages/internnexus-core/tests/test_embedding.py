@@ -7,11 +7,13 @@ import asyncio
 import pytest
 
 from internnexus_core.embedding import (
+    EmbeddingAuthError,
     EmbeddingConfig,
     EmbeddingError,
     OPENAI_COMPATIBLE_PROVIDER,
     QueryEmbeddingService,
     RateLimitError,
+    SettingsBoundQueryEmbeddingService,
     _is_retryable_exception,
 )
 
@@ -86,7 +88,7 @@ async def test_openai_compatible_embedding_request_includes_dimensions(monkeypat
             return {"data": [{"embedding": [0.1, 0.2, 0.3]}]}
 
     class _Client:
-        async def post(self, url: str, json: dict[str, object], timeout: float):
+        async def post(self, url: str, json: dict[str, object], timeout: float, headers: dict[str, str] | None = None):
             calls.append((url, json, timeout))
             return _Response()
 
@@ -134,7 +136,7 @@ async def test_openai_compatible_embed_many_uses_one_index_ordered_request(monke
             }
 
     class _Client:
-        async def post(self, url: str, json: dict[str, object], timeout: float):
+        async def post(self, url: str, json: dict[str, object], timeout: float, headers: dict[str, str] | None = None):
             calls.append((url, json, timeout))
             return _Response()
 
@@ -222,7 +224,7 @@ async def test_openai_compatible_request_uses_configured_timeout(monkeypatch):
             return {"data": [{"embedding": [0.1, 0.2]}]}
 
     class _Client:
-        async def post(self, url: str, json: dict[str, object], timeout: float):
+        async def post(self, url: str, json: dict[str, object], timeout: float, headers: dict[str, str] | None = None):
             calls.append((url, json, timeout))
             return _Response()
 
@@ -326,3 +328,93 @@ class TestQueryPrefix:
         service, sent = self._service("")
         await service.embed("  Python   developer ")
         assert sent == ["Python developer"]
+
+
+class TestApiKey:
+    """EMBEDDING_API_KEY: Bearer header when set, nothing when unset."""
+
+    @staticmethod
+    def _capture(monkeypatch) -> list[dict[str, str] | None]:
+        sent: list[dict[str, str] | None] = []
+
+        class _Response:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict[str, list[dict[str, list[float]]]]:
+                return {"data": [{"embedding": [0.1, 0.2]}]}
+
+        class _Client:
+            async def post(self, url, json, timeout, headers=None):
+                sent.append(headers)
+                return _Response()
+
+        from internnexus_core import embedding as core_embedding
+
+        monkeypatch.setattr(core_embedding, "get_http_client", lambda: _Client())
+        return sent
+
+    @pytest.mark.asyncio
+    async def test_sends_bearer_header_when_key_set(self, monkeypatch):
+        sent = self._capture(monkeypatch)
+        service = QueryEmbeddingService(config=EmbeddingConfig(dimensions=2, api_key=" secret-key\n"))
+        await service.embed("x")
+        assert sent == [{"Authorization": "Bearer secret-key"}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["", "   "])
+    async def test_sends_no_authorization_when_key_blank(self, monkeypatch, key):
+        sent = self._capture(monkeypatch)
+        service = QueryEmbeddingService(config=EmbeddingConfig(dimensions=2, api_key=key))
+        await service.embed("x")
+        assert sent == [{}]
+
+    def test_key_is_not_in_config_repr(self):
+        assert "secret-key" not in repr(EmbeddingConfig(api_key="secret-key"))
+
+    def test_settings_bound_service_reads_secret(self):
+        from pydantic import SecretStr
+
+        class _Settings:
+            embedding_model = "m"
+            embedding_dimensions = 2
+            openai_base_url = "http://x/v1"
+            embedding_timeout_seconds = 1.0
+            embedding_api_key = SecretStr("abc")
+
+        service = SettingsBoundQueryEmbeddingService(lambda: _Settings())
+        assert service._service._headers == {"Authorization": "Bearer abc"}
+
+        _Settings.embedding_api_key = None
+        assert SettingsBoundQueryEmbeddingService(lambda: _Settings())._service._headers == {}
+
+
+class TestAuthErrors:
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_auth_status_raises_auth_error(self, status):
+        import httpx
+
+        service = QueryEmbeddingService(config=EmbeddingConfig(api_key="k"))
+        request = httpx.Request("POST", "http://x/v1/embeddings")
+        response = httpx.Response(status, request=request, text="invalid api key")
+        exc = httpx.HTTPStatusError("denied", request=request, response=response)
+        with pytest.raises(EmbeddingAuthError) as info:
+            service._handle_openai_compatible_http_status(exc)
+        assert info.value.retryable is False
+        assert "EMBEDDING_API_KEY" in str(info.value)
+        assert "Bearer" not in str(info.value)
+
+    @pytest.mark.asyncio
+    async def test_auth_failure_is_not_retried_or_split_per_item(self):
+        calls: list[list[str]] = []
+        service = QueryEmbeddingService()
+
+        async def _once(texts):
+            calls.append(list(texts))
+            raise EmbeddingAuthError("401")
+
+        service._embed_openai_compatible_many_once = _once  # type: ignore[method-assign]
+
+        with pytest.raises(EmbeddingAuthError):
+            await service.embed_many(["a", "b", "c"], batch_size=3)
+        assert calls == [["a", "b", "c"]]
