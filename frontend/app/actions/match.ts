@@ -1,6 +1,11 @@
 'use server';
 
-import { BackendError, backendFetch, createAuthHeaders } from '@/lib/api.server';
+import {
+  BackendError,
+  backendFetch,
+  createAuthHeaders,
+  getClientForwardHeaders,
+} from '@/lib/api.server';
 import { getBackendToken } from '@/lib/auth.server';
 import { BACKEND_URL } from '@/lib/config';
 import { MatchFacetsResponseSchema, MatchResponseSchema } from '@/lib/schemas';
@@ -107,7 +112,7 @@ export async function matchResume(formData: FormData): Promise<MatchResponse> {
     try {
       response = await fetchWithTimeout(`${BACKEND_URL}/match`, {
         method: 'POST',
-        headers: createAuthHeaders(token),
+        headers: createAuthHeaders(token, await getClientForwardHeaders()),
         body,
       });
     } catch (error) {
@@ -145,7 +150,7 @@ export async function matchProfileResume(): Promise<MatchResponse> {
   try {
     response = await fetchWithTimeout(`${BACKEND_URL}/match/profile`, {
       method: 'POST',
-      headers: createAuthHeaders(token),
+      headers: createAuthHeaders(token, await getClientForwardHeaders()),
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {

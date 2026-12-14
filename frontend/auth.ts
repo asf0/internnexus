@@ -240,8 +240,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         updateSessionToken(token, session);
       }
 
-      // Handle OAuth sign-in
-      if (account) {
+      // Handle OAuth sign-in. Auth.js also passes an account (type
+      // 'credentials', no provider token) on a password sign-in, whose backend
+      // token arrives on `user` below instead.
+      if (account && (account.type === 'oauth' || account.type === 'oidc')) {
         await attachOAuthToken(token, account);
       }
 

@@ -68,6 +68,7 @@ describe('Auth.js configuration', () => {
     await config.callbacks.jwt({
       token: {},
       account: {
+        type: 'oauth',
         provider: 'github',
         providerAccountId: 'provider-user',
         access_token: 'provider-token',
@@ -103,7 +104,12 @@ describe('Auth.js configuration', () => {
 
     await config.callbacks.jwt({
       token: {},
-      account: { provider: 'github', providerAccountId: 'p', access_token: 'provider-token' },
+      account: {
+        type: 'oauth',
+        provider: 'github',
+        providerAccountId: 'p',
+        access_token: 'provider-token',
+      },
     });
 
     expect(vi.mocked(fetch).mock.calls[0]![1]!.headers).toEqual({
@@ -118,7 +124,12 @@ describe('Auth.js configuration', () => {
 
     const token = await config.callbacks.jwt({
       token: {},
-      account: { provider: 'github', providerAccountId: 'p', access_token: 'provider-token' },
+      account: {
+        type: 'oauth',
+        provider: 'github',
+        providerAccountId: 'p',
+        access_token: 'provider-token',
+      },
     });
 
     expect(token.backendToken).toBe('backend-token');
@@ -144,5 +155,24 @@ describe('Auth.js configuration', () => {
       'User-Agent': 'UA/1',
       'Content-Type': 'application/json',
     });
+  });
+
+  // Auth.js passes `account = { type: 'credentials', ... }` to jwt() on a
+  // password sign-in too. It has no provider access token, so it must not be
+  // sent to the OAuth exchange.
+  it('keeps the backend token from a password sign-in', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const config = mocks.nextAuth.mock.calls[0]![0];
+
+    const token = await config.callbacks.jwt({
+      token: {},
+      user: { id: 'user-1', backendToken: 'backend-token' },
+      account: { type: 'credentials', provider: 'credentials', providerAccountId: 'user-1' },
+      trigger: 'signIn',
+    });
+
+    expect(token).toMatchObject({ backendToken: 'backend-token', id: 'user-1' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
