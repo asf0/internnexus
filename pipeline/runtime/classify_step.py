@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import cast as type_cast
+from typing import Any, cast as type_cast
 from uuid import UUID
 
 from pipeline.stages.classification import JobClassifier
@@ -197,49 +199,77 @@ async def run_classify_step(
     logger.info("Classifying %d jobs without categories...", total_jobs)
 
     processed = 0
+    fetched = 0
     cursor_posted_at: datetime | None = None
     cursor_id: object | None = None
     success = 0
     errors = 0
 
-    while processed < total_jobs:
-        batch_limit = min(commit_batch_size, total_jobs - processed)
+    async def start_next_group() -> tuple[Sequence[Any], asyncio.Task[list[tuple[str | None, str]]]] | None:
+        """Fetch the next group and start classifying it without waiting for the result."""
+        nonlocal fetched, cursor_posted_at, cursor_id
+        if fetched >= total_jobs:
+            return None
+        batch_limit = min(commit_batch_size, total_jobs - fetched)
         batch_result = await db.execute(_batch_query(batch_limit, cursor_posted_at, cursor_id, max_attempts))
         rows = batch_result.all()
         if not rows:
             logger.warning(
                 "Classification stopped early at %d/%d jobs; no more uncategorized rows after cursor %s",
-                processed,
+                fetched,
                 total_jobs,
                 cursor_id,
             )
-            break
-
-        inputs = [(row.title, row.description_text or "") for row in rows]
-        categories_with_reason = await classifier.classify_batch_with_reasons(inputs)
-
-        batch_success, batch_errors, failed_entries, changed_ids = await _apply_batch_classifications(
-            db, rows, categories_with_reason
-        )
-        success += batch_success
-        errors += batch_errors
-        _log_batch_failures(failed_entries)
-
-        await db.commit()
-        await invalidate_job_detail_cache(changed_ids)
-        db.expunge_all()
+            return None
+        # The keyset cursor moves on at fetch time, so the next group excludes
+        # these rows even before their results are committed.
+        fetched += len(rows)
         raw_posted_at = getattr(rows[-1], "posted_at", None)
         cursor_posted_at = raw_posted_at if isinstance(raw_posted_at, datetime) else None
         cursor_id = rows[-1].id
-        processed += len(rows)
-        _log_commit_progress(
-            processed=processed,
-            total_jobs=total_jobs,
-            batch_size=len(rows),
-            batch_success=batch_success,
-            batch_errors=batch_errors,
-            success=success,
-            errors=errors,
-        )
+        inputs = [(row.title, row.description_text or "") for row in rows]
+        return rows, asyncio.create_task(classifier.classify_batch_with_reasons(inputs))
+
+    # Two groups overlap: the next one is fetched and classifying (its requests
+    # queue on the classifier's shared request slots) while the current one
+    # finishes and is committed, so the LLM server is not left idle by the
+    # current group's slowest request or by the commit.
+    current = await start_next_group()
+    upcoming = None
+    try:
+        while current is not None:
+            rows, classification = current
+            upcoming = await start_next_group()
+            categories_with_reason = await classification
+
+            batch_success, batch_errors, failed_entries, changed_ids = await _apply_batch_classifications(
+                db, rows, categories_with_reason
+            )
+            success += batch_success
+            errors += batch_errors
+            _log_batch_failures(failed_entries)
+
+            await db.commit()
+            await invalidate_job_detail_cache(changed_ids)
+            db.expunge_all()
+            processed += len(rows)
+            _log_commit_progress(
+                processed=processed,
+                total_jobs=total_jobs,
+                batch_size=len(rows),
+                batch_success=batch_success,
+                batch_errors=batch_errors,
+                success=success,
+                errors=errors,
+            )
+            current, upcoming = upcoming, None
+    finally:
+        # Reached with groups still classifying only on an error or cancellation.
+        # Gathering done tasks too retrieves their exceptions, if any.
+        leftover = [group[1] for group in (current, upcoming) if group is not None]
+        for task in leftover:
+            task.cancel()
+        if leftover:
+            await asyncio.gather(*leftover, return_exceptions=True)
 
     return ClassifyStepResult(success_count=success, error_count=errors, processed_count=processed)
