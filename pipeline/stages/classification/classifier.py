@@ -111,6 +111,20 @@ class JobClassifier:
             max_concurrent=max_concurrent,
             settings=settings,
         )
+        self._semaphore: asyncio.Semaphore | None = None
+
+    def _request_slots(self) -> asyncio.Semaphore:
+        """Bound LLM requests in flight to ``max_concurrent`` for this classifier.
+
+        Shared by every call, so overlapping ``classify_batch_with_reasons``
+        calls (the classify step starts the next group before the current
+        one finishes) and individual retries draw from the same slots.
+        """
+        semaphore = getattr(self, "_semaphore", None)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(max(1, int(self._client.max_concurrent)))
+            self._semaphore = semaphore
+        return semaphore
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -124,17 +138,24 @@ class JobClassifier:
         self,
         jobs: list[tuple[str, str]],
     ) -> list[tuple[str | None, str, str]]:
-        """Classify each job individually; used as fallback path."""
-        results: list[tuple[str | None, str, str]] = []
-        for title, description in jobs:
+        """Classify each job individually; used as fallback path.
+
+        Jobs run concurrently, each taking its own request slot, so a fallback
+        for a batch of N jobs spreads over free slots instead of making N
+        sequential calls on one.
+        """
+
+        async def classify_one(title: str, description: str) -> tuple[str | None, str, str]:
             try:
-                results.append(await self._classify_job_with_reason(title, description))
+                async with self._request_slots():
+                    return await self._classify_job_with_reason(title, description)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001  # per-job fallback: one failed job should not stop the rest
                 logger.exception("Error classifying job '%s'", title)
-                results.append((None, "unexpected_error", ""))
-        return results
+                return None, "unexpected_error", ""
+
+        return list(await asyncio.gather(*(classify_one(title, description) for title, description in jobs)))
 
     async def _retry_missing_individually(
         self,
@@ -161,7 +182,8 @@ class JobClassifier:
         try:
             if len(chunk) == 1 or batch_size == 1:
                 return await self.classify_batch_individually_with_reasons(chunk)
-            chunk_results = await self._client.classify_prompt_batch_with_reasons(chunk)
+            async with self._request_slots():
+                chunk_results = await self._client.classify_prompt_batch_with_reasons(chunk)
             if any(
                 reason in {"invalid_json", "invalid_json_shape"}
                 for _category, reason, _raw in chunk_results
@@ -195,27 +217,24 @@ class JobClassifier:
             return []
 
         batch_size = max(1, min(self._client.batch_size, len(jobs)))
-        semaphore = asyncio.Semaphore(self._client.max_concurrent)
         completed = 0
-        lock = asyncio.Lock()
 
         async def classify_chunk(
             start_index: int,
             chunk: list[tuple[str, str]],
         ) -> list[tuple[int, str | None, str, str]]:
             nonlocal completed
-            async with semaphore:
-                chunk_results = await self._classify_chunk_with_fallback(chunk, batch_size)
+            # Request slots are taken per LLM call inside, from the classifier's
+            # shared semaphore (see _request_slots).
+            chunk_results = await self._classify_chunk_with_fallback(chunk, batch_size)
+            completed += len(chunk)
+            if completed % 50 == 0 or completed == len(jobs):
+                logger.info("Classification progress: %d/%d", completed, len(jobs))
 
-                async with lock:
-                    completed += len(chunk)
-                    if completed % 50 == 0 or completed == len(jobs):
-                        logger.info("Classification progress: %d/%d", completed, len(jobs))
-
-                return [
-                    (start_index + offset, category, reason, raw_output)
-                    for offset, (category, reason, raw_output) in enumerate(chunk_results)
-                ]
+            return [
+                (start_index + offset, category, reason, raw_output)
+                for offset, (category, reason, raw_output) in enumerate(chunk_results)
+            ]
 
         tasks = [
             classify_chunk(start_index, jobs[start_index : start_index + batch_size])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -113,13 +114,14 @@ async def test_run_classify_step_multi_batch_over_commit_size():
     )
     mock_update_result = MagicMock()
     # One update per batch, not one per row: _apply_batch_classifications now
-    # issues a single multi-row UPDATE ... FROM (VALUES ...).
+    # issues a single multi-row UPDATE ... FROM (VALUES ...). The second batch
+    # is fetched before the first is written, so the two groups overlap.
     mock_db.execute.side_effect = [
         mock_total_result,
         MagicMock(),  # parked-job count
         mock_batch_result_1,
-        mock_update_result,
         mock_batch_result_2,
+        mock_update_result,
         mock_update_result,
     ]
     mock_db.commit = AsyncMock()
@@ -145,7 +147,7 @@ async def test_run_classify_step_multi_batch_over_commit_size():
     assert result == ClassifyStepResult(success_count=4, error_count=0, processed_count=4)
     assert mock_db.commit.call_count == 2
     first_query = str(mock_db.execute.await_args_list[2].args[0])
-    second_query = str(mock_db.execute.await_args_list[4].args[0])
+    second_query = str(mock_db.execute.await_args_list[3].args[0])
     assert "jobs.posted_at DESC NULLS LAST, jobs.id DESC" in first_query
     assert "jobs.posted_at <" in second_query
     assert "jobs.posted_at IS NULL" in second_query
@@ -171,8 +173,8 @@ async def test_run_classify_step_honors_configured_commit_size():
         total_result,
         MagicMock(),  # parked-job count
         first_batch,
+        second_batch,  # prefetched while the first batch classifies
         update_results[0],
-        second_batch,
         update_results[1],
     ]
     mock_db.commit = AsyncMock()
@@ -283,8 +285,8 @@ async def test_run_classify_step_exhausted_rows_after_exclusion():
         mock_total_result,
         MagicMock(),  # parked-job count
         mock_batch_result,
+        mock_empty_result,  # prefetch of the next group finds nothing
         MagicMock(),  # classification_failures increment for the two rejections
-        mock_empty_result,
     ]
     mock_db.commit = AsyncMock()
     mock_db.expunge_all = MagicMock()
@@ -440,3 +442,105 @@ async def test_parked_jobs_are_logged(caplog):
     assert "Skipping 7 uncategorized job(s) the LLM rejected 3 times" in caplog.text
     parked_sql = _sql(mock_db.execute.call_args_list[1].args[0])
     assert "jobs.classification_failures >=" in parked_sql
+
+
+class _GatedClassifier:
+    """Classifier whose groups finish only when the test releases them."""
+
+    def __init__(self):
+        self.started: list[str] = []
+        self.release: dict[str, asyncio.Event] = {}
+        self.two_started = asyncio.Event()
+
+    async def classify_batch_with_reasons(self, inputs):
+        first_title = inputs[0][0]
+        self.started.append(first_title)
+        if len(self.started) == 2:
+            self.two_started.set()
+        gate = self.release.setdefault(first_title, asyncio.Event())
+        await gate.wait()
+        return [("software_engineering", "ok")] * len(inputs)
+
+
+def _rows(*ids):
+    return [MagicMock(id=i, title=f"Job {i}", description_text="d", posted_at=None) for i in ids]
+
+
+@pytest.mark.asyncio
+async def test_next_group_starts_classifying_before_the_current_one_finishes():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=4)
+    first, second = MagicMock(), MagicMock()
+    first.all = MagicMock(return_value=_rows(1, 2))
+    second.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [total, MagicMock(), first, second, MagicMock(), MagicMock()]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+    classifier = _GatedClassifier()
+
+    step = asyncio.create_task(run_classify_step(db=mock_db, classifier=classifier, commit_batch_size=2))
+    await asyncio.wait_for(classifier.two_started.wait(), timeout=5)
+
+    # Group 1 is still classifying, and group 2 has already started.
+    assert classifier.started == ["Job 1", "Job 3"]
+    mock_db.commit.assert_not_called()
+
+    classifier.release["Job 3"].set()
+    classifier.release["Job 1"].set()
+    result = await asyncio.wait_for(step, timeout=5)
+
+    assert result == ClassifyStepResult(success_count=4, error_count=0, processed_count=4)
+    assert mock_db.commit.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failing_group_cancels_the_prefetched_one():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=4)
+    first, second = MagicMock(), MagicMock()
+    first.all = MagicMock(return_value=_rows(1, 2))
+    second.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [total, MagicMock(), first, second]
+    mock_db.commit = AsyncMock()
+    cancelled: list[str] = []
+
+    class _Classifier:
+        async def classify_batch_with_reasons(self, inputs):
+            if inputs[0][0] == "Job 1":
+                await asyncio.sleep(0)
+                raise RuntimeError("llm down")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(inputs[0][0])
+                raise
+            raise AssertionError("unreachable")
+
+    with pytest.raises(RuntimeError, match="llm down"):
+        await asyncio.wait_for(run_classify_step(db=mock_db, classifier=_Classifier(), commit_batch_size=2), timeout=5)
+
+    assert cancelled == ["Job 3"]
+    mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_cancels_the_prefetched_group():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=4)
+    first, second = MagicMock(), MagicMock()
+    first.all = MagicMock(return_value=_rows(1, 2))
+    second.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [total, MagicMock(), first, second, MagicMock()]
+    mock_db.commit = AsyncMock(side_effect=RuntimeError("db gone"))
+    classifier = _GatedClassifier()
+    classifier.release["Job 1"] = asyncio.Event()
+    classifier.release["Job 1"].set()
+
+    with pytest.raises(RuntimeError, match="db gone"):
+        await asyncio.wait_for(run_classify_step(db=mock_db, classifier=classifier, commit_batch_size=2), timeout=5)
+
+    assert classifier.started == ["Job 1", "Job 3"]
+    assert not classifier.release["Job 3"].is_set()  # group 2 never finished: it was cancelled

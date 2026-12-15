@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -247,3 +248,88 @@ async def test_empty_batch_reply_retries_every_job_individually(monkeypatch):
 
     assert individual_jobs == jobs
     assert result == [("software_engineering", "ok"), ("finance", "ok")]
+
+
+def _bare_classifier(*, batch_size: int, max_concurrent: int):
+    classifier = classifier_mod.JobClassifier.__new__(classifier_mod.JobClassifier)
+    classifier._semaphore = None
+    return classifier, SimpleNamespace(batch_size=batch_size, max_concurrent=max_concurrent)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_batch_calls_share_the_request_limit(monkeypatch):
+    """Two groups classifying at once still keep at most max_concurrent requests in flight."""
+    classifier, client = _bare_classifier(batch_size=2, max_concurrent=3)
+    running = 0
+    peak = 0
+
+    async def _batch(jobs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        running -= 1
+        return [("finance", "ok", "raw")] * len(jobs)
+
+    client.classify_prompt_batch_with_reasons = _batch
+    monkeypatch.setattr(classifier, "_client", client, raising=False)
+    jobs = [(f"Job {i}", "") for i in range(20)]
+
+    first, second = await asyncio.gather(
+        classifier.classify_batch_with_reasons(jobs), classifier.classify_batch_with_reasons(jobs)
+    )
+
+    assert first == second == [("finance", "ok")] * 20
+    assert peak == 3
+
+
+@pytest.mark.asyncio
+async def test_individual_fallback_spreads_over_free_slots(monkeypatch):
+    classifier, client = _bare_classifier(batch_size=8, max_concurrent=4)
+    monkeypatch.setattr(classifier, "_client", client, raising=False)
+    running = 0
+    peak = 0
+
+    async def _one(title, _description):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return "finance", "ok", title
+
+    monkeypatch.setattr(classifier, "_classify_job_with_reason", _one)
+
+    results = await classifier.classify_batch_individually_with_reasons([(f"Job {i}", "") for i in range(8)])
+
+    assert [raw for _category, _reason, raw in results] == [f"Job {i}" for i in range(8)]
+    assert peak == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["raises", "unparseable"])
+async def test_fallback_does_not_deadlock_with_a_single_request_slot(monkeypatch, failure):
+    """The batch request's slot is released before its per-job fallback takes slots."""
+    classifier, client = _bare_classifier(batch_size=4, max_concurrent=1)
+
+    async def _batch(jobs):
+        if failure == "raises":
+            raise RuntimeError("upstream 500")
+        return [(None, "invalid_json", "not json")] * len(jobs)
+
+    client.classify_prompt_batch_with_reasons = _batch
+    monkeypatch.setattr(classifier, "_client", client, raising=False)
+
+    async def _one(title, _description):
+        return "finance", "ok", title
+
+    monkeypatch.setattr(classifier, "_classify_job_with_reason", _one)
+    jobs = [(f"Job {i}", "") for i in range(8)]
+
+    first, second = await asyncio.wait_for(
+        asyncio.gather(classifier.classify_batch_with_reasons(jobs), classifier.classify_batch_with_reasons(jobs)),
+        timeout=5,
+    )
+
+    assert first == second == [("finance", "ok")] * 8
