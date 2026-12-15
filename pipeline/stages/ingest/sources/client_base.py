@@ -35,10 +35,51 @@ class PartialJobList(list[JobSchema]):
     """
 
 
-class DetailResults(list[tuple[_Item, Any]]):
-    """Successful ``(item, detail)`` pairs plus the count of failed detail requests."""
+class ListedJobs(list[JobSchema]):
+    """A board's fetched jobs plus postings it listed but has no fresh detail for.
 
-    failed: int = 0
+    ``unchanged_posting_ids`` are postings whose listing matched the stored
+    job, so their detail request was skipped. ``failed_posting_ids`` are
+    postings whose detail request failed. Both are still listed, so the
+    reconciler keeps their stored snapshot entries as they are; postings no
+    longer listed are struck as usual. The board is partial while any failed
+    posting has no stored entry to keep (see ``board_processing``).
+    """
+
+    def __init__(
+        self,
+        jobs: list[JobSchema],
+        *,
+        unchanged_posting_ids: frozenset[str] = frozenset(),
+        failed_posting_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(jobs)
+        self.unchanged_posting_ids = unchanged_posting_ids
+        self.failed_posting_ids = failed_posting_ids
+
+
+def is_partial(jobs: list[JobSchema]) -> bool:
+    """Whether some of a board's postings are missing because their detail requests failed."""
+    return isinstance(jobs, PartialJobList) or (isinstance(jobs, ListedJobs) and bool(jobs.failed_posting_ids))
+
+
+def unchanged_posting_ids(jobs: list[JobSchema]) -> frozenset[str]:
+    """Postings the board listed but whose detail request was skipped (see :class:`ListedJobs`)."""
+    return jobs.unchanged_posting_ids if isinstance(jobs, ListedJobs) else frozenset()
+
+
+def failed_posting_ids(jobs: list[JobSchema]) -> frozenset[str]:
+    """Postings the board listed but whose detail request failed (see :class:`ListedJobs`)."""
+    return jobs.failed_posting_ids if isinstance(jobs, ListedJobs) else frozenset()
+
+
+class DetailResults(list[tuple[_Item, Any]]):
+    """Successful ``(item, detail)`` pairs plus the failed detail requests' items."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = 0
+        self.failed_items: list[_Item] = []
 
 
 class PipelineATSClient(BaseATSClient):
@@ -83,10 +124,12 @@ class PipelineATSClient(BaseATSClient):
                     if exc.response.status_code in _GONE_STATUSES:
                         continue
                     results.failed += 1
+                    results.failed_items.append(items[index])
                     last_error = exc
                     logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
                 except Exception as exc:  # noqa: BLE001  # counted like an HTTP error
                     results.failed += 1
+                    results.failed_items.append(items[index])
                     last_error = exc
                     logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
         finally:

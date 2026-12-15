@@ -146,3 +146,28 @@ def test_empty_board_has_a_stable_sha256_snapshot() -> None:
     assert first == second
     assert first.job_count == 0
     assert len(first.board_hash) == 64
+
+
+def test_kept_entries_hash_like_the_unchanged_jobs_they_stand_for() -> None:
+    from pipeline.domain.board_snapshot import with_kept_entries
+
+    jobs = [_job(apply_url=f"https://example.com/jobs/{n}", title=f"Intern {n}") for n in range(5)]
+    full = build_board_snapshot(jobs)
+    fetched = build_board_snapshot(jobs[:2])
+    kept = {fingerprint_for(job): full.manifest[fingerprint_for(job)] for job in jobs[2:]}
+
+    merged = with_kept_entries(fetched, kept)
+
+    assert merged.board_hash == full.board_hash
+    assert merged.manifest == full.manifest
+    assert merged.jobs_by_fingerprint == fetched.jobs_by_fingerprint
+    assert with_kept_entries(fetched, {}) is fetched
+
+
+def test_a_fetched_job_wins_over_a_kept_entry() -> None:
+    from pipeline.domain.board_snapshot import with_kept_entries
+
+    job = _job()
+    fetched = build_board_snapshot([job])
+    merged = with_kept_entries(fetched, {fingerprint_for(job): "stale"})
+    assert merged.manifest == fetched.manifest

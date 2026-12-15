@@ -19,7 +19,7 @@ from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
 from pipeline.infra.pipeline_config import get_config
 from pipeline.stages.ingest.fetch_one import SlugFetchError, fetch_one
-from pipeline.stages.ingest.sources.client_base import PartialJobList
+from pipeline.stages.ingest.sources.client_base import failed_posting_ids, is_partial, unchanged_posting_ids
 from pipeline.stages.ingest.slug_cooldown import (
     load_slug_404_cache,
     partition_cooldown_slugs,
@@ -38,6 +38,12 @@ class BoardFetchResult:
     # Some postings are missing because their detail requests failed (not
     # because they closed): upsert what is here, deactivate nothing.
     partial: bool = False
+    # Postings listed but not fetched again because the stored job is
+    # unchanged (see ``ListedJobs``); their stored snapshot entries are kept.
+    unchanged_posting_ids: frozenset[str] = frozenset()
+    # Postings listed but whose detail request failed: like unchanged ones,
+    # their stored snapshot entries are kept (see ``board_processing``).
+    failed_posting_ids: frozenset[str] = frozenset()
 
 
 #: Above this share of a source's boards failing transiently, the provider is
@@ -267,13 +273,15 @@ async def fetch_source_jobs_streamed(
                 deferred_confirmed.append(error)
                 return None
             stats.record_error(error.get("error_type", "unknown"))
-        stats.jobs_fetched += len(source_jobs)
+        stats.jobs_fetched += len(source_jobs) + len(unchanged_posting_ids(source_jobs))
         return BoardFetchResult(
             source=source_name.lower(),
             slug=slug,
             jobs=source_jobs,
             error=error,
-            partial=isinstance(source_jobs, PartialJobList),
+            partial=is_partial(source_jobs),
+            unchanged_posting_ids=unchanged_posting_ids(source_jobs),
+            failed_posting_ids=failed_posting_ids(source_jobs),
         )
 
     try:

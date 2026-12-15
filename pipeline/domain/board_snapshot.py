@@ -117,3 +117,22 @@ def build_board_snapshot(jobs: Iterable[JobSchema]) -> BoardSnapshot:
         manifest=manifest,
         jobs_by_fingerprint=jobs_by_fingerprint,
     )
+
+
+def with_kept_entries(snapshot: BoardSnapshot, kept: dict[str, str]) -> BoardSnapshot:
+    """Add stored manifest entries for postings the fetch listed but did not fetch again.
+
+    ``kept`` maps fingerprint to the stored content hash. A kept entry hashes
+    exactly as it would if the posting had been fetched and found unchanged,
+    so an unchanged board still takes the zero-write path. A fetched job wins
+    over a kept entry for the same fingerprint.
+    """
+    if not kept:
+        return snapshot
+    merged = {**kept, **snapshot.manifest}
+    manifest = {fingerprint: merged[fingerprint] for fingerprint in sorted(merged)}
+    return BoardSnapshot(
+        board_hash=hashlib.sha256(canonical_json(manifest)).hexdigest(),
+        manifest=manifest,
+        jobs_by_fingerprint=snapshot.jobs_by_fingerprint,
+    )

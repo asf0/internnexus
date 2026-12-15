@@ -277,7 +277,7 @@ services:
         cap_drop:
             - ALL
         command: ["internnexus-pipeline"]
-        mem_limit: ${PIPELINE_MEMORY_LIMIT:-1g}
+        mem_limit: ${PIPELINE_MEMORY_LIMIT:-3g}
         cpus: ${PIPELINE_CPU_LIMIT:-2.0}
         environment:
             <<: [*db-env, *ai-env]
