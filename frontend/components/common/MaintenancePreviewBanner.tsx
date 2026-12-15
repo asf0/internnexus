@@ -75,7 +75,9 @@ export function MaintenancePreviewBanner() {
       className="sticky top-0 z-[200] border-b border-red-300 bg-red-50 px-4 py-2 text-center text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
     >
       <strong>Maintenance mode is on.</strong> Only admins can see the site.{' '}
-      <Link href="/admin/maintenance" className="font-medium underline">
+      {/* No prefetch: it would render the admin layout (session and admin
+          checks against the backend) on every public page view. */}
+      <Link href="/admin/maintenance" prefetch={false} className="font-medium underline">
         Manage
       </Link>
     </div>

@@ -233,7 +233,9 @@ Minimum security expectations:
   (`maintenance_state`). While on, the frontend proxy (`frontend/proxy.ts`) is the
   only HTTP gate: non-admins get `/maintenance` with `503` + `Retry-After` on
   pages and a `503 MAINTENANCE` JSON body on `/api/*`; signed-in admins (checked
-  against the backend's `GET /admin/me`, cached 60 s per token, fail closed) see
+  against the backend's `GET /admin/me` with the visitor's IP forwarded, cached
+  60 s per token; if the backend can't answer, the last answer is reused for up
+  to 10 min, otherwise it fails closed) see
   the normal site with `Cache-Control: private, no-store` and a banner. `/admin`,
   `/api/auth`, `/api/health` and `/api/internal` are never gated. MCP tools refuse
   to run. The backend does not gate HTTP itself: in production it is reachable

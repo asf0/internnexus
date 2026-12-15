@@ -22,13 +22,32 @@ export default async function AdminBoardsPage({
   }
 
   const params = normalizeSearchParams(await searchParams);
-  const stats = await fetchAdminData('/admin/boards/stats', BoardStatsSchema);
-  const knownSources = new Set(stats?.sources.map((source) => source.source) ?? []);
+  // Stats only vet the source in the URL, so fetch both at once assuming it is
+  // valid; refetch in the rare case it wasn't.
+  const assumed = boardsFilters(params, null);
+  const [stats, assumedBoards] = await Promise.all([
+    fetchAdminData('/admin/boards/stats', BoardStatsSchema),
+    fetchBoards(assumed),
+  ]);
+  const filters = boardsFilters(params, stats?.sources.map((source) => source.source) ?? []);
+  const boards =
+    boardsQuery(filters) === boardsQuery(assumed) ? assumedBoards : await fetchBoards(filters);
 
-  // Only pass values the backend accepts; anything else falls back to the default.
-  const filters: BoardsFilters = {
+  return <BoardsClient stats={stats} boards={boards} filters={filters} pageSize={PAGE_SIZE} />;
+}
+
+type Params = ReturnType<typeof normalizeSearchParams>;
+
+/**
+ * URL params to filters. Only values the backend accepts survive; anything
+ * else falls back to the default. With `knownSources` null the source goes
+ * unchecked.
+ */
+function boardsFilters(params: Params, knownSources: string[] | null): BoardsFilters {
+  return {
     search: (params.search ?? '').trim(),
-    source: params.source && knownSources.has(params.source) ? params.source : '',
+    source:
+      params.source && (!knownSources || knownSources.includes(params.source)) ? params.source : '',
     minDays: UNVERIFIED_OPTIONS.some((option) => option.value === params.min_days)
       ? (params.min_days ?? '')
       : '',
@@ -39,7 +58,9 @@ export default async function AdminBoardsPage({
     sortOrder: params.sort_order === 'desc' ? 'desc' : 'asc',
     page: parsePageParam(params.page),
   };
+}
 
+function boardsQuery(filters: BoardsFilters): string {
   const query = new URLSearchParams({
     page: String(filters.page),
     page_size: String(PAGE_SIZE),
@@ -49,11 +70,12 @@ export default async function AdminBoardsPage({
   if (filters.search) query.set('search', filters.search);
   if (filters.source) query.set('source', filters.source);
   if (filters.minDays) query.set('min_days_unverified', filters.minDays);
+  return query.toString();
+}
 
-  const boards = await fetchAdminData(
-    `/admin/boards?${query.toString()}`,
+function fetchBoards(filters: BoardsFilters) {
+  return fetchAdminData(
+    `/admin/boards?${boardsQuery(filters)}`,
     PaginatedResponseSchema(AdminBoardSchema)
   );
-
-  return <BoardsClient stats={stats} boards={boards} filters={filters} pageSize={PAGE_SIZE} />;
 }

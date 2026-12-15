@@ -19,11 +19,14 @@ export default async function AdminLayout({ children }: { readonly children: Rea
     redirect('/?auth=required&callbackUrl=/admin');
   }
 
-  const access = await verifyAdminAccess();
-  // Read straight from the admin API (uncached) so the banner flips as soon
-  // as the toggle's router.refresh() re-renders this layout.
-  const maintenance =
-    access === 'admin' ? await fetchAdminData('/admin/maintenance', MaintenanceStatusSchema) : null;
+  // Both run at once: for a non-admin the maintenance read just fails (403)
+  // and is ignored. Read straight from the admin API (uncached) so the banner
+  // flips as soon as the toggle's router.refresh() re-renders this layout.
+  const [access, maintenanceStatus] = await Promise.all([
+    verifyAdminAccess(),
+    fetchAdminData('/admin/maintenance', MaintenanceStatusSchema),
+  ]);
+  const maintenance = access === 'admin' ? maintenanceStatus : null;
 
   return (
     <AdminLayoutClient

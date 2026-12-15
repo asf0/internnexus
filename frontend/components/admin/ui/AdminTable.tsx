@@ -3,6 +3,7 @@
 import { Fragment, ReactNode, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Key } from 'react';
 import Link from 'next/link';
+import { useAdminLinkNavigate, useAdminNavigation } from './AdminNavigation';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown } from 'lucide-react';
 import { LoadingSpinner } from '@/components/ui';
 import Pagination from '@/components/ui/Pagination';
@@ -103,7 +104,8 @@ function alignClass(align?: 'left' | 'center' | 'right'): string {
   }
 }
 
-type TableViewport = 'mobile' | 'tablet' | 'desktop';
+/** 'unknown' only on the server and during hydration, before matchMedia can be read. */
+type TableViewport = 'mobile' | 'tablet' | 'desktop' | 'unknown';
 
 function getTableViewport(): TableViewport {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'desktop';
@@ -160,6 +162,7 @@ function HeaderLabel<T>({
   readonly column: AdminColumn<T>;
   readonly sort?: AdminSort;
 }) {
+  const linkNavigate = useAdminLinkNavigate();
   if (!sort || !column.sortKey) return <>{column.title}</>;
   const active = sort.by === column.sortKey;
   const nextOrder: AdminSortOrder = active
@@ -168,10 +171,12 @@ function HeaderLabel<T>({
       : 'asc'
     : (sort.defaultOrder ?? 'desc');
   const Icon = active ? (sort.order === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
+  const href = sort.buildSortUrl(column.sortKey, nextOrder);
   return (
     <Link
-      href={sort.buildSortUrl(column.sortKey, nextOrder)}
+      href={href}
       scroll={false}
+      onNavigate={linkNavigate?.(href)}
       className={`hover:text-foreground inline-flex items-center gap-1 ${active ? 'text-foreground' : ''}`}
     >
       {column.title}
@@ -194,6 +199,7 @@ const paginationButtonClass =
   'border-border bg-surface text-foreground-secondary hover:bg-surface-subtle rounded-lg border px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50';
 
 function AdminTablePagination({ pagination }: { readonly pagination?: AdminPagination | false }) {
+  const linkNavigate = useAdminLinkNavigate();
   if (!pagination) return null;
   const currentPage = pagination.current || 1;
   const pageSize = pagination.pageSize || 20;
@@ -207,6 +213,7 @@ function AdminTablePagination({ pagination }: { readonly pagination?: AdminPagin
           currentPage={currentPage}
           totalPages={totalPages}
           buildPageUrl={pagination.buildPageUrl}
+          linkOnNavigate={linkNavigate && ((href) => linkNavigate(href, { scroll: true }))}
           totalItems={total}
           pageSize={pageSize}
         />
@@ -254,12 +261,24 @@ export function AdminTable<T>({
   className = '',
   onRow,
 }: AdminTableProps<T>) {
+  // A filter, sort or page change still loading on the server.
+  const reloading = useAdminNavigation()?.pending ?? false;
   const [expandedRowKeys, setExpandedRowKeys] = useState<Set<Key>>(() => new Set());
   const viewport = useSyncExternalStore(
     subscribeToTableViewport,
     getTableViewport,
-    () => 'desktop'
+    () => 'unknown'
   );
+  // Rows arrive in the server HTML, before JavaScript can tell the width. Until
+  // then all three layouts render and CSS shows the one that fits; afterwards
+  // only the matching one stays, in the same wrapper element, so React keeps
+  // its DOM (no flash, and focus survives hydration). Tailwind's max-[N] is
+  // width < N, the exact complement of min-[N] and of matchMedia(min-width: N),
+  // so the CSS ranges and getTableViewport agree at every width.
+  const shows = (mode: Exclude<TableViewport, 'unknown'>) =>
+    viewport === mode || viewport === 'unknown';
+  const untilHydrated = (breakpointClass: string) =>
+    viewport === 'unknown' ? breakpointClass : '';
 
   const allKeys = useMemo(
     () => dataSource.map((row) => getRowKey(row, rowKey)),
@@ -313,8 +332,10 @@ export function AdminTable<T>({
       } ${className}`}
     >
       {/* Phones use stacked records so row actions and status never leave the viewport. */}
-      {viewport === 'mobile' && (
-        <div className={`space-y-3 ${bordered ? '' : 'p-3'}`}>
+      {shows('mobile') && (
+        <div
+          className={`space-y-3 ${bordered ? '' : 'p-3'} ${untilHydrated('min-[768px]:hidden')}`}
+        >
           {rowSelection && dataSource.length > 0 && (
             <label className="text-foreground-secondary flex items-center gap-2 text-sm">
               <input
@@ -381,8 +402,13 @@ export function AdminTable<T>({
       )}
 
       {/* Tablets show priority columns and reveal secondary detail in-place. */}
-      {viewport === 'tablet' && (
-        <div className={`w-full overflow-x-hidden overflow-y-auto ${frameClass}`} style={bodyStyle}>
+      {shows('tablet') && (
+        <div
+          className={`w-full overflow-x-hidden overflow-y-auto ${frameClass} ${untilHydrated(
+            'max-[768px]:hidden min-[1200px]:hidden'
+          )}`}
+          style={bodyStyle}
+        >
           <table className="w-full table-fixed border-collapse text-sm">
             <thead className="bg-surface-subtle dark:bg-surface-header">
               <tr>
@@ -494,9 +520,9 @@ export function AdminTable<T>({
       )}
 
       {/* Wide screens retain the complete data table without imposing a page-wide minimum width. */}
-      {viewport === 'desktop' && (
+      {shows('desktop') && (
         <div
-          className={`w-full overflow-y-auto ${frameClass} ${scroll?.x ? 'overflow-x-auto' : 'overflow-x-hidden'}`}
+          className={`w-full overflow-y-auto ${frameClass} ${scroll?.x ? 'overflow-x-auto' : 'overflow-x-hidden'} ${untilHydrated('max-[1200px]:hidden')}`}
           style={bodyStyle}
         >
           <table
@@ -589,8 +615,12 @@ export function AdminTable<T>({
         </div>
       )}
 
-      {loading && (
-        <div className="bg-surface/70 absolute inset-0 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+      {(loading || reloading) && (
+        <div
+          className={`bg-surface/70 absolute inset-0 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm ${
+            loading ? '' : 'animate-delayed-fade-in pointer-events-none'
+          }`}
+        >
           <LoadingSpinner size="lg" />
         </div>
       )}

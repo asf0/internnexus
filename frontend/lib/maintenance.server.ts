@@ -112,24 +112,45 @@ export function isMaintenanceExemptPath(pathname: string): boolean {
 export const MAINTENANCE_PREVIEW_COOKIE = 'inx_maintenance_preview';
 
 const ADMIN_CHECK_TTL_MS = 60_000;
+/** How long a known answer may stand in when the backend can't be asked. */
+const ADMIN_CHECK_STALE_MS = 10 * 60_000;
 const ADMIN_CHECK_MAX_ENTRIES = 200;
 const adminChecks = new Map<string, { readonly at: number; readonly isAdmin: boolean }>();
 
 /**
  * Whether a backend token belongs to an admin, via the backend's GET /admin/me.
  * Only consulted while maintenance mode is on. Answers are cached per token for
- * a minute; errors fail closed (not an admin) and are not cached.
+ * a minute.
+ *
+ * Pass the visitor's forwarding headers (`forwardHeadersFrom`): the backend
+ * rate-limits per client IP, and without them every visitor's check shares
+ * this container's one bucket, so a busy minute would lock admins out.
+ *
+ * When the backend can't answer (429, 5xx, network), the token's last answer
+ * is reused for up to ten minutes after it was given; with none, the check
+ * fails closed (not an admin). Failures are never cached. A 429 counts: with
+ * the IP forwarded, only the visitor's own requests can exhaust the limit, so
+ * the most a revoked admin gains is ten more minutes of the maintenance
+ * preview of the public site.
  */
-export async function isAdminToken(token: string): Promise<boolean> {
+export async function isAdminToken(
+  token: string,
+  forwardHeaders: Readonly<Record<string, string>> = {}
+): Promise<boolean> {
   const now = Date.now();
   const hit = adminChecks.get(token);
   if (hit && now - hit.at < ADMIN_CHECK_TTL_MS) return hit.isAdmin;
+  const fallback = hit && now - hit.at < ADMIN_CHECK_STALE_MS ? hit.isAdmin : false;
 
   let isAdmin: boolean;
   try {
+    // Headers, not an object spread: set() replaces any forwarded
+    // authorization whatever its case, so only the visitor's token is sent.
+    const headers = new Headers(forwardHeaders);
+    headers.set('Authorization', `Bearer ${token}`);
     const response = await fetch(`${BACKEND_URL}/admin/me`, {
       cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (response.ok) {
@@ -137,10 +158,10 @@ export async function isAdminToken(token: string): Promise<boolean> {
     } else if (response.status === 401 || response.status === 403) {
       isAdmin = false;
     } else {
-      return false;
+      return fallback;
     }
   } catch {
-    return false;
+    return fallback;
   }
 
   adminChecks.delete(token);

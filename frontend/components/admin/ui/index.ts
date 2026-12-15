@@ -1,6 +1,11 @@
 export { AdminAvatar } from './AdminAvatar';
 export { AdminCard } from './AdminCard';
 export { AdminDropdown, type AdminDropdownItem } from './AdminDropdown';
+export {
+  AdminNavigationProvider,
+  useAdminLinkNavigate,
+  useAdminNavigation,
+} from './AdminNavigation';
 export { AdminMenu, type AdminMenuItem, type AdminMenuSection } from './AdminMenu';
 export { AdminPopconfirm } from './AdminPopconfirm';
 export { AdminResult } from './AdminResult';

@@ -1,6 +1,7 @@
 import { auth } from '@/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { readBackendToken } from '@/lib/backend-token';
+import { forwardHeadersFrom } from '@/lib/client-forward-headers';
 import {
   adminSignInPath,
   getMaintenanceStatus,
@@ -100,7 +101,7 @@ async function requestIsFromAdmin(req: NextRequest, isLoggedIn: boolean): Promis
   const authSecret = process.env.AUTH_SECRET;
   if (!isLoggedIn || !authSecret) return false;
   const token = await readBackendToken((name) => req.cookies.get(name)?.value, authSecret);
-  return token.ok && (await isAdminToken(token.token));
+  return token.ok && (await isAdminToken(token.token, forwardHeadersFrom(req.headers)));
 }
 
 function escapeHtml(text: string): string {
