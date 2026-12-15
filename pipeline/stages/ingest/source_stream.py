@@ -11,6 +11,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 
 from pipeline.domain import JobSchema
@@ -21,8 +22,7 @@ from pipeline.stages.ingest.sources.client_base import PartialJobList
 from pipeline.stages.ingest.slug_cooldown import (
     load_slug_404_cache,
     partition_cooldown_slugs,
-    prune_slug_404_cache,
-    save_slug_404_cache,
+    save_source_404_cache,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,35 @@ class BoardFetchResult:
     # Some postings are missing because their detail requests failed (not
     # because they closed): upsert what is here, deactivate nothing.
     partial: bool = False
+
+
+#: Above this share of a source's boards failing transiently, the provider is
+#: down or blocking us and a second pass is skipped (2026-12-15 Greenhouse: 21%).
+SECOND_PASS_MAX_FAILED_RATIO = 0.5
+
+
+def _skipped_retry_error(source_name: str, slug: str, run_id: str | None) -> SlugFetchError:
+    return {
+        "step": "ingest",
+        "source": source_name.lower(),
+        "slug": slug,
+        "run_id": run_id,
+        "error_type": "http_error",
+        "status_code": None,
+        "message": "transient failure; second pass skipped because most of the source failed",
+    }
+
+
+def is_transient_fetch_error(error: SlugFetchError) -> bool:
+    """A failure worth retrying later in the run: a rate limit, a 5xx, or a transport error.
+
+    Other exceptions (e.g. a board whose payload fails to normalize) would
+    fail the same way again, so they are not retried.
+    """
+    if error.get("error_type") == "transport_error":
+        return True
+    status = error.get("status_code")
+    return error.get("error_type") == "http_error" and isinstance(status, int) and (status == 429 or status >= 500)
 
 
 def log_suppressed_slugs(
@@ -173,60 +202,120 @@ async def fetch_source_jobs_streamed(
     fresh_404_count = 0
     deferred_confirmed: list[SlugFetchError] = []
 
-    # Sliding window, not fixed chunks: a fixed chunk waits for its slowest
-    # board, so one large board (e.g. thousands of SmartRecruiters postings,
-    # each a detail request) idled every other fetch slot for minutes. Boards
-    # scheduled plus boards finished but not yet yielded never exceed
-    # ``chunk_size`` (plus the one board the consumer is ingesting), which
-    # bounds memory; ``api_fetch_concurrency`` still caps live requests. A slot
-    # is refilled just before each yield so fetching overlaps the consumer's
-    # database writes. Results are yielded in completion order.
-    window = max(1, chunk_size)
-    slug_order = {slug: index for index, slug in enumerate(active_slugs)}
-    pending_slugs = iter(active_slugs)
-    in_flight: dict[asyncio.Task[tuple[list[JobSchema], SlugFetchError | None]], str] = {}
+    async def _fetch_window(
+        window_slugs: list[str],
+    ) -> AsyncGenerator[tuple[str, list[JobSchema], SlugFetchError | None], None]:
+        """Fetch ``window_slugs`` in a sliding window, yielding results in completion order.
 
-    def _refill(held: int) -> None:
-        """Schedule slugs until in-flight plus ``held`` unyielded results fill the window."""
-        while len(in_flight) + held < window:
-            slug = next(pending_slugs, None)
-            if slug is None:
-                return
-            in_flight[asyncio.create_task(_fetch_one(slug))] = slug
+        Sliding window, not fixed chunks: a fixed chunk waits for its slowest
+        board, so one large board (e.g. thousands of SmartRecruiters postings,
+        each a detail request) idled every other fetch slot for minutes. Boards
+        scheduled plus boards finished but not yet yielded never exceed
+        ``chunk_size`` (plus the one board the consumer is ingesting), which
+        bounds memory; ``api_fetch_concurrency`` still caps live requests. A
+        slot is refilled just before each yield so fetching overlaps the
+        consumer's database writes.
+        """
+        window = max(1, chunk_size)
+        slug_order = {slug: index for index, slug in enumerate(window_slugs)}
+        pending_slugs = iter(window_slugs)
+        in_flight: dict[asyncio.Task[tuple[list[JobSchema], SlugFetchError | None]], str] = {}
 
-    try:
-        _refill(0)
-        while in_flight:
-            done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
-            finished = sorted(((in_flight.pop(task), task) for task in done), key=lambda item: slug_order[item[0]])
-            for position, (slug, task) in enumerate(finished):
-                _refill(len(finished) - position - 1)
-                source_jobs, error = task.result()
-                if error is not None:
-                    fetch_errors.append(error)
-                    if error.get("status_code") == 404:
-                        fresh_404_count += 1
-                    if error.get("error_type") == "http_404_confirmed":
-                        deferred_confirmed.append(error)
-                        continue
-                    stats.record_error(error.get("error_type", "unknown"))
-                stats.jobs_fetched += len(source_jobs)
-                yield BoardFetchResult(
-                    source=source_name.lower(),
-                    slug=slug,
-                    jobs=source_jobs,
-                    error=error,
-                    partial=isinstance(source_jobs, PartialJobList),
-                )
-            del finished
-    finally:
-        # On an error or a closed generator, cancel what hasn't started. A fetch
-        # already running in a worker thread can't be interrupted; it finishes
-        # (or fails on a closed client) on its own and its result is dropped.
-        for task in in_flight:
-            task.cancel()
-        if in_flight:
-            await asyncio.gather(*in_flight, return_exceptions=True)
+        def _refill(held: int) -> None:
+            """Schedule slugs until in-flight plus ``held`` unyielded results fill the window."""
+            while len(in_flight) + held < window:
+                slug = next(pending_slugs, None)
+                if slug is None:
+                    return
+                in_flight[asyncio.create_task(_fetch_one(slug))] = slug
+
+        try:
+            _refill(0)
+            while in_flight:
+                done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+                finished = sorted(((in_flight.pop(task), task) for task in done), key=lambda item: slug_order[item[0]])
+                for position, (slug, task) in enumerate(finished):
+                    _refill(len(finished) - position - 1)
+                    source_jobs, error = task.result()
+                    yield slug, source_jobs, error
+                del finished
+        finally:
+            # On an error or a closed generator, cancel what hasn't started. A
+            # fetch already running in a worker thread can't be interrupted; it
+            # finishes (or fails on a closed client) on its own and its result
+            # is dropped.
+            for task in in_flight:
+                task.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight, return_exceptions=True)
+
+    def _board_result(slug: str, source_jobs: list[JobSchema], error: SlugFetchError | None) -> BoardFetchResult | None:
+        """Record one final fetch outcome; ``None`` for a 404 retirement held back until the end."""
+        nonlocal fresh_404_count
+        if error is not None:
+            fetch_errors.append(error)
+            if error.get("status_code") == 404:
+                fresh_404_count += 1
+            if error.get("error_type") == "http_404_confirmed":
+                deferred_confirmed.append(error)
+                return None
+            stats.record_error(error.get("error_type", "unknown"))
+        stats.jobs_fetched += len(source_jobs)
+        return BoardFetchResult(
+            source=source_name.lower(),
+            slug=slug,
+            jobs=source_jobs,
+            error=error,
+            partial=isinstance(source_jobs, PartialJobList),
+        )
+
+    # Boards that failed with a rate limit or another transient error are not
+    # reported yet: they get a second pass once every other board is done, when
+    # the provider's rate limit has usually cleared and the client's pacer has
+    # slowed down. Without it, a throttled stretch lost those boards for a run
+    # (1,625 of 7,924 Greenhouse boards on 2026-12-15).
+    second_pass: list[str] = []
+    async with aclosing(_fetch_window(active_slugs)) as results:
+        async for slug, source_jobs, error in results:
+            if error is not None and is_transient_fetch_error(error):
+                second_pass.append(slug)
+                continue
+            board = _board_result(slug, source_jobs, error)
+            if board is not None:
+                yield board
+            del board
+
+    if second_pass and len(second_pass) > len(active_slugs) * SECOND_PASS_MAX_FAILED_RATIO:
+        # Nearly everything failed: the provider is down or blocking us, and a
+        # second pass at a throttled rate could take hours. Report the failures
+        # now; the boards keep their previous snapshots.
+        logger.error(
+            "%s: %d/%d boards failed with rate limits or transient errors; skipping the second pass",
+            source_name,
+            len(second_pass),
+            len(active_slugs),
+        )
+        for slug in second_pass:
+            board = _board_result(slug, [], _skipped_retry_error(source_name, slug, run_id))
+            if board is not None:
+                yield board
+        second_pass = []
+
+    if second_pass:
+        logger.warning(
+            "%s: retrying %d board(s) that failed with rate limits or transient errors",
+            source_name,
+            len(second_pass),
+        )
+        recovered = 0
+        async with aclosing(_fetch_window(second_pass)) as results:
+            async for slug, source_jobs, error in results:
+                recovered += error is None
+                board = _board_result(slug, source_jobs, error)
+                if board is not None:
+                    yield board
+                del board
+        logger.info("%s: second pass recovered %d/%d board(s)", source_name, recovered, len(second_pass))
 
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs
@@ -253,7 +342,6 @@ async def fetch_source_jobs_streamed(
         stats.record_error(error["error_type"])
         yield BoardFetchResult(source=source_name.lower(), slug=error["slug"], jobs=[], error=error)
 
-    slug_404_cache = prune_slug_404_cache(slug_404_cache)
-    save_slug_404_cache(slug_404_cache)
+    save_source_404_cache(source_name.lower(), source_cache)
 
     log_fetch_errors(source_name, fetch_errors, run_id)

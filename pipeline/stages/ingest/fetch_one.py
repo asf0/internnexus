@@ -92,6 +92,18 @@ async def fetch_one(
                 "status_code": status_code,
                 "message": str(exc),
             }
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            # Timeouts and connection failures left after the client's retries:
+            # transient, so the board gets a second pass (see source_stream).
+            return [], {
+                "step": "ingest",
+                "source": source_name.lower(),
+                "slug": slug,
+                "run_id": run_id,
+                "error_type": "transport_error",
+                "status_code": None,
+                "message": str(exc),
+            }
         except Exception as exc:  # noqa: BLE001  # catch-all to record per-slug failure without crashing ingest
             return [], {
                 "step": "ingest",

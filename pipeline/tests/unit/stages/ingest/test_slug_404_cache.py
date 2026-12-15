@@ -17,7 +17,6 @@ from pipeline.stages.ingest.slug_cooldown import (
 from pipeline.stages.ingest.sources import registry as registry_module
 
 
-
 @pytest.fixture
 def temp_dir(tmp_path: Path) -> Path:
     return tmp_path
@@ -57,17 +56,39 @@ def test_load_slug_404_cache_invalid_values_are_ignored(
     assert "invalid" not in result["greenhouse"]
 
 
-def test_slug_cache_prune_removes_expired_entries() -> None:
+def test_slug_cache_prune_removes_entries_past_retention() -> None:
     now = time.time()
+    retention = ingest_core.SLUG_404_RETENTION_SECONDS
     cache = {
         "greenhouse": {
             "active": now + 3600,
-            "expired": now - 1,
+            "expired_recently": now - 3 * 24 * 3600,
+            "confirmed_expired_recently": -(now - 3 * 24 * 3600),
+            "forgotten": now - retention - 1,
         }
     }
     pruned = _prune_slug_404_cache(cache)
-    assert "active" in pruned["greenhouse"]
-    assert "expired" not in pruned["greenhouse"]
+    assert set(pruned["greenhouse"]) == {"active", "expired_recently", "confirmed_expired_recently"}
+
+
+def test_entry_from_a_run_days_ago_still_confirms_the_next_404(temp_dir: Path, monkeypatch) -> None:
+    """Runs are manual and often more than a cooldown apart; confirmation must survive that."""
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
+    expired_two_days_ago = time.time() - 2 * 24 * 3600
+    ingest_core.save_source_404_cache("lever", {"deadco": expired_two_days_ago})
+    # Another source saving in between must not drop lever's entry.
+    ingest_core.save_source_404_cache("greenhouse", {"other": time.time() + 3600})
+
+    assert "deadco" in _load_slug_404_cache()["lever"]
+
+
+def test_saving_one_source_keeps_other_sources_as_stored(temp_dir: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DATA_DIR", str(temp_dir))
+    _save_slug_404_cache({"lever": {"a": 1.0}, "greenhouse": {"b": time.time() + 3600}})
+
+    ingest_core.save_source_404_cache("greenhouse", {})
+
+    assert _load_slug_404_cache() == {"lever": {"a": 1.0}}
 
 
 def test_slug_cache_prune_caps_per_source() -> None:
@@ -82,7 +103,7 @@ def test_slug_cache_prune_caps_per_source() -> None:
 def test_slug_cache_prune_drops_empty_sources() -> None:
     now = time.time()
     cache = {
-        "greenhouse": {"expired": now - 1},
+        "greenhouse": {"expired": now - ingest_core.SLUG_404_RETENTION_SECONDS - 1},
         "lever": {"active": now + 3600},
     }
     pruned = _prune_slug_404_cache(cache)

@@ -56,7 +56,7 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
+    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
 
     async def _bootstrap_complete(_db):
         return True
@@ -95,7 +95,7 @@ async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monke
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
+    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
 
     async def _bootstrap_incomplete(_db):
         return False
@@ -196,7 +196,7 @@ async def test_streamed_ingest_closes_clients_on_cancellation(monkeypatch):
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda _cache: None)
+    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
 
     async def _bootstrap_incomplete(_db):
         return False
