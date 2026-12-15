@@ -11,7 +11,7 @@ from pipeline.stages.ingest import source_stream
 @pytest.fixture(autouse=True)
 def _no_404_cache(monkeypatch):
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda cache: None)
+    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
 
 
 def _stream(slugs, fetch, *, chunk_size, concurrency):
@@ -112,3 +112,146 @@ async def test_consumer_error_with_aclosing_cancels_queued_fetches():
     await asyncio.sleep(0.1)
     assert len(calls) == started
     assert started < len(slugs)
+
+
+def _status_error(status: int):
+    import httpx
+
+    request = httpx.Request("GET", "https://example.test/jobs")
+    return httpx.HTTPStatusError("failed", request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_boards_get_a_second_pass():
+    attempts: dict[str, int] = {}
+
+    def fetch(slug):
+        attempts[slug] = attempts.get(slug, 0) + 1
+        if slug in {"b", "d"} and attempts[slug] == 1:
+            raise _status_error(429)
+        return []
+
+    stats = source_stream.SourceFetchStats(source="greenhouse", configured_slugs=4)
+    boards = [
+        board
+        async for board in source_stream.fetch_source_jobs_streamed(
+            "Greenhouse",
+            ["a", "b", "c", "d"],
+            fetch,
+            chunk_size=4,
+            api_fetch_concurrency=2,
+            not_found_cooldown_hours=1,
+            stats=stats,
+        )
+    ]
+
+    # First-pass successes in order; the second pass yields in completion order.
+    assert [board.slug for board in boards[:2]] == ["a", "c"]
+    assert {board.slug for board in boards[2:]} == {"b", "d"}
+    assert all(board.error is None for board in boards)
+    assert attempts == {"a": 1, "b": 2, "c": 1, "d": 2}
+    assert stats.complete
+
+
+@pytest.mark.asyncio
+async def test_a_board_failing_both_passes_is_reported_once_as_an_error():
+    def fetch(slug):
+        if slug == "b":
+            raise _status_error(503)
+        return []
+
+    stats = source_stream.SourceFetchStats(source="greenhouse", configured_slugs=2)
+    boards = [
+        board
+        async for board in source_stream.fetch_source_jobs_streamed(
+            "Greenhouse",
+            ["a", "b"],
+            fetch,
+            chunk_size=2,
+            api_fetch_concurrency=2,
+            not_found_cooldown_hours=1,
+            stats=stats,
+        )
+    ]
+
+    failed = [board for board in boards if board.error is not None]
+    assert [board.slug for board in failed] == ["b"]
+    assert failed[0].error["status_code"] == 503
+    assert stats.fetch_errors == 1
+    assert not stats.complete
+
+
+@pytest.mark.asyncio
+async def test_not_found_boards_are_not_retried_in_a_second_pass():
+    attempts: dict[str, int] = {}
+
+    def fetch(slug):
+        attempts[slug] = attempts.get(slug, 0) + 1
+        raise _status_error(404)
+
+    boards = [board async for board in _stream(["gone"], fetch, chunk_size=1, concurrency=1)]
+
+    assert attempts == {"gone": 1}
+    assert boards[0].error["status_code"] == 404
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ({"error_type": "http_error", "status_code": 429}, True),
+        ({"error_type": "http_error", "status_code": 502}, True),
+        ({"error_type": "transport_error", "status_code": None}, True),
+        ({"error_type": "exception", "status_code": None}, False),
+        ({"error_type": "http_error", "status_code": 403}, False),
+        ({"error_type": "http_404", "status_code": 404}, False),
+        ({"error_type": "http_404_confirmed", "status_code": 404}, False),
+    ],
+)
+def test_transient_fetch_errors(error, expected):
+    assert source_stream.is_transient_fetch_error({"step": "ingest", "source": "x", "slug": "s", **error}) is expected
+
+
+@pytest.mark.asyncio
+async def test_second_pass_is_skipped_when_most_of_the_source_failed():
+    attempts: dict[str, int] = {}
+
+    def fetch(slug):
+        attempts[slug] = attempts.get(slug, 0) + 1
+        if slug != "ok":
+            raise _status_error(429)
+        return []
+
+    stats = source_stream.SourceFetchStats(source="greenhouse", configured_slugs=4)
+    boards = [
+        board
+        async for board in source_stream.fetch_source_jobs_streamed(
+            "Greenhouse",
+            ["ok", "x", "y", "z"],
+            fetch,
+            chunk_size=4,
+            api_fetch_concurrency=2,
+            not_found_cooldown_hours=1,
+            stats=stats,
+        )
+    ]
+
+    assert attempts == {"ok": 1, "x": 1, "y": 1, "z": 1}
+    assert sorted(board.slug for board in boards if board.error is not None) == ["x", "y", "z"]
+    assert stats.fetch_errors == 3
+    assert not stats.complete
+
+
+@pytest.mark.asyncio
+async def test_a_board_that_fails_to_normalize_is_not_retried():
+    attempts: dict[str, int] = {}
+
+    def fetch(slug):
+        attempts[slug] = attempts.get(slug, 0) + 1
+        if slug == "bad":
+            raise KeyError("title")
+        return []
+
+    boards = [board async for board in _stream(["a", "bad", "c"], fetch, chunk_size=3, concurrency=1)]
+
+    assert attempts == {"a": 1, "bad": 1, "c": 1}
+    assert [board.slug for board in boards if board.error is not None] == ["bad"]

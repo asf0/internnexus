@@ -53,8 +53,8 @@ async def test_fetch_source_jobs_streamed_yields_chunks_and_records_errors(monke
     monkeypatch.setattr(pipeline, "load_slug_404_cache", lambda: {})
     monkeypatch.setattr(
         pipeline,
-        "save_slug_404_cache",
-        lambda cache: saved_cache.update(cache),
+        "save_source_404_cache",
+        lambda source, entries: saved_cache.update({source: dict(entries)}),
     )
 
     boards = []
@@ -126,7 +126,7 @@ async def test_confirmed_retired_slug_does_not_block_other_company_cleanup(monke
         "load_slug_404_cache",
         lambda: {"greenhouse": {"retired": -(time.time() + 3600)}},
     )
-    monkeypatch.setattr(pipeline, "save_slug_404_cache", lambda _cache: None)
+    monkeypatch.setattr(pipeline, "save_source_404_cache", lambda _source, _entries: None)
 
     boards = [
         board
@@ -167,7 +167,7 @@ async def test_fetch_source_jobs_streamed_uses_configured_window(monkeypatch):
         ]
 
     monkeypatch.setattr(pipeline, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(pipeline, "save_slug_404_cache", lambda _cache: None)
+    monkeypatch.setattr(pipeline, "save_source_404_cache", lambda _source, _entries: None)
 
     board_sizes = []
     slugs = [f"company-{index}" for index in range(config.slug_chunk_size + 1)]

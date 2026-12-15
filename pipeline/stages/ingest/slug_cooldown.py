@@ -19,7 +19,14 @@ from pipeline.infra.paths import runtime_data_dir
 
 logger = logging.getLogger(__name__)
 
-SLUG_404_MAX_ENTRIES_PER_SOURCE = 500
+# Above the largest roster's count of dead slugs (~690 Greenhouse, Dec 2026):
+# entries dropped by the cap are forgotten, so their next 404 is "first" again
+# and keeps the source incomplete. The file stays small (~50 bytes per entry).
+SLUG_404_MAX_ENTRIES_PER_SOURCE = 5000
+# How long an entry outlives its cooldown. A 404 is confirmed only if the
+# slug's entry from an earlier run is still in the cache, and runs are manual
+# and often more than a cooldown apart, so entries must survive their expiry.
+SLUG_404_RETENTION_SECONDS = 30 * 24 * 3600
 SLUG_404_CACHE_FILENAME = "slug_404_cache.json"
 
 
@@ -63,15 +70,20 @@ def load_slug_404_cache() -> dict[str, dict[str, float]]:
 def prune_slug_404_cache(
     cache: dict[str, dict[str, float]],
     max_entries: int = SLUG_404_MAX_ENTRIES_PER_SOURCE,
+    retention_seconds: float = SLUG_404_RETENTION_SECONDS,
 ) -> dict[str, dict[str, float]]:
-    """Remove expired entries and cap per-source entry count.
+    """Remove entries past their retention and cap per-source entry count.
 
-    Keeps the most-recently expiring entries when a source exceeds the cap.
+    An entry is kept for ``retention_seconds`` after its cooldown expires, so
+    the next run can still see it and confirm a repeated 404. Keeps the
+    most-recently expiring entries when a source exceeds the cap.
     """
     now_ts = time.time()
     pruned: dict[str, dict[str, float]] = {}
     for source, entries in cache.items():
-        active = {slug: expires_at for slug, expires_at in entries.items() if abs(expires_at) > now_ts}
+        active = {
+            slug: expires_at for slug, expires_at in entries.items() if abs(expires_at) + retention_seconds > now_ts
+        }
         if not active:
             continue
         if len(active) > max_entries:
@@ -79,6 +91,21 @@ def prune_slug_404_cache(
             active = dict(sorted_active[:max_entries])
         pruned[source] = active
     return pruned
+
+
+def save_source_404_cache(source: str, entries: dict[str, float]) -> None:
+    """Prune and persist one source's entries, leaving other sources' entries as stored.
+
+    Re-reads the file so saving one source never rewrites (or prunes) another
+    source's entries from a stale copy.
+    """
+    cache = load_slug_404_cache()
+    pruned = prune_slug_404_cache({source: entries})
+    if pruned.get(source):
+        cache[source] = pruned[source]
+    else:
+        cache.pop(source, None)
+    save_slug_404_cache(cache)
 
 
 def save_slug_404_cache(cache: dict[str, dict[str, float]]) -> None:

@@ -17,7 +17,7 @@ def _404() -> httpx.HTTPStatusError:
 async def _run(monkeypatch, slugs, cache, missing):
     saved: dict = {}
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {"greenhouse": cache})
-    monkeypatch.setattr(source_stream, "save_slug_404_cache", lambda c: saved.update(c))
+    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda source, entries: saved.update({source: dict(entries)}))
 
     def fetch(slug):
         if slug in missing:

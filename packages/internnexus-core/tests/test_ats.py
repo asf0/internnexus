@@ -7,7 +7,14 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from internnexus_core.ats import BaseATSClient, is_retryable_ats_error
+from internnexus_core.ats import (
+    AdaptivePacer,
+    BaseATSClient,
+    RATE_LIMITED_ATTEMPTS,
+    TRANSIENT_ATTEMPTS,
+    is_retryable_ats_error,
+    retry_after_seconds,
+)
 
 
 def _response_error(status_code: int) -> httpx.HTTPStatusError:
@@ -32,8 +39,148 @@ def test_get_json_retries_transient_failure(monkeypatch: pytest.MonkeyPatch) -> 
     response.json.return_value = {"jobs": []}
     client._client = MagicMock()
     client._client.get.side_effect = [httpx.ConnectError("offline"), response]
+    client._pacer = AdaptivePacer()
 
-    monkeypatch.setattr("internnexus_core.ats.wait_exponential", lambda **_kwargs: lambda _: 0)
+    monkeypatch.setattr(client, "_retry_sleep", lambda _seconds: None, raising=False)
 
     assert client._get_json("https://example.test/jobs") == {"jobs": []}
     assert client._client.get.call_count == 2
+
+
+def _client_with_responses(monkeypatch: pytest.MonkeyPatch, responses: list[httpx.Response]):
+    client = object.__new__(BaseATSClient)
+    client._client = MagicMock()
+    client._client.get.side_effect = responses
+    clock = _Clock()
+    client._pacer = AdaptivePacer(clock=clock, sleep=clock.sleep)
+    sleeps: list[float] = []
+    monkeypatch.setattr(client, "_retry_sleep", sleeps.append, raising=False)
+    return client, sleeps
+
+
+def _response(status: int, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(
+        status, headers=headers, json={"jobs": []}, request=httpx.Request("GET", "https://example.test/jobs")
+    )
+
+
+def test_rate_limited_request_waits_longer_and_retries_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sleeps = _client_with_responses(
+        monkeypatch, [_response(429)] * (RATE_LIMITED_ATTEMPTS - 1) + [_response(200)]
+    )
+
+    assert client._get_json("https://example.test/jobs") == {"jobs": []}
+    assert client._client.get.call_count == RATE_LIMITED_ATTEMPTS
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 30.0]
+
+
+def test_rate_limit_gives_up_after_its_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with_responses(monkeypatch, [_response(429)] * RATE_LIMITED_ATTEMPTS)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        client._get_json("https://example.test/jobs")
+    assert client._client.get.call_count == RATE_LIMITED_ATTEMPTS
+
+
+def test_retry_after_header_sets_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sleeps = _client_with_responses(monkeypatch, [_response(429, {"Retry-After": "7"}), _response(200)])
+
+    client._get_json("https://example.test/jobs")
+
+    assert sleeps == [7.0]
+
+
+def test_server_errors_keep_the_short_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sleeps = _client_with_responses(monkeypatch, [_response(503)] * TRANSIENT_ATTEMPTS)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        client._get_json("https://example.test/jobs")
+    assert client._client.get.call_count == TRANSIENT_ATTEMPTS
+    assert sleeps == [0.5, 1.0]
+
+
+def test_a_429_slows_later_requests_on_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with_responses(monkeypatch, [_response(429), _response(200)])
+
+    client._get_json("https://example.test/jobs")
+
+    assert client._pacer.interval > 0
+
+
+@pytest.mark.parametrize(("header", "expected"), [("12", 12.0), ("0.5", 0.5), ("Wed, 21 Oct 2026 07:28:00 GMT", None)])
+def test_retry_after_parsing(header: str, expected: float | None) -> None:
+    assert retry_after_seconds(_response(429, {"Retry-After": header})) == expected
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_pacer_spaces_requests_after_a_throttle_and_recovers() -> None:
+    clock = _Clock()
+    pacer = AdaptivePacer(
+        min_interval=0.1, max_interval=1.0, decay=0.5, default_pause=2.0, clock=clock, sleep=clock.sleep
+    )
+
+    pacer.wait_turn()
+    assert clock.slept == []  # no spacing until the provider throttles
+
+    pacer.record_throttle()
+    pacer.wait_turn()  # waits out the pause
+    pacer.wait_turn()  # then one interval after the previous start
+    assert clock.slept == pytest.approx([2.0, 0.1])
+
+    clock.now += 1.0
+    pacer.record_throttle()
+    clock.now += 1.0
+    pacer.record_throttle()
+    assert pacer.interval == pytest.approx(0.4)
+    clock.now += 1.0
+    pacer.record_throttle(retry_after=500)
+    assert pacer.interval == pytest.approx(0.8)
+
+    for _ in range(5):
+        pacer.record_success()
+    assert pacer.interval == pytest.approx(0.025)  # still spaced after several successes
+    pacer.record_success()
+    assert pacer.interval == 0.0  # decayed below min_interval: back to full speed
+
+
+def test_a_burst_of_429s_widens_the_gap_once() -> None:
+    clock = _Clock()
+    pacer = AdaptivePacer(min_interval=0.1, max_interval=2.0, clock=clock, sleep=clock.sleep)
+
+    for _ in range(8):  # concurrent requests rejected together
+        pacer.record_throttle()
+    assert pacer.interval == pytest.approx(0.1)
+
+    clock.now += 0.2
+    pacer.record_throttle()
+    assert pacer.interval == pytest.approx(0.2)
+
+
+def test_a_pause_recorded_while_waiting_for_a_slot_still_applies() -> None:
+    clock = _Clock()
+    pacer = AdaptivePacer(min_interval=0.1, default_pause=5.0, clock=clock)
+
+    def sleep(seconds: float) -> None:
+        clock.slept.append(seconds)
+        clock.now += seconds
+        if len(clock.slept) == 1:
+            pacer.record_throttle()  # another thread's request gets a 429 meanwhile
+
+    pacer._sleep = sleep
+    pacer.record_throttle()
+    clock.now += 0.5  # first pause partly over; this request books its slot
+    pacer.wait_turn()
+
+    assert clock.now >= 100.0 + 0.5 + 0.5 + 5.0

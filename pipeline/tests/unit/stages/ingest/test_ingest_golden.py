@@ -77,14 +77,9 @@ def patch_slug_404_cache(monkeypatch, slug_404_cache_store):
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: slug_404_cache_store)
     monkeypatch.setattr(
         source_stream,
-        "save_slug_404_cache",
-        lambda cache: _clear_and_update(slug_404_cache_store, cache),
+        "save_source_404_cache",
+        lambda source, entries: slug_404_cache_store.__setitem__(source, dict(entries)),
     )
-
-
-def _clear_and_update(store: dict, cache: dict) -> None:
-    store.clear()
-    store.update(cache)
 
 
 @pytest.fixture
