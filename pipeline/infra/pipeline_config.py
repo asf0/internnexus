@@ -88,7 +88,7 @@ class EmbeddingsConfig(BaseModel):
 
 
 class ApiConfig(BaseModel):
-    fetch_concurrency: int = 10
+    fetch_concurrency: int = 8
     slug_404_cooldown_hours: int = 24
 
 

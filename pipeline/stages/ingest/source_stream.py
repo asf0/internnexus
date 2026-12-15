@@ -11,6 +11,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from dataclasses import dataclass
 
@@ -184,6 +185,11 @@ async def fetch_source_jobs_streamed(
         return
 
     semaphore = asyncio.Semaphore(max(1, api_fetch_concurrency))
+    # Board fetches get their own threads, sized to the semaphore, instead of
+    # the event loop's default executor (see ``fetch_one``).
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, api_fetch_concurrency), thread_name_prefix=f"ingest-{source_name.lower()}"
+    )
     cache_lock = asyncio.Lock()
     fetch_errors: list[SlugFetchError] = []
 
@@ -197,6 +203,7 @@ async def fetch_source_jobs_streamed(
             cache_lock=cache_lock,
             cooldown_hours=not_found_cooldown_hours,
             run_id=run_id,
+            executor=executor,
         )
 
     fresh_404_count = 0
@@ -269,53 +276,57 @@ async def fetch_source_jobs_streamed(
             partial=isinstance(source_jobs, PartialJobList),
         )
 
-    # Boards that failed with a rate limit or another transient error are not
-    # reported yet: they get a second pass once every other board is done, when
-    # the provider's rate limit has usually cleared and the client's pacer has
-    # slowed down. Without it, a throttled stretch lost those boards for a run
-    # (1,625 of 7,924 Greenhouse boards on 2026-12-15).
-    second_pass: list[str] = []
-    async with aclosing(_fetch_window(active_slugs)) as results:
-        async for slug, source_jobs, error in results:
-            if error is not None and is_transient_fetch_error(error):
-                second_pass.append(slug)
-                continue
-            board = _board_result(slug, source_jobs, error)
-            if board is not None:
-                yield board
-            del board
-
-    if second_pass and len(second_pass) > len(active_slugs) * SECOND_PASS_MAX_FAILED_RATIO:
-        # Nearly everything failed: the provider is down or blocking us, and a
-        # second pass at a throttled rate could take hours. Report the failures
-        # now; the boards keep their previous snapshots.
-        logger.error(
-            "%s: %d/%d boards failed with rate limits or transient errors; skipping the second pass",
-            source_name,
-            len(second_pass),
-            len(active_slugs),
-        )
-        for slug in second_pass:
-            board = _board_result(slug, [], _skipped_retry_error(source_name, slug, run_id))
-            if board is not None:
-                yield board
-        second_pass = []
-
-    if second_pass:
-        logger.warning(
-            "%s: retrying %d board(s) that failed with rate limits or transient errors",
-            source_name,
-            len(second_pass),
-        )
-        recovered = 0
-        async with aclosing(_fetch_window(second_pass)) as results:
+    try:
+        # Boards that failed with a rate limit or another transient error are not
+        # reported yet: they get a second pass once every other board is done, when
+        # the provider's rate limit has usually cleared and the client's pacer has
+        # slowed down. Without it, a throttled stretch lost those boards for a run
+        # (1,625 of 7,924 Greenhouse boards on 2026-12-15).
+        second_pass: list[str] = []
+        async with aclosing(_fetch_window(active_slugs)) as results:
             async for slug, source_jobs, error in results:
-                recovered += error is None
+                if error is not None and is_transient_fetch_error(error):
+                    second_pass.append(slug)
+                    continue
                 board = _board_result(slug, source_jobs, error)
                 if board is not None:
                     yield board
                 del board
-        logger.info("%s: second pass recovered %d/%d board(s)", source_name, recovered, len(second_pass))
+
+        if second_pass and len(second_pass) > len(active_slugs) * SECOND_PASS_MAX_FAILED_RATIO:
+            # Nearly everything failed: the provider is down or blocking us, and a
+            # second pass at a throttled rate could take hours. Report the failures
+            # now; the boards keep their previous snapshots.
+            logger.error(
+                "%s: %d/%d boards failed with rate limits or transient errors; skipping the second pass",
+                source_name,
+                len(second_pass),
+                len(active_slugs),
+            )
+            for slug in second_pass:
+                board = _board_result(slug, [], _skipped_retry_error(source_name, slug, run_id))
+                if board is not None:
+                    yield board
+            second_pass = []
+
+        if second_pass:
+            logger.warning(
+                "%s: retrying %d board(s) that failed with rate limits or transient errors",
+                source_name,
+                len(second_pass),
+            )
+            recovered = 0
+            async with aclosing(_fetch_window(second_pass)) as results:
+                async for slug, source_jobs, error in results:
+                    recovered += error is None
+                    board = _board_result(slug, source_jobs, error)
+                    if board is not None:
+                        yield board
+                    del board
+            logger.info("%s: second pass recovered %d/%d board(s)", source_name, recovered, len(second_pass))
+    finally:
+        # Threads still sleeping in a retry wait finish on their own; don't block on them.
+        executor.shutdown(wait=False, cancel_futures=True)
 
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs

@@ -255,3 +255,41 @@ async def test_a_board_that_fails_to_normalize_is_not_retried():
 
     assert attempts == {"a": 1, "bad": 1, "c": 1}
     assert [board.slug for board in boards if board.error is not None] == ["bad"]
+
+
+@pytest.mark.asyncio
+async def test_board_fetches_run_on_their_own_threads_not_the_default_executor():
+    """The default executor serves DNS lookups; sleeping fetch threads must not occupy it."""
+    thread_names: set[str] = set()
+
+    def fetch(slug):
+        thread_names.add(threading.current_thread().name)
+        return []
+
+    boards = [board async for board in _stream(["a", "b", "c"], fetch, chunk_size=3, concurrency=2)]
+
+    assert len(boards) == 3
+    assert thread_names and all(name.startswith("ingest-greenhouse") for name in thread_names)
+
+
+@pytest.mark.asyncio
+async def test_dns_lookups_are_not_starved_by_blocked_fetches():
+    release = threading.Event()
+
+    def fetch(slug):
+        release.wait(timeout=5)
+        return []
+
+    # More blocked fetches than the default executor's maximum of 32 workers,
+    # so the check holds on any machine.
+    stream = _stream([f"s{i}" for i in range(40)], fetch, chunk_size=40, concurrency=40)
+    consumer = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.sleep(0.05)  # every fetch thread is now blocked
+
+        # loop.getaddrinfo runs on the default executor; it must not queue behind the fetches.
+        await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo("localhost", 80), timeout=2)
+    finally:
+        release.set()
+        await consumer
+        await stream.aclose()
