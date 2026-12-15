@@ -136,7 +136,7 @@ describe('isAdminToken', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toMatch(/\/admin\/me$/);
-    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok');
   });
 
   it('re-checks after the TTL', async () => {
@@ -182,5 +182,55 @@ describe('isAdminToken', () => {
     await expect(isAdminToken('tok')).resolves.toBe(false);
     await expect(isAdminToken('tok')).resolves.toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards the visitor's headers so the backend rate-limits per visitor", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ id: 'u', role: 'admin' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await isAdminToken('tok', { 'CF-Connecting-IP': '203.0.113.7', Authorization: 'Bearer evil' });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(headers.get('CF-Connecting-IP')).toBe('203.0.113.7');
+    expect(headers.get('Authorization')).toBe('Bearer tok');
+  });
+
+  it('never lets a forwarded authorization header replace the token, in any case', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ id: 'u', role: 'admin' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await isAdminToken('tok', { authorization: 'Bearer evil' });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok');
+  });
+
+  it('keeps a cached no through a 429 rather than guessing yes', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ detail: 'no' }, 403)));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(isAdminToken('tok')).resolves.toBe(false);
+
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse({ detail: 'slow' }, 429)));
+    vi.advanceTimersByTime(2 * 60_000);
+    await expect(isAdminToken('tok')).resolves.toBe(false);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['429', () => Promise.resolve(jsonResponse({ detail: 'slow down' }, 429))],
+    ['5xx', () => Promise.resolve(jsonResponse({ detail: 'boom' }, 503))],
+    ['network error', () => Promise.reject(new Error('ECONNREFUSED'))],
+  ])('keeps a known answer through a %s for ten minutes', async (_label, impl) => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ id: 'u', role: 'admin' })));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(isAdminToken('tok')).resolves.toBe(true);
+
+    fetchMock.mockImplementation(impl as never);
+    vi.advanceTimersByTime(5 * 60_000);
+    await expect(isAdminToken('tok')).resolves.toBe(true);
+    vi.advanceTimersByTime(6 * 60_000);
+    await expect(isAdminToken('tok')).resolves.toBe(false);
+    vi.useRealTimers();
   });
 });

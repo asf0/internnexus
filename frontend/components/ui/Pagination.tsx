@@ -9,6 +9,8 @@ interface PaginationProps {
   readonly buildPageUrl: (page: number) => string;
   readonly totalItems?: number;
   readonly pageSize?: number;
+  /** Optional next/link `onNavigate` per page link, e.g. to track the navigation. */
+  readonly linkOnNavigate?: (href: string) => (event: { preventDefault: () => void }) => void;
 }
 
 /**
@@ -26,6 +28,7 @@ export default function Pagination({
   buildPageUrl,
   totalItems,
   pageSize = 20,
+  linkOnNavigate,
 }: PaginationProps) {
   if (totalPages <= 1) return <></>;
 
@@ -42,6 +45,7 @@ export default function Pagination({
         {currentPage > 1 && (
           <Link
             href={buildPageUrl(currentPage - 1)}
+            onNavigate={linkOnNavigate?.(buildPageUrl(currentPage - 1))}
             aria-label={`Go to page ${currentPage - 1}`}
             className="border-border bg-surface text-foreground-secondary hover:bg-surface-subtle focus-visible:ring-focus-ring col-start-1 justify-self-end rounded-lg border px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
           >
@@ -59,6 +63,7 @@ export default function Pagination({
         {currentPage < totalPages && (
           <Link
             href={buildPageUrl(currentPage + 1)}
+            onNavigate={linkOnNavigate?.(buildPageUrl(currentPage + 1))}
             aria-label={`Go to page ${currentPage + 1}`}
             className="border-border bg-surface text-foreground-secondary hover:bg-surface-subtle focus-visible:ring-focus-ring col-start-3 justify-self-start rounded-lg border px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
           >

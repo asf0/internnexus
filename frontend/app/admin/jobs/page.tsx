@@ -1,389 +1,62 @@
-'use client';
-
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { Search, Plus } from 'lucide-react';
-import Link from 'next/link';
-import { Input, Button, PageHeader } from '@/components/ui';
-import { SingleSelect } from '@/components/ui/SingleSelect';
-import { BulkActionsBar } from '@/components/admin/BulkActionsBar';
-import CreateJobModal from '@/components/admin/CreateJobModal';
-import {
-  fetchJobs,
-  fetchJobCategories,
-  bulkJobAction,
-  type AdminJob,
-  type PaginatedResponse,
-} from '@/app/actions/admin';
-import { AdminCard, AdminTable, AdminTag, AdminTime, useAdminMessage } from '@/components/admin/ui';
-import type { AdminColumn, AdminRowSelection, AdminSortOrder } from '@/components/admin/ui';
-import {
-  JOB_TYPE_OPTIONS,
-  WORK_MODE_OPTIONS,
-  jobTypeColor,
-  jobTypeLabel,
-  workModeColor,
-  workModeLabel,
-} from '@/lib/admin-utils';
+import { fetchJobCategories, fetchJobs } from '@/app/actions/admin';
+import { getBackendToken } from '@/lib/auth.server';
+import { normalizeSearchParams, parsePageParam, type SearchParamValue } from '@/lib/search-params';
+import JobsClient, { type JobsFilters } from './JobsClient';
 
 const PAGE_SIZE = 20;
-const SEARCH_DEBOUNCE_MS = 350;
 const SORT_KEYS = new Set(['posted_at', 'title', 'company', 'click_count']);
 
-const activeOptions = [
-  { value: 'all', label: 'Active and inactive' },
-  { value: 'true', label: 'Active only' },
-  { value: 'false', label: 'Inactive only' },
-];
+export default async function AdminJobsPage({
+  searchParams,
+}: {
+  readonly searchParams: Promise<Record<string, SearchParamValue>>;
+}) {
+  const tokenResult = await getBackendToken();
+  if (!tokenResult.ok) {
+    return (
+      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
+        Admin token unavailable. Please sign in again.
+      </div>
+    );
+  }
 
-const jobTypeFilterOptions = [{ value: '', label: 'Any type' }, ...JOB_TYPE_OPTIONS];
-const workModeFilterOptions = [{ value: '', label: 'Any work mode' }, ...WORK_MODE_OPTIONS];
+  const params = normalizeSearchParams(await searchParams);
+  const isActive =
+    params.is_active === 'true' || params.is_active === 'false' ? params.is_active : 'all';
+  const filters: JobsFilters = {
+    page: parsePageParam(params.page),
+    search: params.search ?? '',
+    company: params.company ?? '',
+    category: params.category ?? '',
+    isActive,
+    jobType: params.job_type ?? '',
+    workMode: params.work_mode ?? '',
+    sortBy: params.sort_by && SORT_KEYS.has(params.sort_by) ? params.sort_by : 'posted_at',
+    sortOrder: params.sort_order === 'asc' ? 'asc' : 'desc',
+  };
 
-export default function AdminJobsListPage() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const message = useAdminMessage();
-
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<PaginatedResponse<AdminJob> | null>(null);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-
-  const page = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
-  const search = searchParams.get('search') || '';
-  const company = searchParams.get('company') || '';
-  const category = searchParams.get('category') || '';
-  const isActive = searchParams.get('is_active') || 'all';
-  const jobType = searchParams.get('job_type') || '';
-  const workMode = searchParams.get('work_mode') || '';
-  const requestedSort = searchParams.get('sort_by') || '';
-  const sortBy = SORT_KEYS.has(requestedSort) ? requestedSort : 'posted_at';
-  const sortOrder: AdminSortOrder = searchParams.get('sort_order') === 'asc' ? 'asc' : 'desc';
-
-  // Text boxes update the URL as the admin types (debounced); the URL stays the
-  // single source of truth so a filtered view can be shared or reloaded.
-  const [searchText, setSearchText] = useState(search);
-  const [companyText, setCompanyText] = useState(company);
-  // The values this page last wrote to the URL. A URL change we caused must
-  // not overwrite the boxes, or keys typed while it was in flight are lost.
-  const pushedText = useRef({ search, company });
-
-  useEffect(() => {
-    if (pushedText.current.search === search && pushedText.current.company === company) return;
-    // Back/forward, a link or "Clear filters" changed the URL: follow it.
-    pushedText.current = { search, company };
-    setSearchText(search);
-    setCompanyText(company);
-  }, [search, company]);
-
-  const buildUrl = useCallback(
-    (changes: Record<string, string | null>, resetPage = true) => {
-      const params = new URLSearchParams(searchParams.toString());
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === null || value === '' || (key === 'is_active' && value === 'all')) {
-          params.delete(key);
-        } else {
-          params.set(key, value);
-        }
-      }
-      if (resetPage) params.delete('page');
-      const query = params.toString();
-      return query ? `/admin/jobs?${query}` : '/admin/jobs';
-    },
-    [searchParams]
-  );
-
-  useEffect(() => {
-    if (searchText.trim() === search && companyText.trim() === company) return;
-    const timer = window.setTimeout(() => {
-      const next = { search: searchText.trim(), company: companyText.trim() };
-      pushedText.current = next;
-      router.replace(buildUrl(next));
-    }, SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [searchText, companyText, search, company, buildUrl, router]);
-
-  useEffect(() => {
-    fetchJobCategories().then((result) => {
-      if (result.data) setCategories(result.data);
-    });
-  }, []);
-
-  const loadJobs = useCallback(async () => {
-    setLoading(true);
-    const result = await fetchJobs({
-      page,
+  const [jobs, categories] = await Promise.all([
+    fetchJobs({
+      page: filters.page,
       pageSize: PAGE_SIZE,
-      search,
-      company,
-      category,
-      isActive: isActive !== 'all' ? isActive === 'true' : undefined,
-      jobType: jobType || undefined,
-      workMode: workMode || undefined,
-      sortBy,
-      sortOrder,
-    });
-
-    if (result.data) {
-      setData(result.data);
-    } else {
-      message.error(result.error || 'Failed to load jobs');
-    }
-    setLoading(false);
-  }, [page, search, company, category, isActive, jobType, workMode, sortBy, sortOrder, message]);
-
-  useEffect(() => {
-    loadJobs();
-  }, [loadJobs]);
-
-  const filtered = Boolean(
-    search || company || category || isActive !== 'all' || jobType || workMode
-  );
-
-  const handleBulkAction = async (action: 'activate' | 'deactivate') => {
-    if (selectedRowKeys.length === 0) return;
-
-    const result = await bulkJobAction(selectedRowKeys as string[], action);
-
-    if (result.data) {
-      const verb = action === 'activate' ? 'Activated' : 'Deactivated';
-      message.success(`${verb} ${result.data.affected_count} jobs`);
-      setSelectedRowKeys([]);
-      loadJobs();
-    } else {
-      message.error(result.error || `Failed to ${action} jobs`);
-    }
-  };
-
-  const categoryOptions = [
-    { value: '', label: 'Any category' },
-    ...categories.map((name) => ({ value: name, label: name })),
-    // Keep a category from the URL selectable even if the list has not loaded.
-    ...(category && !categories.includes(category) ? [{ value: category, label: category }] : []),
-  ];
-
-  const columns: AdminColumn<AdminJob>[] = [
-    {
-      title: 'Title',
-      dataIndex: 'title',
-      key: 'title',
-      sortKey: 'title',
-      priority: 'primary',
-      mobileLabel: 'Job',
-      ellipsis: true,
-      // No fixed width: the title takes whatever the fixed columns leave.
-      render: (_value: string, record: AdminJob) => (
-        <Link
-          href={`/admin/jobs/${record.id}`}
-          className="text-accent-text font-medium hover:underline"
-          title={record.title}
-        >
-          {record.title}
-        </Link>
-      ),
-    },
-    {
-      title: 'Company',
-      dataIndex: 'company',
-      key: 'company',
-      sortKey: 'company',
-      ellipsis: true,
-      width: 140,
-      priority: 'secondary',
-    },
-    {
-      title: 'Location',
-      dataIndex: 'location',
-      key: 'location',
-      ellipsis: true,
-      width: 130,
-      priority: 'detail',
-      render: (value: string) => value || '—',
-    },
-    {
-      title: 'Category',
-      dataIndex: 'job_category',
-      key: 'job_category',
-      width: 140,
-      ellipsis: true,
-      priority: 'detail',
-      render: (value: string | null) => (value ? <AdminTag color="blue">{value}</AdminTag> : '—'),
-    },
-    {
-      title: 'Type',
-      dataIndex: 'job_type',
-      key: 'job_type',
-      width: 110,
-      priority: 'detail',
-      render: (value: string | null) =>
-        value ? <AdminTag color={jobTypeColor(value)}>{jobTypeLabel(value)}</AdminTag> : '—',
-    },
-    {
-      title: 'Work mode',
-      dataIndex: 'work_mode',
-      key: 'work_mode',
-      width: 110,
-      priority: 'detail',
-      render: (value: string | null) =>
-        value ? <AdminTag color={workModeColor(value)}>{workModeLabel(value)}</AdminTag> : '—',
-    },
-    {
-      title: 'Status',
-      dataIndex: 'is_active',
-      key: 'is_active',
-      width: 95,
-      priority: 'secondary',
-      render: (value: boolean) => (
-        <AdminTag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</AdminTag>
-      ),
-    },
-    {
-      title: 'Clicks',
-      dataIndex: 'click_count',
-      key: 'click_count',
-      sortKey: 'click_count',
-      width: 90,
-      align: 'right',
-      priority: 'detail',
-      render: (value: number) => <span className="tabular-nums">{value.toLocaleString()}</span>,
-    },
-    {
-      title: 'Posted',
-      dataIndex: 'posted_at',
-      key: 'posted_at',
-      sortKey: 'posted_at',
-      width: 120,
-      priority: 'detail',
-      render: (value: string | null) => <AdminTime value={value} mode="relative" fallback="—" />,
-    },
-  ];
-
-  const rowSelection: AdminRowSelection = {
-    selectedRowKeys,
-    onChange: setSelectedRowKeys,
-  };
+      search: filters.search,
+      company: filters.company,
+      category: filters.category,
+      isActive: isActive === 'all' ? undefined : isActive === 'true',
+      jobType: filters.jobType || undefined,
+      workMode: filters.workMode || undefined,
+      sortBy: filters.sortBy,
+      sortOrder: filters.sortOrder,
+    }),
+    fetchJobCategories(),
+  ]);
 
   return (
-    <div style={{ paddingBottom: selectedRowKeys.length > 0 ? 80 : 0 }}>
-      <PageHeader
-        title="Jobs"
-        description={
-          data
-            ? `${data.total.toLocaleString('en-US')} jobs match`
-            : 'Every job the site knows about'
-        }
-        className="mb-6"
-        actions={
-          <Button variant="primary" size="sm" onClick={() => setIsCreateModalOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Create job
-          </Button>
-        }
-      />
-
-      <AdminCard className="mb-4">
-        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7">
-          <div className="min-w-0 sm:col-span-2">
-            <Input
-              placeholder="Search title or company"
-              aria-label="Search title or company"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              icon={Search}
-            />
-          </div>
-          <div className="min-w-0">
-            <Input
-              placeholder="Company"
-              aria-label="Filter by company"
-              value={companyText}
-              onChange={(e) => setCompanyText(e.target.value)}
-            />
-          </div>
-          <SingleSelect
-            options={categoryOptions}
-            value={category}
-            onChange={(value) => router.push(buildUrl({ category: value }))}
-            placeholder="Any category"
-            ariaLabel="Filter by category"
-          />
-          <SingleSelect
-            options={jobTypeFilterOptions}
-            value={jobType}
-            onChange={(value) => router.push(buildUrl({ job_type: value }))}
-            placeholder="Any type"
-            ariaLabel="Filter by job type"
-          />
-          <SingleSelect
-            options={workModeFilterOptions}
-            value={workMode}
-            onChange={(value) => router.push(buildUrl({ work_mode: value }))}
-            placeholder="Any work mode"
-            ariaLabel="Filter by work mode"
-          />
-          <SingleSelect
-            options={activeOptions}
-            value={isActive}
-            onChange={(value) => router.push(buildUrl({ is_active: value }))}
-            placeholder="Status"
-            ariaLabel="Filter by status"
-          />
-          {filtered && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => router.push('/admin/jobs')}
-              className="justify-self-start"
-            >
-              Clear filters
-            </Button>
-          )}
-        </div>
-      </AdminCard>
-
-      <AdminTable
-        dataSource={data?.items || []}
-        columns={columns}
-        rowKey="id"
-        rowSelection={rowSelection}
-        loading={loading}
-        size="small"
-        sort={{
-          by: sortBy,
-          order: sortOrder,
-          buildSortUrl: (by, order) => buildUrl({ sort_by: by, sort_order: order }),
-        }}
-        pagination={
-          data
-            ? {
-                current: page,
-                pageSize: PAGE_SIZE,
-                total: data.total,
-                buildPageUrl: (p) => {
-                  const params = new URLSearchParams(searchParams.toString());
-                  params.set('page', String(p));
-                  return `/admin/jobs?${params.toString()}`;
-                },
-              }
-            : false
-        }
-        emptyText={filtered ? 'No jobs match these filters.' : 'No jobs yet.'}
-      />
-
-      <BulkActionsBar
-        selectedCount={selectedRowKeys.length}
-        onActivate={() => handleBulkAction('activate')}
-        onDeactivate={() => handleBulkAction('deactivate')}
-        onClear={() => setSelectedRowKeys([])}
-      />
-
-      <CreateJobModal
-        isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
-        onSuccess={() => loadJobs()}
-      />
-    </div>
+    <JobsClient
+      jobs={jobs}
+      categories={categories.data ?? []}
+      filters={filters}
+      pageSize={PAGE_SIZE}
+    />
   );
 }

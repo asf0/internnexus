@@ -27,6 +27,7 @@ import {
   AdminDropdown,
   AdminMenu,
   AdminResult,
+  AdminNavigationProvider,
   AdminToastProvider,
   type AdminMenuSection,
 } from '@/components/admin/ui';
@@ -323,7 +324,7 @@ export default function AdminLayoutClient({
           )}
 
           <main className="mx-auto w-full max-w-[1440px] min-w-0 px-6 py-6 max-[900px]:px-3 max-[900px]:py-4">
-            {children}
+            <AdminNavigationProvider>{children}</AdminNavigationProvider>
           </main>
         </div>
       </div>

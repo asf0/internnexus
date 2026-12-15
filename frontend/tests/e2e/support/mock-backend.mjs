@@ -119,6 +119,9 @@ createServer((request, response) => {
   }
   if (url.pathname === '/users/me/mcp-keys') return send(response, 200, []);
   if (url.pathname === '/users/me') return send(response, 200, profile);
+  if (url.pathname === '/admin/me') {
+    return send(response, 200, { id: profile.id, role: 'super_admin' });
+  }
   if (url.pathname === '/admin/jobs') {
     return send(response, 200, {
       items: adminJobs,
