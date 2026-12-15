@@ -7,7 +7,8 @@ exists to make the implicit contract explicit and checkable by static
 analyzers without forcing the adapters to inherit from an ABC.
 
 All clients are synchronous (``httpx.Client`` under the hood); the ingest
-orchestrator wraps blocking calls in ``asyncio.to_thread``.
+orchestrator runs blocking calls on a per-source thread pool
+(``source_stream.fetch_source_jobs_streamed``).
 """
 
 from __future__ import annotations

@@ -4,7 +4,9 @@ pipeline:
     max_backoff_multiplier: 5
 
 api:
-    fetch_concurrency: 10
+    # Boards fetched at once per source. Production effectively ran 8 (the event
+    # loop's default executor on a 4-CPU host) until fetches got their own pool.
+    fetch_concurrency: 8
     slug_404_cooldown_hours: 24
 
 ingest:

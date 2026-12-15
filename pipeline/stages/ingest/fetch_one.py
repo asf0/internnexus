@@ -10,9 +10,11 @@ introduce an import cycle.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import time
 from collections.abc import Callable
+from concurrent.futures import Executor
 from typing import NotRequired, TypedDict
 
 import httpx
@@ -43,6 +45,7 @@ async def fetch_one(
     cache_lock: asyncio.Lock,
     cooldown_hours: int,
     run_id: str | None,
+    executor: Executor | None = None,
 ) -> tuple[list[JobSchema], SlugFetchError | None]:
     """Bounded-to-thread fetch of one slug with 404 cooldown handling.
 
@@ -52,10 +55,24 @@ async def fetch_one(
     ``http_404_confirmed`` and stores the negated expiry as a compact retired
     marker; confirmed retired slugs no longer poison cleanup for other
     companies. Any successful recheck clears the marker.
+
+    ``executor`` runs the blocking fetch; pass a dedicated one (see
+    ``source_stream``). The default executor also serves the event loop's DNS
+    lookups (``getaddrinfo``), and fetch threads spend long stretches asleep
+    in rate-limit pacing and retry waits, so sharing it stalled unrelated
+    connections, e.g. the frontend cache invalidation timed out.
     """
     async with semaphore:
         try:
-            jobs = await asyncio.to_thread(fetch_func, slug)
+            if executor is None:
+                jobs = await asyncio.to_thread(fetch_func, slug)
+            else:
+                context = contextvars.copy_context()
+
+                def run_fetch() -> list[JobSchema]:
+                    return context.run(fetch_func, slug)
+
+                jobs = await asyncio.get_running_loop().run_in_executor(executor, run_fetch)
             async with cache_lock:
                 source_404_cache.pop(slug, None)
             return jobs, None
