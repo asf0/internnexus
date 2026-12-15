@@ -94,6 +94,32 @@ In continuous mode a failed run is resumed at most `MAX_CONSECUTIVE_RESUMES`
 (3) times before a fresh run starts. After an admin command that only ingests (the `ingest` step), cleanup, classify and
 embed run on the next invocation.
 
+Ingest fetches every source at once (each is a different provider with its
+own rate limits), so it takes about as long as the slowest source rather than
+the sum of all of them. Each source keeps its own window of
+`ingest.slug_chunk_size` boards and `api.fetch_concurrency` requests; boards
+are ingested one at a time, on one database session, in the order they
+arrive. If one source's stream fails, the others are cancelled and ingest
+fails as before.
+
+SmartRecruiters does not fetch a posting's detail again when the stored job
+on the same board has the same title and release date (about 400,000 detail
+requests a run otherwise). The posting is returned as an unchanged id and its
+stored manifest entry is kept, so an unchanged board still hashes the same and
+takes the zero-write path. Only settled entries qualify (not pending, not
+carried). Each run still fetches a different ~1/`ingest.smartrecruiters_refresh_days`
+(default 7) of them in full, which picks up edits that keep both fields. The
+skip is off during the snapshot bootstrap, whose global mark-stale relies on
+every listed job being sighted. A posting whose stored entry has gone by the
+time its board is processed makes the board partial (below). A SmartRecruiters
+posting whose detail request fails is handled the same way: it is still listed,
+so its stored entry is kept, and only postings gone from the listing are struck.
+Such a board is partial only while a failed posting has no stored entry (a new
+posting), so even a long outage of the detail endpoint deactivates nothing that
+is still listed. When every detail request fails beside skipped postings, the
+board is not failed either (which would stop it verifying over one broken
+posting).
+
 Rippling and SmartRecruiters fetch one detail request per posting. A failed
 detail request (other than 404/410, which mean closed) skips that posting and
 marks the board *partial*: new and changed postings are upserted, nothing on

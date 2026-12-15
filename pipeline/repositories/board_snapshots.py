@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -196,6 +197,49 @@ async def load_manifest(session: AsyncSession, source: JobSource | str, company_
         fingerprint: (_PENDING_PREFIX + content_hash) if pending else content_hash
         for fingerprint, content_hash, pending in result.all()
     }
+
+
+def _settled_members(source: JobSource):
+    """Members listed by their board's last fetch: neither pending nor carried.
+
+    Only these can be kept as they are without being fetched (see
+    ``ListedJobs``): a pending or carried entry's stored hash differs from the
+    plain hash a fetch would produce, so keeping it would be read as a change.
+    """
+    return (
+        (JobBoardMembership.source == source)
+        & JobBoardMembership.pending.is_(False)
+        & ~JobBoardMembership.content_hash.regexp_match("^" + _CARRY_RE.pattern)
+    )
+
+
+async def iter_settled_member_jobs(
+    session: AsyncSession, source: JobSource | str
+) -> AsyncIterator[tuple[str, str, datetime | None, str]]:
+    """Stream ``(company_slug, apply_url, posted_at, title)`` of every settled member of a source."""
+    normalized_source = JobSource(source)
+    statement = (
+        select(JobBoardMembership.company_slug, Job.apply_url, Job.posted_at, Job.title)
+        .join(Job, Job.fingerprint == JobBoardMembership.fingerprint)
+        .where(_settled_members(normalized_source))
+        .execution_options(yield_per=10_000)
+    )
+    result = await session.stream(statement)
+    async for company_slug, apply_url, posted_at, title in result:
+        yield company_slug, apply_url, posted_at, title
+
+
+async def load_settled_board_entries(
+    session: AsyncSession, source: JobSource | str, company_slug: str
+) -> list[tuple[str, str, str]]:
+    """Return ``(fingerprint, content_hash, apply_url)`` of a board's settled members."""
+    normalized_source = JobSource(source)
+    result = await session.execute(
+        select(JobBoardMembership.fingerprint, JobBoardMembership.content_hash, Job.apply_url)
+        .join(Job, Job.fingerprint == JobBoardMembership.fingerprint)
+        .where(_settled_members(normalized_source), JobBoardMembership.company_slug == company_slug)
+    )
+    return [(fingerprint, content_hash, apply_url) for fingerprint, content_hash, apply_url in result.all()]
 
 
 async def _write_memberships(

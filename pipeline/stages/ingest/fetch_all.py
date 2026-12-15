@@ -9,19 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.sync_result import IngestResult, SourceFetchStats
-from pipeline.repositories.board_snapshots import is_bootstrap_complete
+from pipeline.repositories.board_snapshots import is_bootstrap_complete, iter_settled_member_jobs
 from pipeline.repositories.sync_ops import (
     SYNC_BATCH_SIZE,
     batched_mark_stale_jobs_inactive,
 )
 from pipeline.stages.ingest.board_processing import IngestTotals, process_ingest_board
-from pipeline.stages.ingest.source_stream import fetch_source_jobs_streamed
+from pipeline.stages.ingest.source_stream import BoardFetchResult, fetch_source_jobs_streamed
 from pipeline.stages.ingest.sources.registry import (
     get_ashby_slugs,
     get_greenhouse_slugs,
@@ -34,7 +36,11 @@ from pipeline.stages.ingest.sources.lever import LeverClient
 from pipeline.stages.ingest.sources.ashby import AshbyClient
 from pipeline.stages.ingest.sources.recruitee import RecruiteeClient
 from pipeline.stages.ingest.sources.rippling import RipplingClient
-from pipeline.stages.ingest.sources.smartrecruiters import SmartRecruitersClient
+from pipeline.stages.ingest.sources.smartrecruiters import (
+    SmartRecruitersClient,
+    posting_id_from_apply_url,
+    posting_signature,
+)
 from pipeline.stages.ingest.sources.workable import WorkableClient
 from pipeline.stages.ingest.sources.protocols import JobSourceClient
 from pipeline.infra.pipeline_config import get_config
@@ -51,6 +57,67 @@ def _close_api_clients(*clients: JobSourceClient) -> None:
                 close()
             except Exception as exc:  # noqa: BLE001  # client close is best-effort
                 logger.warning("Failed to close %s client: %s", client.__class__.__name__, exc)
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceDone:
+    source_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceFailed:
+    source_name: str
+    error: Exception
+
+
+_QueueItem = tuple[str, BoardFetchResult] | _SourceDone | _SourceFailed
+
+
+async def _pump(source_name: str, stream: AsyncGenerator[BoardFetchResult, None], queue: asyncio.Queue[_QueueItem]) -> None:
+    """Feed one source's boards into the shared ingest queue, then a done (or failed) marker.
+
+    The bounded queue applies back-pressure: a source whose boards wait to be
+    ingested stops fetching more, so memory stays bounded by each source's
+    window (``ingest.slug_chunk_size``) plus the queue.
+    """
+    try:
+        # aclosing: on cancellation, cancel this source's pending fetches.
+        async with aclosing(stream) as boards:
+            async for board in boards:
+                await queue.put((source_name, board))
+    except Exception as exc:  # noqa: BLE001  # handed to the consumer, which re-raises it (CancelledError is not an Exception)
+        await queue.put(_SourceFailed(source_name, exc))
+        return
+    await queue.put(_SourceDone(source_name))
+
+
+async def _skip_unchanged_smartrecruiters_postings(
+    db: AsyncSession, client: SmartRecruitersClient, *, refresh_days: int
+) -> None:
+    """Give the client the stored postings it need not fetch again (see ``smartrecruiters``).
+
+    Best-effort: if the stored postings can't be read, every posting is fetched.
+    """
+    if refresh_days <= 1:
+        return
+    signatures: set[int] = set()
+    try:
+        async for slug, apply_url, posted_at, title in iter_settled_member_jobs(db, "smartrecruiters"):
+            posting_id = posting_id_from_apply_url(apply_url)
+            if posting_id is not None:
+                signatures.add(posting_signature(slug, posting_id, posted_at, title))
+        # End the read transaction instead of holding it open through the fetch.
+        await db.commit()
+    except Exception:  # noqa: BLE001  # an optimization must not fail ingest
+        logger.exception("SmartRecruiters: could not load stored postings; fetching every posting in full")
+        await db.rollback()
+        return
+    client.set_known_postings(signatures, refresh_days=refresh_days)
+    logger.info(
+        "SmartRecruiters: %d stored posting(s) are fetched again only if changed or due for their %d-day refresh",
+        len(signatures),
+        refresh_days,
+    )
 
 
 async def fetch_and_ingest_streamed(
@@ -94,78 +161,111 @@ async def fetch_and_ingest_streamed(
     recruitee: JobSourceClient = RecruiteeClient()
     workable: JobSourceClient = WorkableClient()
     rippling: JobSourceClient = RipplingClient()
-    smartrecruiters: JobSourceClient = SmartRecruitersClient()
+    smartrecruiters_client = SmartRecruitersClient()
+    smartrecruiters: JobSourceClient = smartrecruiters_client
 
     totals = IngestTotals()
     bootstrap = not await is_bootstrap_complete(db)
     source_stats: dict[str, SourceFetchStats] = {}
     failed_boards: list[str] = []
+    sources: tuple[tuple[str, list[str], JobSourceClient], ...] = (
+        ("Greenhouse", gh_slugs, greenhouse),
+        ("Lever", lever_slugs, lever),
+        ("Ashby", ashby_slugs, ashby),
+        ("Recruitee", recruitee_slugs, recruitee),
+        ("Workable", workable_slugs, workable),
+        ("Rippling", rippling_slugs, rippling),
+        ("SmartRecruiters", smartrecruiters_slugs, smartrecruiters),
+    )
+    # Every source is fetched at once: each is a different provider with its
+    # own rate limits, so ingest takes about as long as the slowest source
+    # instead of the sum of all of them (about 2h10m for the six besides
+    # SmartRecruiters on 2026-12-15). Boards are still ingested one at a time,
+    # on this one session, in the order they arrive.
+    queue: asyncio.Queue[_QueueItem] = asyncio.Queue(maxsize=len(sources))
+    pumps: list[asyncio.Task[None]] = []
+    source_totals: dict[str, int] = {}
+    board_counts: dict[str, int] = {}
     try:
-        for source_name, slugs, client in (
-            ("Greenhouse", gh_slugs, greenhouse),
-            ("Lever", lever_slugs, lever),
-            ("Ashby", ashby_slugs, ashby),
-            ("Recruitee", recruitee_slugs, recruitee),
-            ("Workable", workable_slugs, workable),
-            ("Rippling", rippling_slugs, rippling),
-            ("SmartRecruiters", smartrecruiters_slugs, smartrecruiters),
-        ):
-            source_key = source_name.lower()
-            stats = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
-            source_stats[source_key] = stats
-            source_total = 0
-            board_index = 0
-            # aclosing: if ingesting a board raises, cancel pending fetches
-            # now, before the finally below closes the clients they use.
-            async with aclosing(
-                fetch_source_jobs_streamed(
-                    source_name=source_name,
-                    slugs=slugs,
-                    fetch_func=client.fetch_jobs,
-                    chunk_size=chunk_size,
-                    api_fetch_concurrency=api_fetch_concurrency,
-                    not_found_cooldown_hours=not_found_cooldown_hours,
-                    run_id=str(sync_id),
-                    stats=stats,
-                )
-            ) as boards:
-                async for board in boards:
-                    board_index += 1
-                    if bootstrap and board.partial:
-                        # Skipped by process_ingest_board: its jobs have no
-                        # snapshot, so the source must not count as complete.
-                        stats.record_error("partial_board")
-                    try:
-                        source_total += await process_ingest_board(
-                            db,
-                            board,
-                            bootstrap=bootstrap,
-                            sync_id=sync_id,
-                            upsert_batch_size=upsert_batch_size,
-                            suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
-                            suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
-                            totals=totals,
-                        )
-                    except Exception:  # noqa: BLE001  # one bad board must not end the run (CancelledError is not an Exception)
-                        # Treated like a failed fetch: the board keeps its previous
-                        # snapshot, so nothing on it is deactivated, and the
-                        # source is reported incomplete.
-                        logger.exception(
-                            "Failed to ingest board %s/%s; keeping its previous snapshot", board.source, board.slug
-                        )
-                        await db.rollback()
-                        totals.boards_incomplete += 1
-                        failed_boards.append(f"{board.source}/{board.slug}")
-                        stats.record_error("board_processing_error")
-                    del board
-                    await asyncio.sleep(0)
-            logger.info(
-                "Fetched %d %s jobs from %d board(s)",
-                source_total,
-                source_name,
-                board_index,
+        # Before any fetch starts: priming reads the session the boards are
+        # then ingested on. Not during the bootstrap: it upserts (and so
+        # sights) only fetched jobs, and its global mark-stale would deactivate
+        # skipped postings.
+        if smartrecruiters_slugs and not bootstrap:
+            await _skip_unchanged_smartrecruiters_postings(
+                db, smartrecruiters_client, refresh_days=ingest_config.smartrecruiters_refresh_days
             )
+        for source_name, slugs, client in sources:
+            source_key = source_name.lower()
+            source_stats[source_key] = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
+            source_totals[source_name] = 0
+            board_counts[source_name] = 0
+            stream = fetch_source_jobs_streamed(
+                source_name=source_name,
+                slugs=slugs,
+                fetch_func=client.fetch_jobs,
+                chunk_size=chunk_size,
+                api_fetch_concurrency=api_fetch_concurrency,
+                not_found_cooldown_hours=not_found_cooldown_hours,
+                run_id=str(sync_id),
+                stats=source_stats[source_key],
+            )
+            pumps.append(asyncio.create_task(_pump(source_name, stream, queue), name=f"ingest-{source_key}"))
+
+        remaining = len(pumps)
+        while remaining:
+            item = await queue.get()
+            if isinstance(item, _SourceFailed):
+                raise item.error
+            if isinstance(item, _SourceDone):
+                remaining -= 1
+                if item.source_name == "SmartRecruiters":
+                    smartrecruiters_client.clear_known_postings()
+                logger.info(
+                    "Fetched %d %s jobs from %d board(s)",
+                    source_totals[item.source_name],
+                    item.source_name,
+                    board_counts[item.source_name],
+                )
+                continue
+            source_name, board = item
+            stats = source_stats[source_name.lower()]
+            board_counts[source_name] += 1
+            if bootstrap and (board.partial or board.unchanged_posting_ids):
+                # Skipped by process_ingest_board: its jobs have no
+                # snapshot, so the source must not count as complete.
+                stats.record_error("partial_board")
+            try:
+                source_totals[source_name] += await process_ingest_board(
+                    db,
+                    board,
+                    bootstrap=bootstrap,
+                    sync_id=sync_id,
+                    upsert_batch_size=upsert_batch_size,
+                    suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
+                    suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
+                    totals=totals,
+                )
+            except Exception:  # noqa: BLE001  # one bad board must not end the run (CancelledError is not an Exception)
+                # Treated like a failed fetch: the board keeps its previous
+                # snapshot, so nothing on it is deactivated, and the
+                # source is reported incomplete.
+                logger.exception(
+                    "Failed to ingest board %s/%s; keeping its previous snapshot", board.source, board.slug
+                )
+                await db.rollback()
+                totals.boards_incomplete += 1
+                failed_boards.append(f"{board.source}/{board.slug}")
+                stats.record_error("board_processing_error")
+            del board, item
     finally:
+        # On an error, cancel every source's pending fetches now, before the
+        # clients they use are closed.
+        for pump in pumps:
+            pump.cancel()
+        if pumps:
+            await asyncio.gather(*pumps, return_exceptions=True)
+        smartrecruiters_client.clear_known_postings()
         _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
     if failed_boards:

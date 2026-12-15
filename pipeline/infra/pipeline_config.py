@@ -42,6 +42,13 @@ class IngestConfig(BaseModel):
     # job is deactivated for it.
     not_found_source_ratio: float = Field(default=0.5, gt=0, le=1)
     not_found_source_min_slugs: int = Field(default=10, ge=1)
+    # SmartRecruiters needs one detail request per posting. A posting already
+    # stored with the same title and release date is not fetched again, except
+    # that each run fetches a different ~1/smartrecruiters_refresh_days of them
+    # in full, which picks up edits that keep both (on average every N runs,
+    # whatever the run schedule). 1 (or 0) fetches every posting on every run.
+    # Not applied during the snapshot bootstrap.
+    smartrecruiters_refresh_days: int = Field(default=7, ge=0)
 
 
 class SyncConfig(BaseModel):

@@ -8,24 +8,34 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pipeline.domain.board_snapshot import build_board_snapshot
+from pipeline.domain.board_snapshot import build_board_snapshot, with_kept_entries
 from pipeline.domain.schemas import JobSchema
 from pipeline.repositories.board_snapshots import (
     MAX_CARRIES,
+    load_settled_board_entries,
     load_snapshot,
     persist_bootstrap_snapshot,
     reconcile_board,
 )
 from pipeline.stages.cleanup.location.source_fields import normalize_source_location
 from pipeline.stages.ingest.source_stream import BoardFetchResult
+from pipeline.stages.ingest.sources.smartrecruiters import posting_id_from_apply_url as smartrecruiters_posting_id
 from pipeline.stages.ingest.upsert import upsert_jobs
 
 logger = logging.getLogger(__name__)
+
+
+#: Per source, how to read a posting id back from a stored job's apply URL, for
+#: sources that skip fetching unchanged postings (see ``ListedJobs``).
+_POSTING_ID_FROM_APPLY_URL: dict[str, Callable[[str], str | None]] = {
+    "smartrecruiters": smartrecruiters_posting_id,
+}
 
 
 @dataclass(slots=True)
@@ -70,6 +80,28 @@ def is_suspicious_board_drop(
     if new_count == 0:
         return True
     return previous_count >= min_count and new_count < previous_count * (1 - ratio)
+
+
+async def _kept_entries(
+    db: AsyncSession, board: BoardFetchResult, posting_ids: frozenset[str]
+) -> tuple[dict[str, str], set[str]]:
+    """Stored manifest entries (fingerprint to hash) for ``posting_ids``, and the ids found.
+
+    Only settled entries count (see ``load_settled_board_entries``). An id
+    can be missing because the posting is new (its detail failed before it
+    was ever stored) or its stored entry is pending or carried.
+    """
+    posting_id_for = _POSTING_ID_FROM_APPLY_URL.get(board.source)
+    kept: dict[str, str] = {}
+    found: set[str] = set()
+    if posting_id_for is None:
+        return kept, found
+    for fingerprint, content_hash, apply_url in await load_settled_board_entries(db, board.source, board.slug):
+        posting_id = posting_id_for(apply_url)
+        if posting_id is not None and posting_id in posting_ids:
+            kept[fingerprint] = content_hash
+            found.add(posting_id)
+    return kept, found
 
 
 async def _ingest_bootstrap_board(
@@ -199,8 +231,34 @@ async def process_ingest_board(
         totals.boards_incomplete += 1
         return 0
 
-    snapshot = build_board_snapshot(with_source_location(job) for job in board.jobs)
-    totals.total_fetched += len(board.jobs)
+    # Postings listed without a fresh detail (skipped as unchanged, or whose
+    # detail request failed) keep their stored entries: they are still on the
+    # board, so only postings gone from the listing are struck. The board is
+    # partial (nothing struck beyond the counted carry) only while some of them
+    # have no stored entry to keep.
+    kept: dict[str, str] = {}
+    without_detail = board.unchanged_posting_ids | board.failed_posting_ids
+    if without_detail:
+        kept, found = await _kept_entries(db, board, without_detail)
+        missing_unchanged = board.unchanged_posting_ids - found
+        if missing_unchanged:
+            logger.warning(
+                "%s/%s: %d unchanged posting(s) have no stored entry; treating the board as partial",
+                board.source,
+                board.slug,
+                len(missing_unchanged),
+            )
+        partial = bool(missing_unchanged or (board.failed_posting_ids - found)) or (
+            board.partial and not board.failed_posting_ids
+        )
+        board = replace(board, partial=partial)
+        if partial and bootstrap:
+            totals.boards_incomplete += 1
+            return 0
+
+    snapshot = with_kept_entries(build_board_snapshot(with_source_location(job) for job in board.jobs), kept)
+    listed = len(board.jobs) + len(kept)
+    totals.total_fetched += listed
 
     if bootstrap:
         await _ingest_bootstrap_board(
@@ -223,4 +281,4 @@ async def process_ingest_board(
             suspicious_drop_min_count=suspicious_drop_min_count,
             totals=totals,
         )
-    return len(board.jobs)
+    return listed

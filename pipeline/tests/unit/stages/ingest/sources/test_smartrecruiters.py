@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from pipeline.stages.ingest.sources.client_base import PartialJobList
+from pipeline.stages.ingest.sources.client_base import failed_posting_ids, is_partial
 from pipeline.stages.ingest.sources import smartrecruiters as sr
 from pipeline.stages.ingest.sources.smartrecruiters import SmartRecruitersClient, SmartRecruitersListingTooLarge
 
@@ -115,4 +115,211 @@ def test_smartrecruiters_persistent_detail_errors_keep_the_rest_and_mark_board_p
     with SmartRecruitersClient() as client:
         jobs = client.fetch_jobs("Acme")
     assert len(jobs) == 1
-    assert isinstance(jobs, PartialJobList)
+    assert is_partial(jobs)
+    assert failed_posting_ids(jobs) == frozenset({"1", "2"})
+
+
+# --- skipping unchanged postings --------------------------------------------
+
+from datetime import date, datetime, timezone  # noqa: E402
+
+from pipeline.stages.ingest.sources.client_base import (  # noqa: E402
+    ListedJobs,
+    unchanged_posting_ids,
+)
+from pipeline.stages.ingest.sources.smartrecruiters import (  # noqa: E402
+    posting_id_from_apply_url,
+    posting_signature,
+)
+
+RELEASED = "2026-05-16T22:08:22.000Z"
+#: As stored in ``jobs.posted_at``.
+STORED_RELEASED = datetime(2026, 5, 16, 22, 8, 22, tzinfo=timezone.utc)
+TODAY = date(2026, 12, 15)
+#: A refresh period so long that no posting in these tests is due (a posting is
+#: due when crc32("<id>:<day>") is a multiple of it).
+NEVER_DUE = 2**31 - 1
+
+
+def _listed(posting_id: str, name: str | None = None, released: str = RELEASED) -> dict:
+    return {"id": posting_id, "name": name or f"Intern {posting_id}", "releasedDate": released}
+
+
+def _known(*posting_ids: str) -> set[int]:
+    return {posting_signature("Acme", i, STORED_RELEASED, f"Intern {i}") for i in posting_ids}
+
+
+def _router(listing: list[dict], requested: list[str]):
+    def router(url, params):
+        if url == BASE:
+            return 200, {"totalFound": len(listing), "content": listing}
+        posting_id = url.rsplit("/", 1)[1]
+        requested.append(posting_id)
+        return 200, _detail(posting_id)
+
+    return router
+
+
+def test_unchanged_postings_are_not_fetched_again(fake_http) -> None:
+    requested: list[str] = []
+    fake_http(_router([_listed("1"), _listed("2"), _listed("3")], requested))
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1", "2"), refresh_days=NEVER_DUE, today=TODAY)
+        jobs = client.fetch_jobs("Acme")
+
+    assert requested == ["3"]
+    assert [job.title for job in jobs] == ["Intern 3"]
+    assert isinstance(jobs, ListedJobs)
+    assert unchanged_posting_ids(jobs) == frozenset({"1", "2"})
+    assert not is_partial(jobs)
+
+
+def test_renamed_or_re_released_postings_are_fetched(fake_http) -> None:
+    requested: list[str] = []
+    listing = [_listed("1", name="Senior Intern 1"), _listed("2", released="2026-06-01T00:00:00.000Z"), _listed("3")]
+    fake_http(_router(listing, requested))
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1", "2", "3"), refresh_days=NEVER_DUE, today=TODAY)
+        jobs = client.fetch_jobs("Acme")
+
+    assert sorted(requested) == ["1", "2"]
+    assert unchanged_posting_ids(jobs) == frozenset({"3"})
+
+
+def test_a_known_posting_on_another_board_is_fetched(fake_http) -> None:
+    requested: list[str] = []
+    fake_http(_router([_listed("1")], requested))
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(
+            {posting_signature("Other", "1", STORED_RELEASED, "Intern 1")}, refresh_days=NEVER_DUE, today=TODAY
+        )
+        jobs = client.fetch_jobs("Acme")
+
+    assert requested == ["1"]
+    assert not isinstance(jobs, ListedJobs)
+
+
+@pytest.mark.parametrize("days_between_runs", [1, 7])
+def test_each_run_refreshes_a_different_seventh_of_unchanged_postings(fake_http, days_between_runs) -> None:
+    ids = [str(744000000000000 + i) for i in range(700)]
+    known = _known(*ids)
+    refreshed: list[set[str]] = []
+    for run in range(4):
+        requested: list[str] = []
+        fake_http(_router([_listed(i) for i in ids], requested))
+        with SmartRecruitersClient() as client:
+            client.set_known_postings(
+                known, refresh_days=7, today=date.fromordinal(TODAY.toordinal() + run * days_between_runs)
+            )
+            jobs = client.fetch_jobs("Acme")
+        refreshed.append(set(requested))
+        assert len(jobs) + len(unchanged_posting_ids(jobs)) == len(ids)
+
+    # About 100 of 700 per run, and not the same ones on a weekly schedule.
+    assert all(60 <= len(run) <= 140 for run in refreshed), [len(run) for run in refreshed]
+    assert all(len(refreshed[0] & later) < 40 for later in refreshed[1:])
+
+
+def test_a_run_refetches_the_same_postings_when_resumed_the_same_day(fake_http) -> None:
+    ids = [str(i) for i in range(200)]
+    runs = []
+    for _ in range(2):
+        requested: list[str] = []
+        fake_http(_router([_listed(i) for i in ids], requested))
+        with SmartRecruitersClient() as client:
+            client.set_known_postings(_known(*ids), refresh_days=7, today=TODAY)
+            client.fetch_jobs("Acme")
+        runs.append(set(requested))
+    assert runs[0] == runs[1]
+
+
+def test_failing_details_beside_unchanged_postings_do_not_fail_the_board(fake_http) -> None:
+    def router(url, params):
+        if url == BASE:
+            return 200, {"totalFound": 2, "content": [_listed("1"), _listed("2")]}
+        return 403, {}
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1"), refresh_days=NEVER_DUE, today=TODAY)
+        jobs = client.fetch_jobs("Acme")
+
+    assert list(jobs) == []
+    assert unchanged_posting_ids(jobs) == frozenset({"1"})
+    assert is_partial(jobs)
+    assert failed_posting_ids(jobs) == frozenset({"2"})
+
+
+def test_failing_details_with_nothing_skipped_still_fail_the_board(fake_http) -> None:
+    def router(url, params):
+        if url == BASE:
+            return 200, {"totalFound": 1, "content": [_listed("1")]}
+        return 403, {}
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(set(), refresh_days=NEVER_DUE, today=TODAY)
+        with pytest.raises(httpx.HTTPStatusError):
+            client.fetch_jobs("Acme")
+
+
+@pytest.mark.parametrize("refresh_days", [0, 1])
+def test_refresh_days_of_one_or_less_fetches_every_posting(fake_http, refresh_days) -> None:
+    requested: list[str] = []
+    fake_http(_router([_listed("1"), _listed("2")], requested))
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1", "2"), refresh_days=refresh_days, today=TODAY)
+        jobs = client.fetch_jobs("Acme")
+
+    assert sorted(requested) == ["1", "2"]
+    assert not isinstance(jobs, ListedJobs)
+
+
+def test_cleared_known_postings_fetch_everything(fake_http) -> None:
+    requested: list[str] = []
+    fake_http(_router([_listed("1")], requested))
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1"), refresh_days=NEVER_DUE, today=TODAY)
+        client.clear_known_postings()
+        client.fetch_jobs("Acme")
+
+    assert requested == ["1"]
+
+
+def test_failed_details_beside_unchanged_postings_mark_the_board_partial(fake_http) -> None:
+    def router(url, params):
+        if url == BASE:
+            return 200, {"totalFound": 3, "content": [_listed("1"), _listed("2"), _listed("3")]}
+        return (403, {}) if url.endswith("/2") else (200, _detail(url.rsplit("/", 1)[1]))
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        client.set_known_postings(_known("1"), refresh_days=NEVER_DUE, today=TODAY)
+        jobs = client.fetch_jobs("Acme")
+
+    assert [job.title for job in jobs] == ["Intern 3"]
+    assert unchanged_posting_ids(jobs) == frozenset({"1"})
+    assert is_partial(jobs)
+    assert failed_posting_ids(jobs) == frozenset({"2"})
+
+
+def test_stored_job_and_listing_produce_the_same_signature() -> None:
+    # posted_at comes back from PostgreSQL with microseconds; the listing has ms.
+    stored = posting_signature("Acme", "7", datetime(2026, 5, 16, 22, 8, 22, 310000, tzinfo=timezone.utc), "Intern")
+    listed = posting_signature("Acme", "7", sr.parse_iso_datetime("2026-05-16T22:08:22.310Z"), " Intern\x00 ")
+    assert stored == listed
+    assert posting_signature("Acme", "7", None, "Intern") != stored
+
+
+@pytest.mark.parametrize(
+    ("url", "posting_id"),
+    [
+        ("https://jobs.smartrecruiters.com/Acme/744000012345678-software-intern", "744000012345678"),
+        ("https://jobs.smartrecruiters.com/ArtechInformationSystemLLC/89128433-sql-server-developer", "89128433"),
+        ("https://jobs.smartrecruiters.com/Acme/744000012345678", "744000012345678"),
+        ("https://jobs.smartrecruiters.com/Acme/not-a-posting", None),
+        ("https://example.com/Acme/744000012345678-intern", None),
+    ],
+)
+def test_posting_id_from_apply_url(url, posting_id) -> None:
+    assert posting_id_from_apply_url(url) == posting_id

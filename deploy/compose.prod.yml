@@ -353,7 +353,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    mem_limit: 1g
+    # 1g was OOM-killed mid-ingest (2026-12-15); ingest now fetches every
+    # source at once.
+    mem_limit: ${PIPELINE_MEMORY_LIMIT:-3g}
     cpus: ${PIPELINE_CPU_LIMIT:-2.0}
 
 networks:

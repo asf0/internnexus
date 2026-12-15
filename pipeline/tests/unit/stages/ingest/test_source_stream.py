@@ -293,3 +293,38 @@ async def test_dns_lookups_are_not_starved_by_blocked_fetches():
         release.set()
         await consumer
         await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_board_result_carries_unchanged_postings_and_partial_flag():
+    from pipeline.stages.ingest.sources.client_base import ListedJobs, PartialJobList
+
+    results = {
+        "skipped": ListedJobs([], unchanged_posting_ids=frozenset({"1"})),
+        "failed": ListedJobs([], unchanged_posting_ids=frozenset({"1"}), failed_posting_ids=frozenset({"2"})),
+        "partial": PartialJobList([]),
+        "plain": [],
+    }
+    boards = {board.slug: board async for board in _stream(list(results), results.__getitem__, chunk_size=3, concurrency=3)}
+
+    assert (boards["skipped"].unchanged_posting_ids, boards["skipped"].partial) == (frozenset({"1"}), False)
+    assert (boards["partial"].unchanged_posting_ids, boards["partial"].partial) == (frozenset(), True)
+    assert (boards["plain"].unchanged_posting_ids, boards["plain"].partial) == (frozenset(), False)
+    assert (boards["failed"].partial, boards["failed"].failed_posting_ids) == (True, frozenset({"2"}))
+    assert boards["skipped"].failed_posting_ids == frozenset()
+
+
+
+@pytest.mark.asyncio
+async def test_unchanged_postings_count_as_fetched_jobs():
+    from pipeline.domain.sync_result import SourceFetchStats
+    from pipeline.stages.ingest.sources.client_base import ListedJobs
+
+    stats = SourceFetchStats(source="smartrecruiters", configured_slugs=1)
+    jobs = ListedJobs([], unchanged_posting_ids=frozenset({"1", "2"}))
+    stream = source_stream.fetch_source_jobs_streamed(
+        "SmartRecruiters", ["acme"], lambda _slug: jobs, chunk_size=1, api_fetch_concurrency=1,
+        not_found_cooldown_hours=1, stats=stats,
+    )
+    _ = [board async for board in stream]
+    assert stats.jobs_fetched == 2

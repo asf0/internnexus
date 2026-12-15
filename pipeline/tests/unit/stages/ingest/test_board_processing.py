@@ -291,3 +291,146 @@ async def test_reconciled_snapshot_carries_normalized_source_location(monkeypatc
 
     [job] = seen["jobs"]
     assert (job.city, job.state, job.country) == ("New York", "New York", "United States")
+
+
+# --- postings listed but not fetched again ------------------------------------
+
+
+def _sr_posting(posting_id: str) -> JobSchema:
+    return JobSchema(
+        source="smartrecruiters",
+        title=f"Intern {posting_id}",
+        company="Acme",
+        location="Remote",
+        apply_url=f"https://jobs.smartrecruiters.com/Acme/{posting_id}-intern",
+        description_text="A detailed internship description for the board test.",
+    )
+
+
+def _stored_entries(*posting_ids: str):
+    from pipeline.domain.job_identity import fingerprint_for
+
+    return [
+        (fingerprint_for(_sr_posting(i)), f"hash-{i}", _sr_posting(i).apply_url) for i in posting_ids
+    ] + [("unrelated-fp", "hash-x", "https://jobs.smartrecruiters.com/Acme/999-other")]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_postings_keep_their_stored_entries(monkeypatch) -> None:
+    from pipeline.domain.job_identity import fingerprint_for
+
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, snapshot, *, batch_size, verified):
+        seen.update(manifest=dict(snapshot.manifest), jobs=set(snapshot.jobs_by_fingerprint))
+        return BoardReconcileStats()
+
+    async def _entries(_db, source, slug):
+        assert (source, slug) == ("smartrecruiters", "Acme")
+        return _stored_entries("1", "2")
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_settled_board_entries", _entries)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+    board = BoardFetchResult(
+        "smartrecruiters", "Acme", [_sr_posting("3")], unchanged_posting_ids=frozenset({"1", "2"})
+    )
+    kwargs = _process_kwargs(bootstrap=False)
+
+    listed = await board_processing.process_ingest_board(object(), board, **kwargs)
+
+    one, two, three = (fingerprint_for(_sr_posting(i)) for i in "123")
+    assert seen["manifest"][one] == "hash-1"
+    assert seen["manifest"][two] == "hash-2"
+    assert set(seen["manifest"]) == {one, two, three}
+    assert seen["jobs"] == {three}
+    assert listed == 3
+    assert kwargs["totals"].total_fetched == 3
+
+
+@pytest.mark.asyncio
+async def test_unchanged_posting_without_a_stored_entry_makes_the_board_partial(monkeypatch) -> None:
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, snapshot, *, batch_size, verified, preserve_missing, carry_limit):
+        seen.update(entries=len(snapshot.manifest), preserve_missing=preserve_missing, carry_limit=carry_limit)
+        return BoardReconcileStats()
+
+    async def _entries(*_a):
+        return _stored_entries("1")
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_settled_board_entries", _entries)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+    board = BoardFetchResult("smartrecruiters", "Acme", [], unchanged_posting_ids=frozenset({"1", "2"}))
+
+    await board_processing.process_ingest_board(object(), board, **_process_kwargs(bootstrap=False))
+
+    assert seen == {"entries": 1, "preserve_missing": True, "carry_limit": board_processing.MAX_CARRIES}
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_board_with_an_unresolved_unchanged_posting_is_skipped(monkeypatch) -> None:
+    async def _entries(*_a):
+        return []
+
+    async def _fail(*_a, **_k):
+        raise AssertionError("must not persist")
+
+    monkeypatch.setattr(board_processing, "load_settled_board_entries", _entries)
+    monkeypatch.setattr(board_processing, "persist_bootstrap_snapshot", _fail)
+    board = BoardFetchResult("smartrecruiters", "Acme", [], unchanged_posting_ids=frozenset({"1"}))
+    kwargs = _process_kwargs(bootstrap=True)
+
+    assert await board_processing.process_ingest_board(object(), board, **kwargs) == 0
+    assert kwargs["totals"].boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "partial"),
+    [
+        (("1", "2"), False),  # every failed posting has a stored entry: a normal reconcile
+        (("1",), True),  # "2" is new: nothing to keep, so the board is partial
+    ],
+)
+async def test_failed_postings_keep_their_stored_entries(monkeypatch, stored, partial) -> None:
+    from pipeline.domain.job_identity import fingerprint_for
+
+    seen: dict = {}
+
+    async def _reconcile(_db, _source, _slug, snapshot, *, batch_size, verified, **preserve):
+        seen.update(manifest=dict(snapshot.manifest), verified=verified, preserve=preserve)
+        return BoardReconcileStats()
+
+    async def _entries(*_a):
+        return _stored_entries(*stored)
+
+    async def _not_suspicious(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    monkeypatch.setattr(board_processing, "load_settled_board_entries", _entries)
+    monkeypatch.setattr(board_processing, "_should_preserve_suspicious_drop", _not_suspicious)
+    board = BoardFetchResult(
+        "smartrecruiters",
+        "Acme",
+        [],
+        partial=True,
+        unchanged_posting_ids=frozenset({"1"}),
+        failed_posting_ids=frozenset({"2"}),
+    )
+
+    await board_processing.process_ingest_board(object(), board, **_process_kwargs(bootstrap=False))
+
+    kept = {fingerprint_for(_sr_posting(i)): f"hash-{i}" for i in stored}
+    assert seen["manifest"] == kept
+    assert seen["verified"] is True
+    expected = {"preserve_missing": True, "carry_limit": board_processing.MAX_CARRIES} if partial else {}
+    assert seen["preserve"] == expected
