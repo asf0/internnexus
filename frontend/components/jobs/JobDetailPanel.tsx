@@ -1,7 +1,7 @@
 'use client';
 
 import { formatDisplayDate } from '@/lib/format-date';
-import { X, ExternalLink, CheckCircle2, CircleCheck } from 'lucide-react';
+import { X, ExternalLink, Check, CircleCheck } from 'lucide-react';
 import { Badge, Button, LoadingSpinner } from '@/components/ui';
 import { JOB_TYPE_LABEL_MAP, WORK_MODE_LABEL_MAP } from '@/lib/constants';
 import { formatCategoryLabel } from '@/lib/utils';
@@ -37,7 +37,7 @@ export default function JobDetailPanel({
 }: JobDetailPanelProps) {
   if (!job && !isLoading) {
     return (
-      <div className="border-border bg-surface flex h-full items-center justify-center rounded-2xl border p-8">
+      <div className="border-border bg-surface flex h-full items-center justify-center rounded-xl border p-8">
         <p className="text-foreground-muted">Select a job to view details</p>
       </div>
     );
@@ -46,7 +46,7 @@ export default function JobDetailPanel({
   if (!job) return null;
 
   return (
-    <div className="border-border bg-surface flex h-full flex-col rounded-2xl border">
+    <div className="border-border bg-surface flex h-full flex-col rounded-xl border">
       {/* Header */}
       <div className="border-border flex items-start justify-between border-b p-6">
         <div className="flex-1 pr-4">
@@ -121,39 +121,42 @@ export default function JobDetailPanel({
         )}
       </div>
 
-      {/* Footer */}
+      {/* Footer: one primary action, with the applied toggle beside it. */}
       {job.apply_url && !isUnavailable && (
-        <div className="border-border border-t p-6">
-          {onToggleApplied && (
-            <button
-              type="button"
-              onClick={() => onToggleApplied(!isApplied)}
-              disabled={isAppliedPending}
-              aria-busy={isAppliedPending}
-              className="border-border text-foreground-secondary hover:bg-surface-subtle mb-3 inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:cursor-wait disabled:opacity-50"
-            >
-              {isApplied ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  Applied
-                </>
-              ) : (
-                <>
-                  <CircleCheck className="h-4 w-4" />
-                  Mark as applied
-                </>
-              )}
-            </button>
-          )}
+        <div className="border-border flex items-center gap-3 border-t p-4 sm:p-6">
           <Button
             type="button"
             size="lg"
             onClick={() => onApply?.(job.id, job.apply_url)}
-            className="w-full"
+            className="flex-1"
           >
             Apply Now
-            <ExternalLink className="h-4 w-4" />
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
           </Button>
+          {onToggleApplied && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              onClick={() => onToggleApplied(!isApplied)}
+              disabled={isAppliedPending}
+              aria-busy={isAppliedPending}
+              title={isApplied ? 'Mark as not applied' : undefined}
+              className={`disabled:cursor-wait ${isApplied ? 'border-success text-success' : ''}`}
+            >
+              {isApplied ? (
+                <>
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  Applied
+                </>
+              ) : (
+                <>
+                  <CircleCheck className="h-4 w-4" aria-hidden="true" />
+                  Mark as applied
+                </>
+              )}
+            </Button>
+          )}
         </div>
       )}
     </div>

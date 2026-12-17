@@ -18,7 +18,9 @@ test.describe('representative UI quality gates', () => {
         name: 'Internships & entry-level jobs from company career sites',
       })
     ).toBeVisible();
-    await expect(page.getByRole('link', { name: 'InternNexus', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('banner').getByRole('link', { name: 'InternNexus', exact: true })
+    ).toBeVisible();
     await expect(page.getByRole('article', { name: /Frontend Engineering Intern/ })).toBeVisible();
     await page.getByRole('link', { name: 'Frontend Engineering Intern' }).click();
     await expect(

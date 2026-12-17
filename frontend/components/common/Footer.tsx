@@ -1,106 +1,142 @@
-'use client';
-
-import { useState } from 'react';
 import Link from 'next/link';
-import { MessageCircle } from 'lucide-react';
-import { AboutModal, PrivacyModal, TermsModal } from '@/components/modals';
-import { Button } from '@/components/ui';
+import { ArrowUpRight } from 'lucide-react';
 import { GitHubBrandIcon, LinkedInBrandIcon } from './BrandIcons';
+
+interface FooterLink {
+  readonly label: string;
+  readonly href: string;
+  readonly external?: boolean;
+}
+
+interface FooterColumn {
+  readonly id: string;
+  readonly heading: string;
+  readonly links: readonly FooterLink[];
+}
+
+const REPO_URL = 'https://github.com/asf0/internnexus';
+
+const COLUMNS: readonly FooterColumn[] = [
+  {
+    id: 'footer-browse',
+    heading: 'Browse',
+    links: [
+      { label: 'All jobs', href: '/' },
+      { label: 'Internships', href: '/?job_type=internship' },
+      { label: 'Remote roles', href: '/?work_mode=remote' },
+      { label: 'Companies', href: '/companies' },
+      { label: 'Categories', href: '/categories' },
+    ],
+  },
+  {
+    id: 'footer-project',
+    heading: 'Project',
+    links: [
+      { label: 'About', href: '/about' },
+      { label: 'Report an issue', href: `${REPO_URL}/issues`, external: true },
+      { label: 'Source code', href: REPO_URL, external: true },
+    ],
+  },
+  {
+    id: 'footer-legal',
+    heading: 'Legal',
+    links: [
+      { label: 'Privacy Policy', href: '/privacy' },
+      { label: 'Terms of Service', href: '/terms' },
+    ],
+  },
+];
+
+const SOCIAL_LINKS = [
+  {
+    label: 'asf0 on GitHub (opens in a new tab)',
+    href: 'https://github.com/asf0',
+    icon: GitHubBrandIcon,
+  },
+  {
+    label: 'asf0 on LinkedIn (opens in a new tab)',
+    href: 'https://linkedin.com/in/ataidesantos',
+    icon: LinkedInBrandIcon,
+  },
+];
+
+const linkClassName =
+  'text-foreground-secondary hover:text-foreground focus-visible:ring-focus-ring inline-flex items-center gap-1 rounded-sm text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none';
+
+function FooterNavLink({ link }: { readonly link: FooterLink }) {
+  if (link.external) {
+    return (
+      <a href={link.href} target="_blank" rel="noopener noreferrer" className={linkClassName}>
+        {link.label}
+        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="sr-only">(opens in a new tab)</span>
+      </a>
+    );
+  }
+  return (
+    <Link href={link.href} className={linkClassName}>
+      {link.label}
+    </Link>
+  );
+}
 
 export default function Footer() {
   const currentYear = new Date().getFullYear();
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
-  const [termsOpen, setTermsOpen] = useState(false);
-
-  const socialLinks = [
-    {
-      name: 'GitHub',
-      href: 'https://github.com/asf0',
-      icon: GitHubBrandIcon,
-    },
-    {
-      name: 'LinkedIn',
-      href: 'https://linkedin.com/in/ataidesantos',
-      icon: LinkedInBrandIcon,
-    },
-    {
-      name: 'Support',
-      href: 'https://github.com/asf0/internnexus/issues',
-      icon: MessageCircle,
-    },
-  ];
-
-  const footerLinks = [
-    { name: 'Companies', href: '/companies', action: null },
-    { name: 'Categories', href: '/categories', action: null },
-    { name: 'About', href: '/about', action: () => setAboutOpen(true) },
-    { name: 'Privacy', href: '/privacy', action: () => setPrivacyOpen(true) },
-    { name: 'Terms', href: '/terms', action: () => setTermsOpen(true) },
-  ];
 
   return (
-    <footer className="text-foreground bg-transparent">
-      <div className="mx-auto w-full max-w-(--breakpoint-2xl) px-4 py-8 sm:px-6 lg:px-8">
-        <div className="flex flex-col items-center justify-between gap-6 md:flex-row">
-          {/* Logo/Brand */}
-          <div className="flex items-center gap-2">
-            <span className="text-foreground text-xl font-bold">InternNexus</span>
-          </div>
-
-          {/* Navigation Links */}
-          <nav className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
-            {footerLinks.map((link) =>
-              link.action ? (
-                <Button key={link.name} variant="ghost" size="sm" asChild>
-                  <Link
-                    href={link.href}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      link.action();
-                    }}
+    <footer className="border-border bg-surface mt-16 border-t">
+      <div className="mx-auto w-full max-w-(--breakpoint-2xl) px-4 py-12 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-10 md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
+          <div className="col-span-2 md:col-span-1">
+            <Link
+              href="/"
+              className="text-foreground focus-visible:ring-focus-ring rounded-sm text-lg font-bold tracking-tight focus-visible:ring-2 focus-visible:outline-none"
+            >
+              InternNexus
+            </Link>
+            <p className="text-foreground-secondary mt-3 max-w-xs text-sm leading-6">
+              Internships and entry-level roles, pulled straight from company career sites and
+              searchable in one place.
+            </p>
+            <ul className="mt-5 flex gap-2">
+              {SOCIAL_LINKS.map((social) => (
+                <li key={social.href}>
+                  <a
+                    href={social.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={social.label}
+                    title={social.label}
+                    className="border-border text-foreground-secondary hover:bg-surface-subtle hover:text-foreground focus-visible:ring-focus-ring flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:ring-2 focus-visible:outline-none"
                   >
-                    {link.name}
-                  </Link>
-                </Button>
-              ) : (
-                <Button key={link.name} variant="ghost" size="sm" asChild>
-                  <Link href={link.href}>{link.name}</Link>
-                </Button>
-              )
-            )}
-          </nav>
-
-          {/* Social Links */}
-          <div className="flex items-center gap-4">
-            {socialLinks.map((social) => (
-              <a
-                key={social.name}
-                href={social.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="bg-surface-subtle text-foreground-secondary hover:bg-surface-raised hover:text-foreground focus-visible:ring-focus-ring flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none"
-                aria-label={social.name}
-              >
-                <social.icon className="h-5 w-5" />
-              </a>
-            ))}
+                    <social.icon className="h-4 w-4" />
+                  </a>
+                </li>
+              ))}
+            </ul>
           </div>
+
+          {COLUMNS.map((column) => (
+            <nav key={column.id} aria-labelledby={column.id}>
+              <h2 id={column.id} className="text-foreground text-sm font-semibold">
+                {column.heading}
+              </h2>
+              <ul className="mt-4 space-y-3">
+                {column.links.map((link) => (
+                  <li key={link.href}>
+                    <FooterNavLink link={link} />
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          ))}
         </div>
 
-        {/* Bottom bar */}
-        <div className="border-border mt-8 flex flex-col items-center justify-between gap-4 border-t pt-8 md:flex-row">
-          <p className="text-foreground-muted text-sm">
-            © {currentYear} InternNexus. Built and maintained by asf0.
-          </p>
-          <p className="text-foreground-muted text-xs">Job discovery and matching</p>
+        <div className="border-border text-foreground-muted mt-12 flex flex-col gap-2 border-t pt-6 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <p>© {currentYear} InternNexus. Built and maintained by asf0.</p>
+          <p>Not an employer or recruiter. Always confirm details on the employer’s site.</p>
         </div>
       </div>
-
-      {/* Modals */}
-      <AboutModal isOpen={aboutOpen} onClose={() => setAboutOpen(false)} />
-      <PrivacyModal isOpen={privacyOpen} onClose={() => setPrivacyOpen(false)} />
-      <TermsModal isOpen={termsOpen} onClose={() => setTermsOpen(false)} />
     </footer>
   );
 }

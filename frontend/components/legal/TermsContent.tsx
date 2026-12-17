@@ -1,12 +1,5 @@
-'use client';
-
+import { LegalFooter } from './LegalFooter';
 import LegalSection from './LegalSection';
-import Modal from './Modal';
-
-interface TermsModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
 
 export function TermsContent() {
   return (
@@ -88,33 +81,15 @@ export function TermsContent() {
         </p>
       </LegalSection>
 
-      <div className="border-border border-t pt-5">
-        <h3 className="text-foreground text-sm font-semibold">Changes to these terms</h3>
+      <div id="changes-to-these-terms" className="border-border scroll-mt-6 border-t pt-5">
+        <h2 className="text-foreground text-base font-semibold">Changes to these terms</h2>
         <p className="text-foreground-secondary mt-2 text-sm leading-6">
           These terms may be updated as the service changes. The effective date below identifies the
           current version. Continued use after an update means you accept the revised terms.
         </p>
       </div>
 
-      <div className="border-border text-foreground-muted flex flex-col gap-1 border-t pt-4 text-xs sm:flex-row sm:items-center sm:justify-between">
-        <p>Effective and last updated: July 3, 2026</p>
-        <a
-          href="https://github.com/asf0/internnexus/issues"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-foreground decoration-border font-medium underline underline-offset-4"
-        >
-          Terms questions
-        </a>
-      </div>
+      <LegalFooter updated="July 3, 2026" questionsLabel="Terms questions" />
     </div>
-  );
-}
-
-export default function TermsModal({ isOpen, onClose }: Readonly<TermsModalProps>) {
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Terms of Service" size="xl">
-      <TermsContent />
-    </Modal>
   );
 }

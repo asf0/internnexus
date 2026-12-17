@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { formatRelativeDate } from '@/lib/format-date';
 import {
   getMatchColor,
   parseApiError,
@@ -175,5 +176,20 @@ describe('isUuid', () => {
     expect(isUuid('75079d3a-4ffb-4ffb-9340-8f74cdfe73bf/../x')).toBe(false);
     expect(isUuid('')).toBe(false);
     expect(isUuid(undefined)).toBe(false);
+  });
+});
+
+describe('formatRelativeDate', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z');
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+
+  it.each([
+    [ago(10 * 60 * 1000), 'Just now'],
+    [ago(5 * 60 * 60 * 1000), '5h ago'],
+    [ago(3 * 24 * 60 * 60 * 1000), '3d ago'],
+    ['2026-10-01T00:00:00Z', 'Oct 1, 2026'],
+    ['not a date', ''],
+  ])('formats %s as %s', (value, expected) => {
+    expect(formatRelativeDate(value, now)).toBe(expected);
   });
 });

@@ -1,12 +1,5 @@
-'use client';
-
+import { LegalFooter } from './LegalFooter';
 import LegalSection from './LegalSection';
-import Modal from './Modal';
-
-interface PrivacyModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
 
 export function PrivacyContent() {
   return (
@@ -72,9 +65,10 @@ export function PrivacyContent() {
 
       <LegalSection title="Storage, security, and retention">
         <p>
-          Passwords are hashed, and sensitive resume text and connected-account tokens are stored in
-          encrypted form. No system is completely secure, but access is limited and reasonable
-          safeguards are used.
+          You sign in with GitHub or Google, so InternNexus no longer handles passwords; any
+          password set before that change is stored only as a hash. We do not keep your GitHub or
+          Google access tokens, and uploaded resume text is stored in encrypted form. No system is
+          completely secure, but access is limited and reasonable safeguards are used.
         </p>
         <p>
           Data is kept while your account is active and as needed for service operation, security,
@@ -86,30 +80,12 @@ export function PrivacyContent() {
       <LegalSection title="Your choices">
         <p>
           You can edit profile details and remove an uploaded resume from Profile. You can delete
-          your account from Settings. You may also disconnect InternNexus through your OAuth
-          provider&apos;s account controls.
+          your account from Profile or Settings. You may also disconnect InternNexus through your
+          OAuth provider&apos;s account controls.
         </p>
       </LegalSection>
 
-      <div className="border-border text-foreground-muted flex flex-col gap-1 border-t pt-4 text-xs sm:flex-row sm:items-center sm:justify-between">
-        <p>Effective and last updated: July 3, 2026</p>
-        <a
-          href="https://github.com/asf0/internnexus/issues"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-foreground decoration-border font-medium underline underline-offset-4"
-        >
-          Privacy questions
-        </a>
-      </div>
+      <LegalFooter updated="December 17, 2026" questionsLabel="Privacy questions" />
     </div>
-  );
-}
-
-export default function PrivacyModal({ isOpen, onClose }: Readonly<PrivacyModalProps>) {
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Privacy Policy" size="xl">
-      <PrivacyContent />
-    </Modal>
   );
 }

@@ -1,10 +1,29 @@
 'use client';
 
+import { useState } from 'react';
+import dynamic from 'next/dynamic';
+import { useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui';
 import type { MatchResponse } from '@/lib/types/job';
 
+const AuthModal = dynamic(() => import('@/components/auth/AuthModal'), { ssr: false });
+
+/**
+ * Where sign-in returns to: the same search and filters, plus open_resume=1,
+ * which useToolbarMatch turns back into an open resume panel.
+ */
+export function resumeCallbackUrl(current: string): string {
+  const params = new URLSearchParams(current);
+  params.delete('auth');
+  params.delete('callbackUrl');
+  params.delete('page');
+  params.set('open_resume', '1');
+  return `/?${params.toString()}`;
+}
+
 interface ResumePanelProps {
   readonly isOpen: boolean;
+  readonly isAuthenticated: boolean;
   readonly isMatching: boolean;
   readonly isMatched: boolean;
   readonly matchResult: MatchResponse | null;
@@ -22,8 +41,34 @@ function getMatchResultMessage(result: MatchResponse): string {
   return `Matched ${result.total} job${plural}${cacheNote}`;
 }
 
+function SignedOutResumePanel() {
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const searchParams = useSearchParams();
+
+  return (
+    <div className="border-border bg-surface rounded-xl border p-4">
+      <p className="text-foreground text-sm font-medium">Find the roles that fit your resume</p>
+      <p className="text-foreground-muted mt-1 max-w-2xl text-sm">
+        Upload a PDF resume and InternNexus ranks open roles by how well they match your skills and
+        experience. Sign in to use resume matching.
+      </p>
+      <Button type="button" size="sm" className="mt-3" onClick={() => setIsAuthModalOpen(true)}>
+        Sign in to match
+      </Button>
+      {isAuthModalOpen && (
+        <AuthModal
+          isOpen
+          onClose={() => setIsAuthModalOpen(false)}
+          callbackUrl={resumeCallbackUrl(searchParams.toString())}
+        />
+      )}
+    </div>
+  );
+}
+
 export function ResumePanel({
   isOpen,
+  isAuthenticated,
   isMatching,
   isMatched,
   matchResult,
@@ -32,6 +77,7 @@ export function ResumePanel({
   onClearMatches,
 }: ResumePanelProps) {
   if (!isOpen) return null;
+  if (!isAuthenticated) return <SignedOutResumePanel />;
 
   return (
     <div className="border-border bg-surface rounded-xl border p-4">

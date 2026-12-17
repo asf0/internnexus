@@ -6,7 +6,8 @@ import { getMcpEndpoint } from '@/lib/mcp';
 
 export default async function SettingsPage() {
   const session = await auth();
-  if (!session?.user) redirect('/');
+  // Signed out: the home page opens sign-in, then comes back here.
+  if (!session?.user) redirect('/?auth=required&callbackUrl=%2Fsettings');
 
   const [profile, mcpKeys] = await Promise.all([
     getUserProfile('/?auth=required'),

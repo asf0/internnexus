@@ -96,8 +96,6 @@ const EXEMPT_EXACT = new Set([
   '/sitemap-index.xml',
   '/og',
   '/manifest.webmanifest',
-  // AdSense's crawler checks the authorized-sellers file.
-  '/ads.txt',
   '/api/ready',
   '/api/maintenance',
 ]);

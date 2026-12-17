@@ -1,6 +1,6 @@
 'use client';
 
-import { Search, X } from 'lucide-react';
+import { Info, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Input } from '@/components/ui';
 
@@ -78,14 +78,7 @@ export function SearchInput({ value, onChange, onSubmit, onClear, showFilters }:
           aria-expanded={showTips}
           aria-controls={tipsId}
         >
-          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
+          <Info className="h-4 w-4" aria-hidden="true" />
         </button>
         {showTips && !showFilters && (
           <div

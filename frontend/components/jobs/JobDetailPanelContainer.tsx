@@ -115,7 +115,7 @@ export function JobDetailPanelContainer({
         aria-modal="true"
         aria-labelledby="job-detail-title"
       >
-        <div className="bg-surface w-full rounded-2xl">
+        <div className="bg-surface w-full rounded-xl">
           <JobDetailPanel
             job={job}
             detail={detail}
@@ -132,7 +132,8 @@ export function JobDetailPanelContainer({
         </div>
       </dialog>
 
-      <div className="sticky top-20 hidden h-[calc(100vh-7rem)] w-1/2 min-w-[400px] lg:block">
+      {/* --toolbar-height is published by components/toolbar/Toolbar.tsx. */}
+      <div className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block">
         <JobDetailPanel
           job={job}
           detail={detail}

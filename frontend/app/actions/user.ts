@@ -6,7 +6,6 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { sessionExpiredUrl } from '@/lib/session-expired';
 import {
-  HomeStateSchema,
   NotificationItemSchema,
   MCPApiKeySchema,
   CreatedMCPApiKeySchema,
@@ -16,7 +15,6 @@ import {
   UserResumeSchema,
 } from '@/lib/schemas';
 import type {
-  HomeState,
   NotificationItem,
   MCPApiKey,
   CreatedMCPApiKey,
@@ -255,22 +253,6 @@ export async function fetchAppliedJobIds(): Promise<string[]> {
     );
   } catch {
     return [];
-  }
-}
-
-/**
- * Homepage bootstrap for a signed-in user: unread count, saved ids, and applied
- * ids in one request. Three separate endpoints would authenticate three times.
- */
-export async function fetchHomeState(): Promise<HomeState> {
-  try {
-    return await backendFetch('/users/me/home-state', { cache: 'no-store' }, HomeStateSchema);
-  } catch (error) {
-    // A revoked backend session: clear the stale sign-in instead of showing it.
-    if (error instanceof BackendError && error.status === 401) {
-      redirect(sessionExpiredUrl('/'));
-    }
-    return { unread_count: 0, saved_job_ids: [], applied_job_ids: [] };
   }
 }
 

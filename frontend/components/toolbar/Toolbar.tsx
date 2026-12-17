@@ -1,7 +1,7 @@
 'use client';
 
 import { SlidersHorizontal, Upload, ChevronDown } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui';
 import { useToolbarFilters } from './useToolbarFilters';
 import { useToolbarMatch } from './useToolbarMatch';
@@ -9,6 +9,7 @@ import { SearchInput } from './SearchInput';
 import { FilterPanel } from './FilterPanel';
 import { ResumePanel } from './ResumePanel';
 import { ActiveFilterSummary, type ActiveFilterItem } from './ActiveFilterSummary';
+import { QuickFilters, buildQuickFilters } from './QuickFilters';
 import { formatCategoryLabel } from '@/lib/utils';
 import type { LocationItem } from '@/lib/types/job';
 
@@ -94,11 +95,33 @@ export default function Toolbar({
     loadFacets(debouncedFilters, isMatched);
   }, [isMatched, debouncedFilters]);
 
-  const isFiltersActive = showFilters || activeFilterCount > 0;
-  const isResumeActive = showResume;
-  const matchCount = isMatched ? 1 : 0;
+  // The desktop job detail pane sticks below this toolbar, whose height
+  // changes with the filter panel and active filters: publish it.
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || typeof ResizeObserver === 'undefined') return;
+    const root = document.documentElement;
+    const publishHeight = () =>
+      root.style.setProperty('--toolbar-height', `${toolbar.offsetHeight}px`);
+    publishHeight();
+    const observer = new ResizeObserver(publishHeight);
+    observer.observe(toolbar);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--toolbar-height');
+    };
+  }, []);
+
   const withoutValue = (values: string[], value: string) =>
     values.filter((candidate) => candidate !== value);
+  const quickFilters = buildQuickFilters({
+    jobTypes: currentJobTypes,
+    workModes: currentWorkModes,
+    postedWithin: currentPostedWithin,
+    onMultiSelectChange: updateMultiSelect,
+    onFilterChange: updateFilter,
+  });
   const activeFilters: ActiveFilterItem[] = [
     ...currentCompanies.map((value) => ({
       id: `company:${value}`,
@@ -155,8 +178,13 @@ export default function Toolbar({
   ];
 
   return (
-    <div className="bg-canvas/90 sticky top-0 z-50 -mx-4 space-y-3 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-      <div className="relative flex flex-wrap items-center gap-3">
+    // Sticky from sm up only: on phones the stacked controls would cover too
+    // much of the screen, and job details open in a modal there anyway.
+    <div
+      ref={toolbarRef}
+      className="bg-canvas/90 relative z-50 -mx-4 space-y-3 px-4 py-3 backdrop-blur-md sm:sticky sm:top-0 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"
+    >
+      <div className="relative flex flex-col gap-3 sm:flex-row sm:items-center">
         <SearchInput
           value={searchInput}
           onChange={setSearchInput}
@@ -168,39 +196,44 @@ export default function Toolbar({
           showFilters={showFilters}
         />
 
-        <Button
-          variant={isFiltersActive ? 'primary' : 'secondary'}
-          onClick={() => setShowFilters(!showFilters)}
-          className="flex items-center gap-2"
-        >
-          <SlidersHorizontal className="h-4 w-4" />
-          <span>Filters</span>
-          {activeFilterCount > 0 && (
-            <span className="bg-on-accent text-accent flex h-5 w-5 items-center justify-center rounded-full text-xs">
-              {activeFilterCount}
-            </span>
-          )}
-          <ChevronDown
-            className={`h-4 w-4 transition-transform ${showFilters ? 'rotate-180' : ''}`}
-          />
-        </Button>
-
-        {isAuthenticated && (
+        <div className="flex gap-3">
           <Button
-            variant={isResumeActive ? 'primary' : 'secondary'}
-            onClick={() => setShowResume(!showResume)}
-            className="flex items-center gap-2"
+            variant="secondary"
+            onClick={() => setShowFilters(!showFilters)}
+            aria-expanded={showFilters}
+            className="aria-expanded:border-border-strong aria-expanded:bg-surface-subtle aria-expanded:text-foreground flex flex-1 items-center gap-2 sm:flex-none"
           >
-            <Upload className="h-4 w-4" />
-            <span className="hidden sm:inline">Match Resume</span>
-            {matchCount > 0 && (
-              <span className="bg-on-accent text-accent rounded-full px-2 py-0.5 text-xs">
-                {matchCount}
+            <SlidersHorizontal className="h-4 w-4" />
+            <span>Filters</span>
+            {activeFilterCount > 0 && (
+              <span className="bg-accent text-on-accent flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs">
+                {activeFilterCount}
               </span>
             )}
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${showFilters ? 'rotate-180' : ''}`}
+            />
           </Button>
-        )}
+
+          <Button
+            variant="secondary"
+            onClick={() => setShowResume(!showResume)}
+            aria-expanded={showResume}
+            className="aria-expanded:border-border-strong aria-expanded:bg-surface-subtle aria-expanded:text-foreground flex flex-1 items-center gap-2 sm:flex-none"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            <span>Match resume</span>
+            {isMatched && (
+              <>
+                <span className="bg-accent h-2 w-2 rounded-full" aria-hidden="true" />
+                <span className="sr-only">(active)</span>
+              </>
+            )}
+          </Button>
+        </div>
       </div>
+
+      <QuickFilters items={quickFilters} />
 
       {!showFilters && <ActiveFilterSummary items={activeFilters} onClearAll={clearFilters} />}
 
@@ -223,19 +256,23 @@ export default function Toolbar({
         onFilterChange={updateFilter}
       />
 
-      {isAuthenticated && (
-        <ResumePanel
-          isOpen={showResume}
-          isMatching={isMatching}
-          isMatched={isMatched}
-          matchResult={matchResult}
-          onProfileResumeMatch={handleProfileResumeMatch}
-          onResumeFormSubmit={handleResumeFormSubmit}
-          onClearMatches={clearMatches}
-        />
-      )}
+      <ResumePanel
+        isOpen={showResume}
+        isAuthenticated={isAuthenticated}
+        isMatching={isMatching}
+        isMatched={isMatched}
+        matchResult={matchResult}
+        onProfileResumeMatch={handleProfileResumeMatch}
+        onResumeFormSubmit={handleResumeFormSubmit}
+        onClearMatches={clearMatches}
+      />
 
-      {isPending && <output className="text-foreground-muted text-xs">Updating...</output>}
+      {/* Absolute, so it never changes the toolbar height (the detail pane follows it). */}
+      {isPending && (
+        <output className="text-foreground-muted absolute right-4 bottom-0.5 text-xs sm:right-6 lg:right-8">
+          Updating...
+        </output>
+      )}
     </div>
   );
 }

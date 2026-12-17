@@ -1,13 +1,3 @@
-'use client';
-
-import Link from 'next/link';
-import Modal from './Modal';
-
-interface AboutModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
-
 const features = [
   {
     title: 'Unified search',
@@ -30,7 +20,7 @@ const features = [
 export function AboutContent() {
   return (
     <div className="space-y-7">
-      <div className="border-border border-b pb-6">
+      <div>
         <p className="text-foreground text-xl font-semibold tracking-tight">
           A focused workspace for finding your next opportunity.
         </p>
@@ -42,7 +32,7 @@ export function AboutContent() {
       </div>
 
       <section>
-        <h3 className="text-foreground text-sm font-semibold">What InternNexus provides</h3>
+        <h2 className="text-foreground text-base font-semibold">What InternNexus provides</h2>
         <div className="border-border mt-3 grid overflow-hidden rounded-lg border sm:grid-cols-2">
           {features.map((feature, index) => (
             <div
@@ -55,7 +45,7 @@ export function AboutContent() {
                 index === 3 ? 'sm:border-l' : '',
               ].join(' ')}
             >
-              <h4 className="text-foreground text-sm font-medium">{feature.title}</h4>
+              <h3 className="text-foreground text-sm font-medium">{feature.title}</h3>
               <p className="text-foreground-secondary mt-1 text-sm leading-5">
                 {feature.description}
               </p>
@@ -65,28 +55,21 @@ export function AboutContent() {
       </section>
 
       <section className="border-border border-t pt-6">
-        <h3 className="text-foreground text-sm font-semibold">Independent and open source</h3>
+        <h2 className="text-foreground text-base font-semibold">Independent and open source</h2>
         <p className="text-foreground-secondary mt-2 text-sm leading-6">
           InternNexus is an independent discovery tool maintained by asf0. It is not an employer or
           recruiting agency. Always confirm role details on the employer&apos;s website.
         </p>
-        <Link
+        <a
           href="https://github.com/asf0/internnexus"
           target="_blank"
           rel="noopener noreferrer"
           className="text-foreground decoration-border hover:decoration-foreground mt-3 inline-block text-sm font-medium underline underline-offset-4"
         >
           View the project on GitHub
-        </Link>
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
       </section>
     </div>
-  );
-}
-
-export default function AboutModal({ isOpen, onClose }: Readonly<AboutModalProps>) {
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="About InternNexus" size="xl">
-      <AboutContent />
-    </Modal>
   );
 }
