@@ -1,29 +1,47 @@
 'use client';
 
+import { useState } from 'react';
 import { Trash2, AlertTriangle, Loader2 } from 'lucide-react';
-import { Button, Input, IconContainer } from '@/components/ui';
+import { Alert, Button, Input, IconContainer } from '@/components/ui';
 import { Modal } from '@/components/modals';
+import { deleteAccount } from '@/app/actions/user';
 import { DELETE_CONFIRM_TEXT } from '@/lib/constants';
 
-interface DangerZoneProps {
-  showDeleteModal: boolean;
-  deleteConfirmText: string;
-  isDeleting: boolean;
-  onDeleteModalOpen: () => void;
-  onDeleteModalClose: () => void;
-  onDeleteConfirmTextChange: (text: string) => void;
-  onDeleteAccount: () => void;
-}
+/**
+ * Account deletion with a typed confirmation. Self-contained, so Profile and
+ * Settings can both offer it.
+ */
+export function DangerZone() {
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-export function DangerZone({
-  showDeleteModal,
-  deleteConfirmText,
-  isDeleting,
-  onDeleteModalOpen,
-  onDeleteModalClose,
-  onDeleteConfirmTextChange,
-  onDeleteAccount,
-}: Readonly<DangerZoneProps>) {
+  const closeModal = () => {
+    // Once the request is out, the dialog stays until it settles.
+    if (isDeleting) return;
+    setShowDeleteModal(false);
+    setDeleteConfirmText('');
+  };
+
+  const handleDeleteAccount = async () => {
+    setIsDeleting(true);
+    setError(null);
+    const result = await deleteAccount();
+    if (!result.success) {
+      setIsDeleting(false);
+      setError(result.error || 'Failed to delete account');
+      setShowDeleteModal(false);
+      setDeleteConfirmText('');
+      return;
+    }
+    // A full load, not a client navigation: nothing from the old session (the
+    // header, a session refresh still in flight) can outlive the account.
+    // isDeleting stays true, so the confirm button cannot fire again, and
+    // replace() keeps Back from returning to the deleted account's page.
+    window.location.replace('/');
+  };
+
   return (
     <>
       <div className="dark:border-danger/40 dark:bg-surface-inset rounded-xl border-2 border-red-200 bg-red-50 p-6">
@@ -40,9 +58,16 @@ export function DangerZone({
           This action deactivates and de-identifies your account and disconnects its sign-in
           methods. Some security and operational records may be retained where necessary.
         </p>
+        <div role="alert">
+          {error && (
+            <Alert type="error" className="mb-4">
+              {error}
+            </Alert>
+          )}
+        </div>
         <Button
           variant="primary"
-          onClick={onDeleteModalOpen}
+          onClick={() => setShowDeleteModal(true)}
           className="bg-red-600 text-white hover:bg-red-700 dark:text-white"
         >
           <Trash2 className="h-4 w-4" />
@@ -52,7 +77,7 @@ export function DangerZone({
 
       <Modal
         isOpen={showDeleteModal}
-        onClose={onDeleteModalClose}
+        onClose={closeModal}
         title={
           <div className="flex items-center gap-3">
             <IconContainer icon={AlertTriangle} color="red" />
@@ -73,18 +98,18 @@ export function DangerZone({
           <Input
             type="text"
             value={deleteConfirmText}
-            onChange={(e) => onDeleteConfirmTextChange(e.target.value)}
+            onChange={(e) => setDeleteConfirmText(e.target.value)}
             placeholder="Type DELETE"
           />
         </div>
 
         <div className="flex gap-3">
-          <Button variant="secondary" onClick={onDeleteModalClose} className="flex-1">
+          <Button variant="secondary" onClick={closeModal} className="flex-1">
             Cancel
           </Button>
           <Button
             variant="primary"
-            onClick={onDeleteAccount}
+            onClick={handleDeleteAccount}
             disabled={isDeleting || deleteConfirmText !== DELETE_CONFIRM_TEXT}
             className="flex-1 bg-red-600 text-white hover:bg-red-700 dark:text-white"
           >

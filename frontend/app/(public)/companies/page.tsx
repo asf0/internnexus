@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { Search } from 'lucide-react';
+import { Button, Input } from '@/components/ui';
 import { fetchCompanies } from '@/lib/api';
 import { BASE_URL } from '@/lib/config';
 import { SITE_NAME, siteOpenGraphImage } from '@/lib/seo';
@@ -52,20 +54,17 @@ export default async function CompaniesPage({ searchParams }: CompaniesPageProps
         </p>
         {hasCompanies && (
           <form action="/companies" method="get" className="flex flex-wrap items-center gap-2">
-            <input
-              type="search"
-              name="q"
-              defaultValue={query}
-              placeholder="Search companies..."
-              aria-label="Search companies"
-              className="border-border bg-surface text-foreground focus:border-accent w-full max-w-sm rounded-lg border px-3 py-2 text-sm outline-none"
-            />
-            <button
-              type="submit"
-              className="bg-accent text-on-accent rounded-lg px-4 py-2 text-sm font-medium"
-            >
-              Search
-            </button>
+            <div className="w-full max-w-sm">
+              <Input
+                type="search"
+                name="q"
+                defaultValue={query}
+                placeholder="Search companies..."
+                aria-label="Search companies"
+                icon={Search}
+              />
+            </div>
+            <Button type="submit">Search</Button>
             {query && (
               <Link
                 href="/companies"

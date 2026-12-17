@@ -77,8 +77,6 @@ describe('isMaintenanceExemptPath', () => {
     ['/sitemap/hubs.xml', true],
     ['/og', true],
     ['/manifest.webmanifest', true],
-    ['/ads.txt', true],
-    ['/ads.txt/x', false],
     ['/iconography', false],
     ['/icons', false],
     ['/sitemaps/0.xml', false],

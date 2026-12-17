@@ -22,40 +22,14 @@ function generateNonce(): string {
 }
 
 export function buildCsp(nonce: string): string {
-  const scriptSrc = [
-    "'self'",
-    `'nonce-${nonce}'`,
-    // AdSense loader and its helper scripts (Google's published AdSense CSP).
-    'https://pagead2.googlesyndication.com',
-    'https://googleads.g.doubleclick.net',
-    // Ad creatives and ad-quality/anti-fraud scripts.
-    'https://tpc.googlesyndication.com',
-    'https://*.adtrafficquality.google',
-    // Funding Choices consent message (EEA/UK).
-    'https://fundingchoicesmessages.google.com',
-    // Further loaders adsbygoogle.js pulls in for some ad formats. No
-    // 'strict-dynamic' (Google's preferred AdSense CSP): it would require a
-    // nonce on every script, and statically rendered pages (/about, ...) have
-    // none. Note that ad hosts in script-src are a known CSP-bypass surface
-    // if HTML injection ever lands; that is the price of running AdSense.
-    'https://www.googletagservices.com',
-    'https://partner.googleadservices.com',
-    'https://adservice.google.com',
-  ];
+  const scriptSrc = ["'self'", `'nonce-${nonce}'`];
   if (isDev) {
     scriptSrc.push("'unsafe-eval'");
   }
 
   // Our own code only talks to this origin (backend calls go through the
   // relative /api rewrite).
-  // The exception is AdSense, which reports and fetches from these origins.
-  const connectSrc = [
-    "'self'",
-    'https://pagead2.googlesyndication.com',
-    'https://*.adtrafficquality.google',
-    'https://csi.gstatic.com',
-    'https://fundingchoicesmessages.google.com',
-  ];
+  const connectSrc = ["'self'"];
   if (isDev) {
     connectSrc.push(backendUrl);
   }
@@ -67,10 +41,6 @@ export function buildCsp(nonce: string): string {
     "img-src 'self' data: https:",
     "font-src 'self'",
     `connect-src ${connectSrc.join(' ')}`,
-    // Ad iframes: without this they fall back to default-src 'self' and break.
-    // googleads.g.doubleclick.net / tpc.googlesyndication.com serve the ad
-    // frames, www.google.com is used for ad-serving sub-frames.
-    "frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://www.google.com https://*.adtrafficquality.google https://fundingchoicesmessages.google.com https://*.safeframe.googlesyndication.com",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "object-src 'none'",

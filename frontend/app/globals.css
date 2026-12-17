@@ -39,23 +39,6 @@
   --color-danger: var(--danger);
   --color-danger-text: var(--danger-text);
   --color-focus-ring: var(--focus-ring);
-
-  /* Legacy Material aliases retained while existing components migrate. */
-  --color-md-surface: var(--canvas);
-  --color-md-surface-variant: var(--surface-raised);
-  --color-md-surface-container-lowest: var(--canvas);
-  --color-md-surface-container-low: var(--surface);
-  --color-md-surface-container: var(--surface);
-  --color-md-surface-container-high: var(--surface-raised);
-  --color-md-surface-container-highest: var(--surface-subtle);
-  --color-md-on-surface: var(--foreground);
-  --color-md-on-surface-variant: var(--foreground-secondary);
-  --color-md-outline: var(--foreground-muted);
-  --color-md-outline-variant: var(--border);
-  --color-md-primary: var(--accent);
-  --color-md-on-primary: var(--on-accent);
-  --color-md-primary-container: var(--accent-hover);
-  --color-md-on-primary-container: var(--on-accent);
 }
 
 :root {
@@ -156,4 +139,18 @@ body {
 :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Company initial tiles (components/jobs/CompanyAvatar.tsx): one hue per
+   company, tinted to stay readable in both themes. */
+.company-avatar {
+  background: hsl(var(--avatar-hue) 55% 92%);
+  color: hsl(var(--avatar-hue) 50% 28%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .company-avatar {
+    background: hsl(var(--avatar-hue) 25% 22%);
+    color: hsl(var(--avatar-hue) 60% 80%);
+  }
 }

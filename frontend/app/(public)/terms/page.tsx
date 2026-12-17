@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
-import { TermsContent } from '@/components/modals/TermsModal';
+import { TermsContent } from '@/components/legal/TermsContent';
+import { InfoPageLayout } from '@/components/legal/InfoPageLayout';
 import { BASE_URL } from '@/lib/config';
 import { siteOpenGraphImage } from '@/lib/seo';
 
@@ -26,17 +26,12 @@ export const metadata: Metadata = {
 
 export default function TermsPage() {
   return (
-    <article className="mx-auto max-w-3xl">
-      <Link
-        href="/"
-        className="text-foreground-secondary decoration-border hover:text-foreground text-sm font-medium underline underline-offset-4"
-      >
-        Back to job search
-      </Link>
-      <h1 className="text-foreground mt-6 mb-8 text-3xl font-semibold tracking-tight">
-        Terms of Service
-      </h1>
+    <InfoPageLayout
+      current="terms"
+      title="Terms of Service"
+      description="The rules for using InternNexus."
+    >
       <TermsContent />
-    </article>
+    </InfoPageLayout>
   );
 }

@@ -9,13 +9,15 @@ import { User, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import ProfileExtras from '@/components/profile/ProfileExtras';
+import { DangerZone } from '@/components/settings/DangerZone';
 import { toSafeHttpUrl } from '@/lib/utils';
 
 export default async function ProfilePage() {
   const session = await auth();
 
   if (!session?.user) {
-    redirect('/');
+    // Signed out: the home page opens sign-in, then comes back here.
+    redirect('/?auth=required&callbackUrl=%2Fprofile');
   }
 
   const profile = await getUserProfile('/?auth=required');
@@ -245,6 +247,8 @@ export default async function ProfilePage() {
               initialNotifications={notifications}
               initialSavedJobs={savedJobs}
             />
+
+            <DangerZone />
           </div>
         </div>
       </div>

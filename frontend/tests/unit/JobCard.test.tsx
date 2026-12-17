@@ -115,13 +115,27 @@ describe('JobCard', () => {
     expect(percentageElements).toHaveLength(0);
   });
 
-  it.each(['Software Engineering', 'Internship', 'Hybrid'])(
-    'renders the %s badge when available',
-    (badgeLabel) => {
-      render(<JobCard job={mockJob} isSelected={false} onClick={vi.fn()} />);
-      expect(screen.getByText(badgeLabel)).toBeDefined();
-    }
-  );
+  it.each(['Internship', 'Hybrid'])('renders the %s badge when available', (badgeLabel) => {
+    render(<JobCard job={mockJob} isSelected={false} onClick={vi.fn()} />);
+    expect(screen.getByText(badgeLabel)).toBeDefined();
+  });
+
+  it('leaves the category to the detail view to keep cards scannable', () => {
+    render(<JobCard job={mockJob} isSelected={false} onClick={vi.fn()} />);
+    expect(screen.queryByText('Software Engineering')).toBeNull();
+  });
+
+  it('shows how long ago a recent job was posted, with the full date on hover', () => {
+    const posted = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    render(
+      <JobCard job={{ ...mockJob, posted_at: posted }} isSelected={false} onClick={vi.fn()} />
+    );
+
+    const time = screen.getByText('3d ago').closest('time');
+    expect(time).toHaveAttribute('dateTime', posted);
+    expect(time?.getAttribute('title')).toMatch(/^Posted /);
+    expect(time).toHaveTextContent('Posted 3d ago');
+  });
 
   it('handles job without optional fields', () => {
     // Arrange

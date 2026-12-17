@@ -189,7 +189,7 @@ export default async function JobDetailPage({ params }: Readonly<JobPageProps>) 
       </header>
 
       <article
-        className="prose prose-headings:text-slate-900 prose-p:text-slate-700 prose-li:text-slate-700 prose-strong:text-slate-900 dark:prose-invert dark:prose-headings:text-md-on-surface dark:prose-p:text-md-on-surface-variant dark:prose-li:text-md-on-surface-variant dark:prose-strong:text-md-on-surface max-w-none"
+        className="prose dark:prose-invert prose-headings:text-foreground prose-p:text-foreground-secondary prose-li:text-foreground-secondary prose-strong:text-foreground max-w-none"
         dangerouslySetInnerHTML={{ __html: job.description_html }}
       />
 

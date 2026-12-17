@@ -100,4 +100,27 @@ describe('JobDetailPanel', () => {
 
     expect(screen.queryByRole('button', { name: 'Apply Now' })).not.toBeInTheDocument();
   });
+
+  it.each([
+    [false, 'Mark as applied', true],
+    [true, 'Applied', false],
+  ])('labels the applied toggle by state (applied: %s)', (isApplied, label, nextValue) => {
+    const onToggleApplied = vi.fn();
+    render(
+      <JobDetailPanel
+        job={summary}
+        detail={detail}
+        isLoading={false}
+        error={null}
+        isUnavailable={false}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        isApplied={isApplied}
+        onToggleApplied={onToggleApplied}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(onToggleApplied).toHaveBeenCalledWith(nextValue);
+  });
 });

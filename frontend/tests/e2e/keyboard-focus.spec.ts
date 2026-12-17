@@ -14,12 +14,17 @@ test.describe('representative keyboard and focus behavior', () => {
     test.skip(!primaryProjects.has(testInfo.project.name), 'Covered at desktop and phone widths');
     await page.goto('/');
 
-    const search = page.getByPlaceholder('Search jobs...');
-    await search.focus();
-    await expect(search).toBeFocused();
-    await search.fill('frontend');
-    await search.press('Enter');
-    await expect(page).toHaveURL(/(?:\?|&)search=frontend(?:&|$)/);
+    // getByRole skips the hidden copy React streams in before swapping it into
+    // place (getByPlaceholder does not), and toPass retries until hydration
+    // has attached the key handler.
+    const search = page.getByRole('textbox', { name: 'Search jobs...' });
+    await expect(async () => {
+      await search.focus();
+      await expect(search).toBeFocused({ timeout: 1_000 });
+      await search.fill('frontend');
+      await search.press('Enter');
+      await expect(page).toHaveURL(/(?:\?|&)search=frontend(?:&|$)/, { timeout: 1_000 });
+    }).toPass();
 
     const filters = page.getByRole('button', { name: 'Filters' });
     await filters.focus();

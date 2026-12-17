@@ -108,6 +108,9 @@ createServer((request, response) => {
       { value: 'US', label: 'United States', count: 2, type: 'country' },
     ]);
   }
+  if (url.pathname === '/users/me/home-state') {
+    return send(response, 200, { unread_count: 0, saved_job_ids: [], applied_job_ids: [] });
+  }
   if (url.pathname === '/users/me/notifications/unread-count') {
     return send(response, 200, { unread_count: 0 });
   }

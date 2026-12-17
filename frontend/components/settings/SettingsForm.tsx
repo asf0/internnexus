@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { signOut, useSession } from 'next-auth/react';
 import { ArrowLeft, Save, Loader2 } from 'lucide-react';
-import { updateUserProfile, deleteAccount } from '@/app/actions/user';
+import { updateUserProfile } from '@/app/actions/user';
 import { Button, Alert, PageHeader } from '@/components/ui';
 import { AgentAccessSection, PersonalSection, ProfessionalSection, DangerZone } from './index';
 import type { MCPApiKey, UserProfile } from '@/lib/types/user';
@@ -29,7 +29,6 @@ export default function SettingsForm({
   const [isSaving, setIsSaving] = useState(false);
   // Set before a forced sign-out so the unsaved-changes prompt does not block it.
   const [isLeaving, setIsLeaving] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [personalForm, setPersonalForm] = useState({
@@ -52,8 +51,6 @@ export default function SettingsForm({
     profile.preferred_locations || []
   );
 
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const profilePayload = useMemo(
     () => ({
       name: normalizeOptional(personalForm.name),
@@ -144,19 +141,6 @@ export default function SettingsForm({
     setIsSaving(false);
   };
 
-  const handleDeleteAccount = async () => {
-    setIsDeleting(true);
-    const result = await deleteAccount();
-
-    if (result.success) {
-      setIsDeleting(false);
-      router.push('/');
-    } else {
-      setMessage({ type: 'error', text: result.error || 'Failed to delete account' });
-      setIsDeleting(false);
-    }
-  };
-
   const handlePersonalChange = (field: string, value: string) => {
     setPersonalForm((prev) => ({ ...prev, [field]: value }));
   };
@@ -244,18 +228,7 @@ export default function SettingsForm({
 
             <AgentAccessSection initialKeys={mcpKeys} mcpEndpoint={mcpEndpoint} />
 
-            <DangerZone
-              showDeleteModal={showDeleteModal}
-              deleteConfirmText={deleteConfirmText}
-              isDeleting={isDeleting}
-              onDeleteModalOpen={() => setShowDeleteModal(true)}
-              onDeleteModalClose={() => {
-                setShowDeleteModal(false);
-                setDeleteConfirmText('');
-              }}
-              onDeleteConfirmTextChange={setDeleteConfirmText}
-              onDeleteAccount={handleDeleteAccount}
-            />
+            <DangerZone />
 
             <div className="border-border bg-surface/95 sticky bottom-4 z-20 flex flex-col gap-3 rounded-xl border p-4 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between">
               <p className="text-foreground-secondary text-sm" aria-live="polite">

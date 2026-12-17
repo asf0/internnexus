@@ -119,25 +119,29 @@ export function DailyBarChart({
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
-        <caption>
-          {valueLabel} per day, {total.toLocaleString('en-US')} in total
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            <th scope="col">{valueLabel}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.map((point) => (
-            <tr key={point.date}>
-              <td>{longDay(point.date)}</td>
-              <td>{point.value}</td>
+      {/* sr-only goes on a wrapper: a table ignores its 1px size and clipping,
+          which leaves the caption visible under the chart. */}
+      <div className="sr-only">
+        <table>
+          <caption>
+            {valueLabel} per day, {total.toLocaleString('en-US')} in total
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Date</th>
+              <th scope="col">{valueLabel}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {data.map((point) => (
+              <tr key={point.date}>
+                <td>{longDay(point.date)}</td>
+                <td>{point.value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

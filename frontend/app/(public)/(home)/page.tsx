@@ -1,16 +1,14 @@
 import type { Metadata } from 'next';
-import { UserMenu } from '@/components/common';
 import { Toolbar } from '@/components/toolbar';
 import { JobList } from '@/components/jobs';
 import { fetchJobs, fetchLocations, fetchCategories } from '@/lib/api';
-import { BASE_URL } from '@/lib/config';
+import { BASE_URL, SHOW_JOB_COUNT } from '@/lib/config';
 import { hasActiveHomeFilters, homeMetadata } from '@/lib/seo';
 import { homeJsonLd } from '@/lib/home-jsonld';
-import Link from 'next/link';
 import { auth } from '@/auth';
 import { headers } from 'next/headers';
 import { toSafeJsonLd } from '@/lib/security/jsonld';
-import { fetchHomeState } from '@/app/actions/user';
+import { loadHomeState } from '@/lib/home-state.server';
 import { getBackendToken } from '@/lib/auth.server';
 import { redirect } from 'next/navigation';
 import { normalizeSearchParams, parsePageParam, sanitizeSavedOnly } from '@/lib/search-params';
@@ -35,7 +33,7 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
   const tokenResult = session?.user ? await getBackendToken() : null;
   const backendToken = tokenResult?.ok ? tokenResult.token : undefined;
   const [homeState, data, locations, categories] = await Promise.all([
-    session?.user ? fetchHomeState() : Promise.resolve(null),
+    session?.user ? loadHomeState() : Promise.resolve(null),
     isMatched
       ? Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 })
       : fetchJobs(
@@ -68,7 +66,6 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
     fetchCategories(),
   ]);
 
-  const unreadCount = homeState?.unread_count ?? 0;
   const initialSavedJobIds = homeState?.saved_job_ids ?? [];
   const initialAppliedJobIds = homeState?.applied_job_ids ?? [];
 
@@ -84,7 +81,10 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
   }
 
   // WebSite + Organization only on the clean homepage, never on filtered variants.
-  const jsonLd = hasActiveHomeFilters(params) ? [] : homeJsonLd();
+  const hasFilters = hasActiveHomeFilters(params);
+  const jsonLd = hasFilters ? [] : homeJsonLd();
+  // The headline total only on the unfiltered page, where it means "all open roles".
+  const showTotal = SHOW_JOB_COUNT && !hasFilters && !isMatched && data.total > 0;
 
   return (
     <div className="space-y-6">
@@ -97,30 +97,25 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
           dangerouslySetInnerHTML={{ __html: toSafeJsonLd(block) }}
         />
       ))}
-      <header className="flex items-center justify-between gap-4">
-        <div>
-          <Link
-            href="/"
-            className="text-foreground text-2xl font-bold tracking-tight transition-opacity hover:opacity-80"
-          >
-            InternNexus
-          </Link>
-          <h1 className="text-foreground-secondary text-base font-semibold">
-            Internships &amp; entry-level jobs from company career sites
-          </h1>
-          <p className="text-foreground-muted max-w-2xl text-sm">
-            InternNexus aggregates current internships and entry-level roles straight from company
-            career sites and applicant tracking boards, so you can search them in one place.
-          </p>
-        </div>
-        <div className="flex items-center gap-4">
-          <UserMenu
-            user={session?.user}
-            autoOpenAuthModal={params.auth === 'required'}
-            postAuthRedirectPath={params.callbackUrl}
-            unreadCount={unreadCount}
-          />
-        </div>
+      <header className="max-w-3xl space-y-3 pt-2">
+        <h1 className="text-foreground text-3xl font-bold tracking-tight text-balance sm:text-4xl">
+          Internships &amp; entry-level jobs from company career sites
+        </h1>
+        <p className="text-foreground-secondary text-base text-pretty">
+          {showTotal ? (
+            <>
+              Search{' '}
+              <strong className="text-foreground font-semibold">
+                {data.total.toLocaleString('en-US')} open roles
+              </strong>{' '}
+              pulled
+            </>
+          ) : (
+            'Search open roles pulled'
+          )}{' '}
+          straight from company career sites and applicant tracking boards, all in one place. Narrow
+          them down in a tap, or sign in to rank them against your resume.
+        </p>
       </header>
 
       <Toolbar locations={locations} categories={categories} isAuthenticated={!!session?.user} />

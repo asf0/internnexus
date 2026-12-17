@@ -57,15 +57,13 @@ describe('proxy CSP', () => {
     expect(csp).not.toContain("script-src 'self' 'unsafe-inline'");
   });
 
-  it('allows AdSense frames and connections without widening default-src', () => {
+  it('allows no third-party script, frame or connection origins', () => {
     const csp = buildCsp('n');
     expect(csp).toContain("default-src 'self'");
-    expect(csp).toMatch(/frame-src [^;]*https:\/\/googleads\.g\.doubleclick\.net/);
-    expect(csp).toMatch(/frame-src [^;]*https:\/\/tpc\.googlesyndication\.com/);
-    // Same-origin frames keep working now that frame-src no longer falls back to default-src.
-    expect(csp).toMatch(/frame-src 'self' /);
-    expect(csp).toMatch(/connect-src [^;]*https:\/\/pagead2\.googlesyndication\.com/);
-    expect(csp).toMatch(/script-src [^;]*https:\/\/\*\.adtrafficquality\.google/);
+    expect(csp).toMatch(/script-src 'self' 'nonce-n'(?: 'unsafe-eval')?;/);
+    expect(csp).toMatch(/connect-src 'self'(?: https?:\/\/\S+)?;/);
+    expect(csp).not.toContain('frame-src');
+    expect(csp).not.toMatch(/googlesyndication|doubleclick|adtrafficquality|fundingchoices/);
   });
 });
 
@@ -113,7 +111,6 @@ describe('proxy maintenance gate', () => {
     '/sitemap/0.xml',
     '/og',
     '/manifest.webmanifest',
-    '/ads.txt',
     '/sitemap/hubs.xml',
     '/icon/192',
     '/apple-icon',

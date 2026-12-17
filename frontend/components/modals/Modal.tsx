@@ -1,6 +1,7 @@
 'use client';
 
-import { ReactNode, useEffect, useId } from 'react';
+import { ReactNode, useEffect, useId, useRef, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -11,6 +12,11 @@ interface ModalProps {
   readonly size?: 'sm' | 'md' | 'lg' | 'xl';
   readonly showCloseButton?: boolean;
 }
+
+const subscribeNever = () => () => {};
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const sizeClasses = {
   sm: 'max-w-sm',
@@ -28,6 +34,54 @@ export default function Modal({
   showCloseButton = true,
 }: ModalProps) {
   const titleId = useId();
+  // Portal to <body>: an ancestor with a filter, transform or backdrop-filter
+  // (the sticky toolbar has backdrop-blur) would otherwise become the
+  // containing block of this fixed overlay and trap it inside that box.
+  // Server and hydration render in place; client-only mounts portal at once.
+  const canPortal = useSyncExternalStore(
+    subscribeNever,
+    () => true,
+    () => false
+  );
+
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // The overlay renders at the end of <body>, far from its trigger in the tab
+  // order: move focus into it, keep Tab inside it, and give focus back on close.
+  useEffect(() => {
+    if (!isOpen) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A child that focused itself (autoFocus) keeps the focus.
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      dialogRef.current?.focus();
+    }
+
+    const keepTabInside = (event: KeyboardEvent) => {
+      const overlay = overlayRef.current;
+      if (event.key !== 'Tab' || !overlay) return;
+      const focusable = [...overlay.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!overlay.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && (active === first || active === dialogRef.current)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', keepTabInside);
+    return () => {
+      document.removeEventListener('keydown', keepTabInside);
+      if (trigger?.isConnected) trigger.focus();
+    };
+  }, [isOpen]);
 
   // Handle escape key
   useEffect(() => {
@@ -54,8 +108,11 @@ export default function Modal({
 
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
+  const overlay = (
+    <div
+      ref={overlayRef}
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4"
+    >
       {/* Backdrop */}
       <button
         type="button"
@@ -66,10 +123,12 @@ export default function Modal({
 
       {/* Modal Card */}
       <dialog
+        ref={dialogRef}
         open
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className={`border-border bg-surface relative mx-2 flex w-full flex-col rounded-xl border shadow-2xl sm:mx-0 ${sizeClasses[size]} z-10 max-h-[92vh] sm:max-h-[80vh]`}
+        className={`border-border bg-surface relative mx-2 flex w-full flex-col rounded-xl border shadow-2xl focus:outline-none sm:mx-0 ${sizeClasses[size]} z-10 max-h-[92vh] sm:max-h-[80vh]`}
       >
         {/* Close Button */}
         {showCloseButton && (
@@ -99,4 +158,6 @@ export default function Modal({
       </dialog>
     </div>
   );
+
+  return canPortal ? createPortal(overlay, document.body) : overlay;
 }

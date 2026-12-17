@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
-import { PrivacyContent } from '@/components/modals/PrivacyModal';
+import { PrivacyContent } from '@/components/legal/PrivacyContent';
+import { InfoPageLayout } from '@/components/legal/InfoPageLayout';
 import { BASE_URL } from '@/lib/config';
 import { siteOpenGraphImage } from '@/lib/seo';
 
@@ -26,17 +26,12 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <article className="mx-auto max-w-3xl">
-      <Link
-        href="/"
-        className="text-foreground-secondary decoration-border hover:text-foreground text-sm font-medium underline underline-offset-4"
-      >
-        Back to job search
-      </Link>
-      <h1 className="text-foreground mt-6 mb-8 text-3xl font-semibold tracking-tight">
-        Privacy Policy
-      </h1>
+    <InfoPageLayout
+      current="privacy"
+      title="Privacy Policy"
+      description="What we collect, why we collect it, and the choices you have."
+    >
       <PrivacyContent />
-    </article>
+    </InfoPageLayout>
   );
 }

@@ -5,7 +5,7 @@ import { User, LogOut, ChevronDown, Settings, UserCircle, Sparkles, Bell } from 
 import { useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { isSafeInternalPath } from '@/lib/navigation';
 
 const AuthModal = dynamic(() => import('@/components/auth/AuthModal'), { ssr: false });
@@ -16,17 +16,14 @@ interface UserMenuProps {
     readonly email?: string | null;
     readonly image?: string | null;
   } | null;
-  readonly autoOpenAuthModal?: boolean;
-  readonly postAuthRedirectPath?: string;
   readonly unreadCount?: number;
 }
 
-export default function UserMenu({
-  user,
-  autoOpenAuthModal = false,
-  postAuthRedirectPath,
-  unreadCount = 0,
-}: UserMenuProps) {
+export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
+  // proxy.ts redirects protected pages to /?auth=required&callbackUrl=...
+  const searchParams = useSearchParams();
+  const autoOpenAuthModal = searchParams.get('auth') === 'required';
+  const postAuthRedirectPath = searchParams.get('callbackUrl') ?? undefined;
   const [isOpen, setIsOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -35,7 +32,13 @@ export default function UserMenu({
   const router = useRouter();
 
   useEffect(() => {
-    if (!user && autoOpenAuthModal && !hasAutoOpened.current) {
+    // The header lives in a layout that survives client navigation: re-arm the
+    // auto-open once the param is gone, so a later redirect opens it again.
+    if (!autoOpenAuthModal) {
+      hasAutoOpened.current = false;
+      return;
+    }
+    if (!user && !hasAutoOpened.current) {
       hasAutoOpened.current = true;
       setIsAuthModalOpen(true);
     }
@@ -90,6 +93,9 @@ export default function UserMenu({
     );
   }
 
+  // Starts with the visible name, so voice control ("click Alex Rivera") works.
+  const displayName = user.name || user.email || 'Account';
+
   return (
     <div className="relative">
       <button
@@ -98,18 +104,18 @@ export default function UserMenu({
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-controls={menuId}
-        aria-label="Open account menu"
+        aria-label={`${displayName}, account menu`}
         className="hover:bg-surface-subtle focus-visible:ring-focus-ring flex items-center gap-2 rounded-lg px-3 py-2 transition-colors focus-visible:ring-2 focus-visible:outline-none"
       >
         {user.image ? (
-          <img src={user.image} alt={user.name || 'User'} className="h-8 w-8 rounded-full" />
+          <img src={user.image} alt="" className="h-8 w-8 rounded-full" />
         ) : (
           <div className="bg-accent text-on-accent flex h-8 w-8 items-center justify-center rounded-full">
             <User className="h-5 w-5" />
           </div>
         )}
         <span className="text-foreground-secondary hidden max-w-48 truncate text-sm font-medium sm:block">
-          {user.name || user.email}
+          {displayName}
         </span>
         <ChevronDown className="text-foreground-muted h-4 w-4" />
       </button>
@@ -133,11 +139,9 @@ export default function UserMenu({
               <p className="text-foreground-muted truncate text-xs">{user.email}</p>
             </div>
 
-            {/* Menu Items. Account pages use plain <a> (full page loads): the
-                AdSense script loaded on public pages cannot be unloaded by a
-                client-side navigation, and account pages must stay ad-free. */}
+            {/* Menu Items */}
             <div className="py-1">
-              <a
+              <Link
                 role="menuitem"
                 href="/profile"
                 onClick={() => setIsOpen(false)}
@@ -145,9 +149,9 @@ export default function UserMenu({
               >
                 <UserCircle className="h-4 w-4" />
                 My Profile
-              </a>
+              </Link>
 
-              <a
+              <Link
                 role="menuitem"
                 href="/settings"
                 onClick={() => setIsOpen(false)}
@@ -155,7 +159,7 @@ export default function UserMenu({
               >
                 <Settings className="h-4 w-4" />
                 Account Settings
-              </a>
+              </Link>
 
               <Link
                 role="menuitem"
@@ -167,7 +171,7 @@ export default function UserMenu({
                 My Matches
               </Link>
 
-              <a
+              <Link
                 role="menuitem"
                 href="/profile#notifications"
                 onClick={() => setIsOpen(false)}
@@ -180,7 +184,7 @@ export default function UserMenu({
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
-              </a>
+              </Link>
             </div>
 
             {/* Divider */}

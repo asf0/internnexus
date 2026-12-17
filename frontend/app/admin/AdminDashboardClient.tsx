@@ -10,6 +10,7 @@ import { DailyBarChart } from '@/components/admin/charts/DailyBarChart';
 import { RankedBars } from '@/components/admin/charts/RankedBars';
 import { AdminCard } from '@/components/admin/ui';
 import { getHealthReadings } from '@/lib/admin-health';
+import { formatCategoryLabel } from '@/lib/utils';
 import type { AdminDailyActivity, AdminOverview } from '@/app/actions/admin';
 
 interface TopJob {
@@ -58,7 +59,7 @@ export default function AdminDashboardClient({
 
   const categoryItems = Object.entries(jobsByCategory ?? {}).map(([category, count]) => ({
     key: category,
-    label: category,
+    label: formatCategoryLabel(category),
     value: count,
     href: `/admin/jobs?category=${encodeURIComponent(category)}`,
   }));

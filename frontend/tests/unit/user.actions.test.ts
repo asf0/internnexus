@@ -18,7 +18,7 @@ vi.mock('@/lib/api.server', () => ({
 }));
 
 import { backendFetch, BackendError } from '@/lib/api.server';
-import { fetchHomeState, fetchUserResume } from '@/app/actions/user';
+import { fetchUserResume } from '@/app/actions/user';
 
 const mockedBackendFetch = vi.mocked(backendFetch);
 
@@ -41,37 +41,6 @@ describe('user actions', () => {
   beforeEach(() => {
     mockedBackendFetch.mockReset();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  describe('fetchHomeState', () => {
-    it('returns the homepage state from one backend request', async () => {
-      mockedBackendFetch.mockResolvedValue({
-        unread_count: 2,
-        saved_job_ids: ['saved-1'],
-        applied_job_ids: ['applied-1'],
-      });
-
-      await expect(fetchHomeState()).resolves.toEqual({
-        unread_count: 2,
-        saved_job_ids: ['saved-1'],
-        applied_job_ids: ['applied-1'],
-      });
-      expect(mockedBackendFetch).toHaveBeenCalledWith(
-        '/users/me/home-state',
-        { cache: 'no-store' },
-        expect.anything()
-      );
-    });
-
-    it('falls back to an empty state when the request fails', async () => {
-      mockedBackendFetch.mockRejectedValue(new Error('down'));
-
-      await expect(fetchHomeState()).resolves.toEqual({
-        unread_count: 0,
-        saved_job_ids: [],
-        applied_job_ids: [],
-      });
-    });
   });
 
   afterEach(() => {

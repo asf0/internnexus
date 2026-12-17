@@ -213,7 +213,7 @@ export default function JobList({
           })}
 
           {jobs.length === 0 && !listError && (
-            <div className="border-border bg-surface rounded-2xl border p-8 text-center">
+            <div className="border-border bg-surface rounded-xl border p-8 text-center">
               <p className="text-foreground-muted">
                 {matched ? 'No matched jobs found.' : 'No jobs found.'}
               </p>
@@ -270,9 +270,9 @@ export default function JobList({
         <div className="border-border bg-surface fixed right-4 bottom-4 z-[70] w-[calc(100%-2rem)] max-w-sm rounded-xl border p-4 shadow-lg">
           <p className="text-foreground text-sm font-medium">Did you apply to this job?</p>
           <div className="mt-3 flex items-center gap-2">
-            <button
+            <Button
               type="button"
-              className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+              size="sm"
               onClick={async () => {
                 const jobId = pendingAppliedConfirmJobId;
                 if (!jobId) {
@@ -296,9 +296,13 @@ export default function JobList({
                 setPendingAppliedConfirmJobId(null);
               }}
             >
-              Yes
-            </button>
-            <Button variant="secondary" onClick={() => setPendingAppliedConfirmJobId(null)}>
+              Yes, I applied
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setPendingAppliedConfirmJobId(null)}
+            >
               No
             </Button>
           </div>
