@@ -6,7 +6,7 @@ import logging
 import sys
 from types import SimpleNamespace
 
-from pipeline.stages.classification import reset_classifier_async
+from pipeline.stages.classification import reset_classifier_async, reset_local_classifier
 from pipeline.infra.db import dispose_engines
 from internnexus_core.http_client import close_http_client
 from pipeline.stages.cleanup import close_location_cache
@@ -64,9 +64,10 @@ async def cleanup_resources() -> None:
     except Exception as e:  # noqa: BLE001  # cleanup must continue even if one resource fails
         logger.warning(f"Error closing location cache: {e}")
 
-    # Reset classifier singleton (async version)
+    # Reset classifier singletons
     try:
         await reset_classifier_async()
+        reset_local_classifier()
         logger.debug("Classifier reset")
     except Exception as e:  # noqa: BLE001  # cleanup must continue even if one resource fails
         logger.warning(f"Error resetting classifier: {e}")

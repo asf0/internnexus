@@ -13,7 +13,7 @@ The pipeline is linear. The canonical order lives in
 single source of truth for sequencing and for resuming a failed run:
 
 ```
-ingest ──> delete_inactive ──> cleanup ──> classify ──> embed
+ingest ──> delete_inactive ──> cleanup ──> embed ──> classify
 ```
 
 | Step | What it does | Code |
@@ -21,8 +21,8 @@ ingest ──> delete_inactive ──> cleanup ──> classify ──> embed
 | `ingest` | Fetch postings, record sightings, upsert changed jobs | `stages/ingest/` |
 | `delete_inactive` | Finish the snapshot bootstrap, then sweep jobs no live board lists — **guarded** | `runtime/orchestrator/sync_safety.py`, `repositories/orphan_sweep.py` |
 | `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location | `stages/cleanup/` |
-| `classify` | LLM category classification | `stages/classification/` |
-| `embed` | Vector embeddings for job matching | `stages/embeddings/` |
+| `embed` | Vector embeddings for job matching (and local classification) | `stages/embeddings/` |
+| `classify` | Confidence-gated local embedding+title classifier with LLM fallback | `stages/classification/` |
 
 `delete_inactive` is the only step that retires jobs in bulk. Read
 `sync_safety.py` and `repositories/orphan_sweep.py` before touching it.

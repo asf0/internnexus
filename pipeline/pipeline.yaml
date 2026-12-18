@@ -45,6 +45,7 @@ embeddings:
 classify:
     commit_batch_size: 200
     max_attempts: 3
+    local_confidence_threshold: 0.80
 
 retry:
     db_max_attempts: 3

@@ -758,7 +758,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "pipeline.stages.classification",
       "imported_names": [
-        "JobClassifier"
+        "JobClassifier",
+        "LocalJobClassifier"
       ],
       "kind": "top-level"
     },
@@ -1232,7 +1233,9 @@
       "from_module": "pipeline.stages.classification",
       "imported_names": [
         "get_classifier",
-        "reset_classifier_async"
+        "get_local_classifier",
+        "reset_classifier_async",
+        "reset_local_classifier"
       ],
       "kind": "top-level"
     },
@@ -1518,7 +1521,8 @@
       "source_file": "runtime/services.py",
       "from_module": "pipeline.stages.classification",
       "imported_names": [
-        "reset_classifier_async"
+        "reset_classifier_async",
+        "reset_local_classifier"
       ],
       "kind": "top-level"
     },

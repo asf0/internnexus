@@ -104,6 +104,9 @@ class ClassifyConfig(BaseModel):
     # Runs in which the LLM may reject a job's current title/description
     # before classify stops sending it. Transport errors do not count.
     max_attempts: int = Field(default=3, ge=1, le=32766)  # column is SMALLINT
+    # Minimum calibrated softmax confidence for the local embedding+title
+    # classifier to accept a prediction without escalating to the LLM.
+    local_confidence_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
 
 
 class RetryConfig(BaseModel):

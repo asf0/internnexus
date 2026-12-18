@@ -544,3 +544,67 @@ async def test_a_failed_commit_cancels_the_prefetched_group():
 
     assert classifier.started == ["Job 1", "Job 3"]
     assert not classifier.release["Job 3"].is_set()  # group 2 never finished: it was cancelled
+
+
+class _FakeLocalClassifier:
+    def __init__(self, predictions):
+        self.predictions = predictions
+        self.seen_titles: list[str] = []
+
+    def predict_batch(self, embeddings, titles):
+        from pipeline.stages.classification.local_classifier import LocalPrediction
+
+        self.seen_titles.extend(titles)
+        return [LocalPrediction(category=cat, confidence=conf) for cat, conf in self.predictions[: len(titles)]]
+
+
+@pytest.mark.asyncio
+async def test_local_cascade_accepts_high_confidence_and_escalates_rest():
+    rows = [
+        MagicMock(id=1, title="Backend Engineer", description_text="d1", posted_at=None, description_embedding=[0.1] * 4),
+        MagicMock(id=2, title="Ambiguous Ops", description_text="d2", posted_at=None, description_embedding=[0.2] * 4),
+        MagicMock(id=3, title="Old Unembedded", description_text="d3", posted_at=None, description_embedding=None),
+    ]
+    mock_db = _db_returning(rows)
+    llm_inputs_seen: list[tuple[str, str]] = []
+
+    class _TrackingLLM:
+        async def classify_batch_with_reasons(self, inputs):
+            llm_inputs_seen.extend(inputs)
+            return [("operations", "ok"), ("sales", "ok")]
+
+    local = _FakeLocalClassifier([("software_engineering", 0.93), ("operations", 0.62)])
+
+    result = await run_classify_step(
+        db=mock_db,
+        classifier=_TrackingLLM(),
+        commit_batch_size=10,
+        local_classifier=local,
+        confidence_threshold=0.80,
+    )
+
+    assert result == ClassifyStepResult(success_count=3, error_count=0, processed_count=3, local_count=1)
+    assert local.seen_titles == ["Backend Engineer", "Ambiguous Ops"]
+    assert llm_inputs_seen == [("Ambiguous Ops", "d2"), ("Old Unembedded", "d3")]
+
+
+@pytest.mark.asyncio
+async def test_local_only_mode_when_llm_unavailable_does_not_penalize_escalated_rows():
+    rows = [
+        MagicMock(id=1, title="Registered Nurse", description_text="d1", posted_at=None, description_embedding=[0.1] * 4),
+        MagicMock(id=2, title="Blurry Role", description_text="d2", posted_at=None, description_embedding=[0.2] * 4),
+    ]
+    mock_db = _db_returning(rows)
+    local = _FakeLocalClassifier([("healthcare", 0.95), ("operations", 0.55)])
+
+    result = await run_classify_step(
+        db=mock_db,
+        classifier=None,
+        commit_batch_size=10,
+        local_classifier=local,
+        confidence_threshold=0.80,
+    )
+
+    assert result == ClassifyStepResult(success_count=1, error_count=1, processed_count=2, local_count=1)
+    statements = [_sql(call.args[0]) for call in mock_db.execute.call_args_list]
+    assert not any("classification_failures=(" in sql for sql in statements)
