@@ -38,21 +38,39 @@ async def generate_embeddings(
     session: AsyncSession | None = None,
     batch_size: int = 64,
     parallel_batches: int = PARALLEL_BATCHES,
+    *,
+    log_exact_remaining: bool = True,
+    quiet_when_empty: bool = False,
 ) -> tuple[int, int]:
     """Generate embeddings for jobs without them using parallel processing."""
-    logger.info("=" * 60)
-    logger.info("STEP 4: Generating embeddings (parallel mode with retry)...")
-    logger.info("=" * 60)
+    if not quiet_when_empty:
+        logger.info("=" * 60)
+        logger.info("STEP 4: Generating embeddings (parallel mode with retry)...")
+        logger.info("=" * 60)
 
     embedder = _initialize_embedder()
     if embedder is None:
         return 0, 0
 
     if session is not None:
-        return await _run_embedding_pipeline(session, embedder, batch_size, parallel_batches)
+        return await _run_embedding_pipeline(
+            session,
+            embedder,
+            batch_size,
+            parallel_batches,
+            log_exact_remaining=log_exact_remaining,
+            quiet_when_empty=quiet_when_empty,
+        )
 
     async with AsyncSessionLocal() as db:
-        return await _run_embedding_pipeline(db, embedder, batch_size, parallel_batches)
+        return await _run_embedding_pipeline(
+            db,
+            embedder,
+            batch_size,
+            parallel_batches,
+            log_exact_remaining=log_exact_remaining,
+            quiet_when_empty=quiet_when_empty,
+        )
 
 
 def _initialize_embedder() -> EmbeddingService | None:
@@ -75,16 +93,22 @@ async def _run_embedding_pipeline(
     embedder: EmbeddingService,
     batch_size: int,
     parallel_batches: int,
+    *,
+    log_exact_remaining: bool = True,
+    quiet_when_empty: bool = False,
 ) -> tuple[int, int]:
     """Run the full embedding pipeline."""
     # Upper-bound estimate: the exact count takes minutes on production, and
     # is only run once, for the final stats.
     initial_count = await _get_pending_count_estimate(db)
-    logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
-
     if initial_count == 0:
-        logger.info("No jobs need embeddings")
+        if quiet_when_empty:
+            logger.debug("No jobs need embeddings")
+        else:
+            logger.info("Found up to 0 candidate jobs without embeddings (estimate)")
+            logger.info("No jobs need embeddings")
         return 0, 0
+    logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
 
     effective_parallel_batches = _bounded_parallelism(parallel_batches)
     semaphore = asyncio.Semaphore(effective_parallel_batches)
@@ -121,11 +145,19 @@ async def _run_embedding_pipeline(
         logger.warning("Embedding generation cancelled. Saving progress...")
         raise
     finally:
-        if completed:
+        if completed and log_exact_remaining:
             await _log_final_stats(db, total_success, total_errors, total_skipped)
+        elif completed:
+            if total_success or total_errors or total_skipped:
+                logger.info(
+                    "Background embedding sweep complete: %d success, %d errors, %d skipped",
+                    total_success,
+                    total_errors,
+                    total_skipped,
+                )
         else:
             # Failing or cancelled: don't spend minutes on the exact count
-            # before surfacing the error (e.g. a rejected EMBEDDING_API_KEY).
+            # before surfacing the error (e.g. a rejected API key).
             _log_progress(initial_count, total_success, total_errors, total_skipped)
 
         if total_errors > 0:

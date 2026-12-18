@@ -14,6 +14,11 @@ class PipelineConfig(BaseModel):
     backoff_on_error: int = 300
     max_backoff_multiplier: int = 5
     command_lease_seconds: int = Field(default=86_400, ge=300)
+    # Overlap embedding and classification behind ingest so GPU workers stay
+    # busy while ATS boards stream in; post-ingest embed/classify still run a
+    # final drain pass.
+    overlap_ai_with_ingest: bool = True
+    overlap_ai_poll_seconds: float = Field(default=15.0, gt=0)
 
 
 class CleanupConfig(BaseModel):

@@ -37,6 +37,12 @@ class RunnerProtocol(Protocol):
     step_times: dict[str, float]
     current_step: str | None
     run_id: UUID | None
+    _overlap_ai_during_ingest: bool
+    _bg_embed_success: int
+    _bg_embed_errors: int
+    _bg_classify_success: int
+    _bg_classify_local: int
+    _bg_classify_errors: int
 
     async def step_mark_stale_jobs(self, state: Any, sync_id: UUID) -> int:
         """Defined by :class:`~.steps.StepsMixin`."""

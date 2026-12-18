@@ -101,6 +101,12 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self.current_step = None
         # The pipeline_runs row of the latest run (None for a dry run).
         self.run_id = None
+        self._overlap_ai_during_ingest = False
+        self._bg_embed_success = 0
+        self._bg_embed_errors = 0
+        self._bg_classify_success = 0
+        self._bg_classify_local = 0
+        self._bg_classify_errors = 0
 
     async def run(self) -> dict:
         start = time.time()
@@ -168,7 +174,18 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             async with lock_ctx:
                 if _should_run("ingest", start_from_step):
                     self.current_step = "ingest"
-                    ingest_result = await self.step_ingest(state)
+                    self._overlap_ai_during_ingest = (
+                        not self.dry_run
+                        and not self.test_mode
+                        and self.limit is None
+                        and self.config.pipeline.overlap_ai_with_ingest
+                        and _should_run("embed", start_from_step)
+                        and _should_run("classify", start_from_step)
+                    )
+                    try:
+                        ingest_result = await self.step_ingest(state)
+                    finally:
+                        self._overlap_ai_during_ingest = False
                     self.results["jobs_fetched"] = ingest_result.total_fetched
 
                 if _should_run("delete_inactive", start_from_step):
@@ -196,8 +213,8 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                 self.current_step = "embed"
                 try:
                     success, errors = await self.step_embed(state)
-                    self.results["embeddings_success"] = success
-                    self.results["embeddings_errors"] = errors
+                    self.results["embeddings_success"] = self._bg_embed_success + success
+                    self.results["embeddings_errors"] = self._bg_embed_errors + errors
                 finally:
                     await cleanup_step_resources("embed")
 
@@ -205,8 +222,11 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                 self.current_step = "classify"
                 try:
                     success, errors = await self.step_classify(state, limit=self.limit)
-                    self.results["jobs_classified"] = success
-                    self.results["classification_errors"] = errors
+                    self.results["jobs_classified"] = self._bg_classify_success + success
+                    self.results["jobs_classified_locally"] = self._bg_classify_local + int(
+                        self.results.get("jobs_classified_locally", 0)
+                    )
+                    self.results["classification_errors"] = self._bg_classify_errors + errors
                 finally:
                     await cleanup_step_resources("classify")
 
