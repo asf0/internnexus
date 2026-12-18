@@ -53,6 +53,11 @@ class IngestConfig(BaseModel):
     # with an unchanged title are skipped except for ~1/rippling_refresh_days
     # refreshed per run day. 1 (or 0) fetches every posting on every run.
     rippling_refresh_days: int = Field(default=21, ge=0)
+    # Settled empty boards (zero jobs and no pending/carried memberships) are
+    # refreshed every ~empty_board_refresh_days days instead of every run.
+    # Skipped empty boards still verify their snapshot hash so they stay fresh
+    # for orphan sweep. 1 (or 0) fetches every empty board on every run.
+    empty_board_refresh_days: int = Field(default=7, ge=0)
 
 
 class SyncConfig(BaseModel):

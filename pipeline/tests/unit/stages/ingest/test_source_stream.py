@@ -328,3 +328,73 @@ async def test_unchanged_postings_count_as_fetched_jobs():
     )
     _ = [board async for board in stream]
     assert stats.jobs_fetched == 2
+
+
+@pytest.mark.asyncio
+async def test_settled_empty_boards_skip_fetch_until_refresh_day():
+    from datetime import date, timedelta
+
+    slugs = [f"empty-{i}" for i in range(40)] + ["active-1"]
+    settled_empty = {f"empty-{i}": f"hash-{i}" for i in range(40)}
+    fetched_by_day: list[set[str]] = []
+    start = date(2026, 12, 18)
+
+    for offset in range(7):
+        fetched: set[str] = set()
+
+        def fetch(slug: str) -> list:
+            fetched.add(slug)
+            return []
+
+        boards = [
+            board
+            async for board in source_stream.fetch_source_jobs_streamed(
+                "Workable",
+                slugs,
+                fetch,
+                chunk_size=10,
+                api_fetch_concurrency=2,
+                not_found_cooldown_hours=1,
+                settled_empty_boards=settled_empty,
+                empty_board_refresh_days=7,
+                today=start + timedelta(days=offset),
+            )
+        ]
+        assert {board.slug for board in boards} == set(slugs)
+        assert "active-1" in fetched
+        skipped = [board for board in boards if board.unchanged_board_hash is not None]
+        assert skipped
+        for board in skipped:
+            assert board.unchanged_board_hash == settled_empty[board.slug]
+            assert board.unchanged_job_count == 0
+            assert board.slug not in fetched
+        fetched_by_day.append(fetched)
+
+    # Every empty board is refreshed at least once over a 7-day window, and no day fetches all of them.
+    refreshed_over_week = set().union(*fetched_by_day)
+    assert set(settled_empty).issubset(refreshed_over_week)
+    assert all(len(day) < len(slugs) for day in fetched_by_day)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh_days", [0, 1])
+async def test_settled_empty_boards_not_skipped_when_disabled(refresh_days: int):
+    from datetime import date
+
+    fetched: list[str] = []
+    boards = [
+        board
+        async for board in source_stream.fetch_source_jobs_streamed(
+            "Workable",
+            ["empty-a", "empty-b"],
+            lambda slug: fetched.append(slug) or [],
+            chunk_size=2,
+            api_fetch_concurrency=1,
+            not_found_cooldown_hours=1,
+            settled_empty_boards={"empty-a": "h1", "empty-b": "h2"},
+            empty_board_refresh_days=refresh_days,
+            today=date(2026, 12, 18),
+        )
+    ]
+    assert sorted(fetched) == ["empty-a", "empty-b"]
+    assert all(board.unchanged_board_hash is None for board in boards)

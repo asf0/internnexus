@@ -90,6 +90,15 @@ def test_retry_after_header_sets_the_wait(monkeypatch: pytest.MonkeyPatch) -> No
     assert sleeps == [7.0]
 
 
+def test_retry_after_zero_uses_backoff_and_default_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sleeps = _client_with_responses(monkeypatch, [_response(429, {"Retry-After": "0"}), _response(200)])
+
+    client._get_json("https://example.test/jobs")
+
+    assert sleeps == [2.0]
+    assert client._pacer._clock() >= 101.0  # default_pause=1.0 applied instead of 0.0
+
+
 def test_server_errors_keep_the_short_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     client, sleeps = _client_with_responses(monkeypatch, [_response(503)] * TRANSIENT_ATTEMPTS)
 
@@ -107,7 +116,18 @@ def test_a_429_slows_later_requests_on_the_client(monkeypatch: pytest.MonkeyPatc
     assert client._pacer.interval > 0
 
 
-@pytest.mark.parametrize(("header", "expected"), [("12", 12.0), ("0.5", 0.5), ("Wed, 21 Oct 2026 07:28:00 GMT", None)])
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("12", 12.0),
+        ("0.5", 0.5),
+        ("0", None),
+        ("-5", None),
+        ("nan", None),
+        ("inf", None),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+    ],
+)
 def test_retry_after_parsing(header: str, expected: float | None) -> None:
     assert retry_after_seconds(_response(429, {"Retry-After": header})) == expected
 

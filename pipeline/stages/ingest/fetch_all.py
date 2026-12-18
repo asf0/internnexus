@@ -22,6 +22,7 @@ from pipeline.repositories.board_snapshots import (
     is_bootstrap_complete,
     iter_settled_member_jobs,
     load_settled_board_hashes,
+    load_settled_empty_boards,
 )
 from pipeline.repositories.sync_ops import (
     SYNC_BATCH_SIZE,
@@ -191,6 +192,34 @@ async def _prepare_response_cache(
     return verified
 
 
+async def _load_settled_empty_boards_by_source(
+    db: AsyncSession,
+    sources: tuple[str, ...],
+    *,
+    refresh_days: int,
+) -> dict[str, dict[str, str]]:
+    """Load settled empty boards grouped by source for periodic refresh skipping."""
+    if refresh_days <= 1 or not sources:
+        return {}
+    try:
+        rows = await load_settled_empty_boards(db, sources)
+        await db.commit()
+    except Exception:  # noqa: BLE001  # optimization must never fail ingest
+        logger.exception("Could not load settled empty boards; fetching all empty boards")
+        if hasattr(db, "rollback"):
+            await db.rollback()
+        return {}
+    grouped: dict[str, dict[str, str]] = {}
+    for (source_key, slug), board_hash in rows.items():
+        grouped.setdefault(source_key, {})[slug] = board_hash
+    logger.info(
+        "Loaded %d settled-empty board(s) for %d-day refresh cadence",
+        len(rows),
+        refresh_days,
+    )
+    return grouped
+
+
 async def fetch_and_ingest_streamed(
     db: AsyncSession,
     *,
@@ -261,6 +290,7 @@ async def fetch_and_ingest_streamed(
     board_counts: dict[str, int] = {}
     source_timings: dict[str, float] = {}
     response_cache: ResponseCache | None = None
+    settled_empty_by_source: dict[str, dict[str, str]] = {}
     single_request_clients: dict[str, JobSourceClient] = {
         "greenhouse": greenhouse,
         "lever": lever,
@@ -283,6 +313,10 @@ async def fetch_and_ingest_streamed(
             )
         if not bootstrap:
             response_cache = await _prepare_response_cache(db, single_request_clients)
+            active_sources = tuple(name.lower() for name, slugs, _ in sources if slugs)
+            settled_empty_by_source = await _load_settled_empty_boards_by_source(
+                db, active_sources, refresh_days=ingest_config.empty_board_refresh_days
+            )
         ingest_start = time.monotonic()
         for source_name, slugs, client in sources:
             source_key = source_name.lower()
@@ -298,6 +332,8 @@ async def fetch_and_ingest_streamed(
                 not_found_cooldown_hours=not_found_cooldown_hours,
                 run_id=str(sync_id),
                 stats=source_stats[source_key],
+                settled_empty_boards=settled_empty_by_source.get(source_key),
+                empty_board_refresh_days=0 if bootstrap else ingest_config.empty_board_refresh_days,
             )
             pumps.append(asyncio.create_task(_pump(source_name, stream, queue), name=f"ingest-{source_key}"))
 
@@ -381,7 +417,7 @@ async def fetch_and_ingest_streamed(
         )
     logger.info(
         "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated "
-        "(%d board(s) skipped JSON parse via 304/body-hash fast path; by reason: %s)",
+        "(%d board(s) took unchanged fast path; by reason: %s)",
         totals.total_fetched,
         totals.total_changed,
         totals.boards_fast_path,

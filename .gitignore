@@ -53,6 +53,8 @@ pipeline/docs-plan/
 pipeline/data/classification_rejections_*.jsonl
 pipeline/data/slug_404_cache.json*
 data/slug_404_cache.json*
+pipeline/data/board_response_cache.json*
+data/board_response_cache.json*
 qdrant_storage/
 data/classification_rejections.jsonl
 

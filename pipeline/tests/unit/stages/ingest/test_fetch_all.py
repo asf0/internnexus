@@ -293,3 +293,34 @@ async def test_a_failing_source_stops_the_others_and_closes_their_streams(monkey
 
     assert sorted(closed) == sorted(_SOURCES)
     assert clients["SmartRecruiters"].cleared
+
+
+@pytest.mark.asyncio
+async def test_load_settled_empty_boards_groups_by_source_and_commits(monkeypatch) -> None:
+    async def _load(_db, sources):
+        assert sources == ("workable", "greenhouse")
+        return {("workable", "empty-co"): "hash-w", ("greenhouse", "zero-co"): "hash-g"}
+
+    monkeypatch.setattr(fetch_all, "load_settled_empty_boards", _load)
+    session = _Session()
+
+    grouped = await fetch_all._load_settled_empty_boards_by_source(
+        session, ("workable", "greenhouse"), refresh_days=7  # type: ignore[arg-type]
+    )
+    assert grouped == {"workable": {"empty-co": "hash-w"}, "greenhouse": {"zero-co": "hash-g"}}
+    assert session.calls == ["commit"]
+
+
+@pytest.mark.asyncio
+async def test_load_settled_empty_boards_falls_back_on_error(monkeypatch) -> None:
+    async def _boom(_db, _sources):
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(fetch_all, "load_settled_empty_boards", _boom)
+    session = _Session()
+
+    grouped = await fetch_all._load_settled_empty_boards_by_source(
+        session, ("workable",), refresh_days=7  # type: ignore[arg-type]
+    )
+    assert grouped == {}
+    assert session.calls == ["rollback"]
