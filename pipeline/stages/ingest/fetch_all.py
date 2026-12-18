@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -35,7 +36,11 @@ from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
 from pipeline.stages.ingest.sources.lever import LeverClient
 from pipeline.stages.ingest.sources.ashby import AshbyClient
 from pipeline.stages.ingest.sources.recruitee import RecruiteeClient
-from pipeline.stages.ingest.sources.rippling import RipplingClient
+from pipeline.stages.ingest.sources.rippling import (
+    RipplingClient,
+    posting_id_from_apply_url as rippling_posting_id_from_apply_url,
+    posting_signature as rippling_posting_signature,
+)
 from pipeline.stages.ingest.sources.smartrecruiters import (
     SmartRecruitersClient,
     posting_id_from_apply_url,
@@ -120,6 +125,31 @@ async def _skip_unchanged_smartrecruiters_postings(
     )
 
 
+async def _skip_unchanged_rippling_postings(
+    db: AsyncSession, client: RipplingClient, *, refresh_days: int
+) -> None:
+    """Give the Rippling client the stored postings it need not hydrate again."""
+    if refresh_days <= 1:
+        return
+    signatures: set[int] = set()
+    try:
+        async for slug, apply_url, _posted_at, title in iter_settled_member_jobs(db, "rippling"):
+            posting_id = rippling_posting_id_from_apply_url(apply_url)
+            if posting_id is not None:
+                signatures.add(rippling_posting_signature(slug, posting_id, title))
+        await db.commit()
+    except Exception:  # noqa: BLE001  # an optimization must not fail ingest
+        logger.exception("Rippling: could not load stored postings; fetching every posting in full")
+        await db.rollback()
+        return
+    client.set_known_postings(signatures, refresh_days=refresh_days)
+    logger.info(
+        "Rippling: %d stored posting(s) are fetched again only if changed or due for their %d-day refresh",
+        len(signatures),
+        refresh_days,
+    )
+
+
 async def fetch_and_ingest_streamed(
     db: AsyncSession,
     *,
@@ -160,7 +190,8 @@ async def fetch_and_ingest_streamed(
     ashby: JobSourceClient = AshbyClient()
     recruitee: JobSourceClient = RecruiteeClient()
     workable: JobSourceClient = WorkableClient()
-    rippling: JobSourceClient = RipplingClient()
+    rippling_client = RipplingClient()
+    rippling: JobSourceClient = rippling_client
     smartrecruiters_client = SmartRecruitersClient()
     smartrecruiters: JobSourceClient = smartrecruiters_client
 
@@ -181,11 +212,13 @@ async def fetch_and_ingest_streamed(
     # own rate limits, so ingest takes about as long as the slowest source
     # instead of the sum of all of them (about 2h10m for the six besides
     # SmartRecruiters on 2026-12-15). Boards are still ingested one at a time,
-    # on this one session, in the order they arrive.
-    queue: asyncio.Queue[_QueueItem] = asyncio.Queue(maxsize=len(sources))
+    # on this one session, in the order they arrive; a deeper queue keeps all
+    # seven fetchers running while a large changed board upserts to Postgres.
+    queue: asyncio.Queue[_QueueItem] = asyncio.Queue(maxsize=max(32, len(sources) * 4))
     pumps: list[asyncio.Task[None]] = []
     source_totals: dict[str, int] = {}
     board_counts: dict[str, int] = {}
+    source_timings: dict[str, float] = {}
     try:
         # Before any fetch starts: priming reads the session the boards are
         # then ingested on. Not during the bootstrap: it upserts (and so
@@ -195,6 +228,11 @@ async def fetch_and_ingest_streamed(
             await _skip_unchanged_smartrecruiters_postings(
                 db, smartrecruiters_client, refresh_days=ingest_config.smartrecruiters_refresh_days
             )
+        if rippling_slugs and not bootstrap:
+            await _skip_unchanged_rippling_postings(
+                db, rippling_client, refresh_days=ingest_config.rippling_refresh_days
+            )
+        ingest_start = time.monotonic()
         for source_name, slugs, client in sources:
             source_key = source_name.lower()
             source_stats[source_key] = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
@@ -219,13 +257,18 @@ async def fetch_and_ingest_streamed(
                 raise item.error
             if isinstance(item, _SourceDone):
                 remaining -= 1
+                elapsed = round(time.monotonic() - ingest_start, 1)
+                source_timings[item.source_name.lower()] = elapsed
                 if item.source_name == "SmartRecruiters":
                     smartrecruiters_client.clear_known_postings()
+                elif item.source_name == "Rippling":
+                    rippling_client.clear_known_postings()
                 logger.info(
-                    "Fetched %d %s jobs from %d board(s)",
+                    "Fetched %d %s jobs from %d board(s) in %.1fs",
                     source_totals[item.source_name],
                     item.source_name,
                     board_counts[item.source_name],
+                    elapsed,
                 )
                 continue
             source_name, board = item
@@ -266,6 +309,7 @@ async def fetch_and_ingest_streamed(
         if pumps:
             await asyncio.gather(*pumps, return_exceptions=True)
         smartrecruiters_client.clear_known_postings()
+        rippling_client.clear_known_postings()
         _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
     if failed_boards:
@@ -300,6 +344,7 @@ async def fetch_and_ingest_streamed(
         boards_failed=len(failed_boards),
         change_reasons=dict(totals.change_reasons),
         configured_sources=tuple(source for source, stats in source_stats.items() if stats.configured_slugs > 0),
+        source_timings=source_timings,
     )
 
 

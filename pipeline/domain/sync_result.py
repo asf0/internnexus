@@ -47,6 +47,19 @@ def _parse_change_reasons(value: Any) -> dict[str, int]:
     return parsed
 
 
+def _parse_source_timings(value: Any) -> dict[str, float]:
+    """Best-effort parse of the diagnostic ``source_timings`` field."""
+    if not isinstance(value, dict):
+        return {}
+    parsed: dict[str, float] = {}
+    for source, seconds in value.items():
+        try:
+            parsed[str(source)] = round(float(seconds), 1)
+        except (TypeError, ValueError):
+            continue
+    return parsed
+
+
 @dataclass(frozen=True)
 class IngestResult:
     """Persistable synchronization context produced by a complete ingest pass."""
@@ -72,6 +85,8 @@ class IngestResult:
     # context persisted before this was recorded) means "assume all", which
     # keeps the bootstrap hand-over as strict as before.
     configured_sources: tuple[str, ...] | None = None
+    # Wall-clock seconds from ingest start until each source finished streaming.
+    source_timings: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def empty(cls, sync_id: UUID) -> IngestResult:
@@ -101,6 +116,7 @@ class IngestResult:
             "boards_failed": self.boards_failed,
             "change_reasons": dict(self.change_reasons),
             "configured_sources": list(self.configured_sources) if self.configured_sources is not None else None,
+            "source_timings": dict(self.source_timings),
         }
 
     @classmethod
@@ -133,6 +149,7 @@ class IngestResult:
                 boards_failed=int(value.get("boards_failed", 0)),
                 change_reasons=_parse_change_reasons(value.get("change_reasons")),
                 configured_sources=_parse_configured_sources(value.get("configured_sources")),
+                source_timings=_parse_source_timings(value.get("source_timings")),
             )
         except (TypeError, ValueError):
             return None

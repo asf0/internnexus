@@ -155,7 +155,10 @@ def test_source_client_contract(
         )
 
         client = client_class(timeout_seconds=20.0)
-        mock_client_class.assert_called_once_with(timeout=20.0)
+        mock_client_class.assert_called_once_with(
+            timeout=20.0,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=64),
+        )
 
         jobs = client.fetch_jobs(slug)
         assert isinstance(jobs, list)

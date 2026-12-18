@@ -14,7 +14,8 @@ ingest:
     upsert_batch_size: 1000
     suspicious_drop_ratio: 0.5
     suspicious_drop_min_count: 20
-    smartrecruiters_refresh_days: 7
+    smartrecruiters_refresh_days: 21
+    rippling_refresh_days: 21
 
 sync:
     min_total_sighting_ratio: 0.5

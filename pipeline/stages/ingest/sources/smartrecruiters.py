@@ -23,6 +23,7 @@ import logging
 import re
 import zlib
 from collections.abc import Set
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any, ClassVar, Literal
 
@@ -82,6 +83,7 @@ class SmartRecruitersListingTooLarge(RuntimeError):
 
 class SmartRecruitersClient(PipelineATSClient):
     settings_attr: ClassVar[str] = "smartrecruiters_api_url"
+    detail_concurrency: ClassVar[int] = 8
 
     def __init__(self, timeout_seconds: float = 20.0) -> None:
         super().__init__(timeout_seconds)
@@ -163,25 +165,56 @@ class SmartRecruitersClient(PipelineATSClient):
         return ListedJobs(normalized, unchanged_posting_ids=frozenset(unchanged), failed_posting_ids=failed)
 
     def _list_postings(self, company_slug: str) -> list[dict[str, Any]]:
+        url = self._jobs_url(company_slug)
+        first_page = self._get_json(url, params={"limit": PAGE_LIMIT, "offset": 0})
+        first_content = first_page.get("content") if isinstance(first_page, dict) else None
+        if not first_content:
+            return []
+
         postings: list[dict[str, Any]] = []
         seen: set[str] = set()
-        offset = 0
-        for _ in range(MAX_PAGES):
-            page = self._get_json(self._jobs_url(company_slug), params={"limit": PAGE_LIMIT, "offset": offset})
-            content = page.get("content") if isinstance(page, dict) else None
-            if not content:
-                return postings
-            for posting in content:
+
+        def _append_content(items: Any) -> None:
+            if not items:
+                return
+            for posting in items:
                 posting_id = str(posting.get("id") or "") if isinstance(posting, dict) else ""
                 if posting_id and posting_id not in seen:
                     seen.add(posting_id)
                     postings.append(posting)
+
+        _append_content(first_content)
+        offset = len(first_content)
+        total = first_page.get("totalFound") if isinstance(first_page, dict) else None
+        if len(first_content) < PAGE_LIMIT or (isinstance(total, int) and offset >= total):
+            return postings
+
+        # When totalFound is known, fetch remaining listing pages in parallel
+        # instead of serially (a 25k-job board otherwise takes 250+ serial GETs).
+        if isinstance(total, int) and total > offset:
+            remaining_offsets = list(range(offset, total, PAGE_LIMIT))
+            if 1 + len(remaining_offsets) > MAX_PAGES:
+                raise SmartRecruitersListingTooLarge(f"{company_slug}: listing exceeds {MAX_PAGES} pages")
+            with ThreadPoolExecutor(max_workers=min(self.detail_concurrency, len(remaining_offsets))) as pool:
+                pages = list(
+                    pool.map(
+                        lambda page_offset: self._get_json(url, params={"limit": PAGE_LIMIT, "offset": page_offset}),
+                        remaining_offsets,
+                    )
+                )
+            for page in pages:
+                _append_content(page.get("content") if isinstance(page, dict) else None)
+            return postings
+
+        # Fallback when totalFound is omitted: page sequentially until short/empty.
+        for _ in range(MAX_PAGES - 1):
+            page = self._get_json(url, params={"limit": PAGE_LIMIT, "offset": offset})
+            content = page.get("content") if isinstance(page, dict) else None
+            if not content:
+                return postings
+            _append_content(content)
             offset += len(content)
-            # Stop on a short page, or once totalFound is reached. A full page
-            # with totalFound missing keeps paging (until an empty page) rather
-            # than truncating, which would make later postings look closed.
-            total = page.get("totalFound")
-            if len(content) < PAGE_LIMIT or (isinstance(total, int) and offset >= total):
+            if len(content) < PAGE_LIMIT:
                 return postings
         raise SmartRecruitersListingTooLarge(f"{company_slug}: listing exceeds {MAX_PAGES} pages")
 

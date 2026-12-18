@@ -25,6 +25,7 @@ from pipeline.repositories.board_snapshots import (
 )
 from pipeline.stages.cleanup.location.source_fields import normalize_source_location
 from pipeline.stages.ingest.source_stream import BoardFetchResult
+from pipeline.stages.ingest.sources.rippling import posting_id_from_apply_url as rippling_posting_id
 from pipeline.stages.ingest.sources.smartrecruiters import posting_id_from_apply_url as smartrecruiters_posting_id
 from pipeline.stages.ingest.upsert import upsert_jobs
 
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 #: Per source, how to read a posting id back from a stored job's apply URL, for
 #: sources that skip fetching unchanged postings (see ``ListedJobs``).
 _POSTING_ID_FROM_APPLY_URL: dict[str, Callable[[str], str | None]] = {
+    "rippling": rippling_posting_id,
     "smartrecruiters": smartrecruiters_posting_id,
 }
 

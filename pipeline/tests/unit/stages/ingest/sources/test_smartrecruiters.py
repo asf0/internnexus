@@ -119,6 +119,31 @@ def test_smartrecruiters_persistent_detail_errors_keep_the_rest_and_mark_board_p
     assert failed_posting_ids(jobs) == frozenset({"1", "2"})
 
 
+def test_smartrecruiters_parallel_listing_preserves_order_and_propagates_page_error(fake_http, monkeypatch) -> None:
+    monkeypatch.setattr(sr, "PAGE_LIMIT", 2)
+    pages = {0: ["1", "2"], 2: ["3", "4"], 4: ["5", "6"]}
+
+    def router(url, params):
+        if url == BASE:
+            ids = pages[params["offset"]]
+            return 200, {"offset": params["offset"], "totalFound": 6, "content": [{"id": i} for i in ids]}
+        return 200, _detail(url.rsplit("/", 1)[1])
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        jobs = client.fetch_jobs("Acme")
+    assert [job.title for job in jobs] == [f"Intern {i}" for i in range(1, 7)]
+
+    def failing_router(url, params):
+        if url == BASE and params["offset"] == 2:
+            return 500, {}
+        return router(url, params)
+
+    fake_http(failing_router)
+    with SmartRecruitersClient() as client, pytest.raises(httpx.HTTPStatusError):
+        client.fetch_jobs("Acme")
+
+
 # --- skipping unchanged postings --------------------------------------------
 
 from datetime import date, datetime, timezone  # noqa: E402

@@ -49,6 +49,10 @@ class IngestConfig(BaseModel):
     # whatever the run schedule). 1 (or 0) fetches every posting on every run.
     # Not applied during the snapshot bootstrap.
     smartrecruiters_refresh_days: int = Field(default=7, ge=0)
+    # Rippling also requires one detail request per posting; settled postings
+    # with an unchanged title are skipped except for ~1/rippling_refresh_days
+    # refreshed per run day. 1 (or 0) fetches every posting on every run.
+    rippling_refresh_days: int = Field(default=21, ge=0)
 
 
 class SyncConfig(BaseModel):

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import httpx
 import pytest
 
-from pipeline.stages.ingest.sources.client_base import PartialJobList
-from pipeline.stages.ingest.sources.rippling import RipplingClient
+from pipeline.stages.ingest.sources.client_base import ListedJobs, PartialJobList, failed_posting_ids, unchanged_posting_ids
+from pipeline.stages.ingest.sources.rippling import (
+    RipplingClient,
+    posting_id_from_apply_url,
+    posting_signature,
+)
 
 BASE = "https://api.rippling.com/platform/api/ats/v1/board/acme/jobs"
 
@@ -82,3 +88,60 @@ def test_rippling_listing_404_propagates_for_cooldown(fake_http) -> None:
     with RipplingClient() as client, pytest.raises(httpx.HTTPStatusError) as excinfo:
         client.fetch_jobs("acme")
     assert excinfo.value.response.status_code == 404
+
+
+def test_rippling_posting_id_from_apply_url() -> None:
+    assert (
+        posting_id_from_apply_url("https://ats.rippling.com/vulcanforms/jobs/7fdb3ecd-a0c7-434c-a90f-a03eec3e0fe1")
+        == "7fdb3ecd-a0c7-434c-a90f-a03eec3e0fe1"
+    )
+    assert posting_id_from_apply_url("https://example.com/jobs/123") is None
+
+
+def test_rippling_skips_unchanged_postings_and_hydrates_new_or_changed(fake_http) -> None:
+    requested: list[str] = []
+
+    def router(url, params):
+        requested.append(url)
+        if url == BASE:
+            return 200, _listing()
+        return 200, _detail()
+
+    fake_http(router)
+    known = {posting_signature("acme", "u1", "SWE Intern")}
+    # Pick a day where u1 is not due for refresh
+    day = date(2026, 12, 18)
+    with RipplingClient() as client:
+        client.set_known_postings(known, refresh_days=100, today=day)
+        while client._due_for_refresh("u1"):
+            day = date.fromordinal(day.toordinal() + 1)
+            client.set_known_postings(known, refresh_days=100, today=day)
+        jobs = client.fetch_jobs("acme")
+
+    assert isinstance(jobs, ListedJobs)
+    assert unchanged_posting_ids(jobs) == frozenset({"u1"})
+    assert f"{BASE}/u1" not in requested
+    assert f"{BASE}/u2" in requested
+    assert len(jobs) == 1
+
+
+def test_rippling_all_fetched_details_fail_preserves_unchanged_entries(fake_http) -> None:
+    def router(url, params):
+        if url == BASE:
+            return 200, _listing()
+        return 500, {}
+
+    fake_http(router)
+    known = {posting_signature("acme", "u1", "SWE Intern")}
+    day = date(2026, 12, 18)
+    with RipplingClient() as client:
+        client.set_known_postings(known, refresh_days=100, today=day)
+        while client._due_for_refresh("u1"):
+            day = date.fromordinal(day.toordinal() + 1)
+            client.set_known_postings(known, refresh_days=100, today=day)
+        jobs = client.fetch_jobs("acme")
+
+    assert isinstance(jobs, ListedJobs)
+    assert list(jobs) == []
+    assert unchanged_posting_ids(jobs) == frozenset({"u1"})
+    assert failed_posting_ids(jobs) == frozenset({"u2"})
