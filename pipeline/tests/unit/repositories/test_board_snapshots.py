@@ -545,3 +545,37 @@ async def test_load_settled_empty_boards_filters_zero_count_and_no_memberships()
     assert "job_board_snapshots.job_count = %(job_count_1)s" in sql
     assert "NOT (EXISTS" in sql
     assert "job_board_memberships" in sql
+
+
+@pytest.mark.asyncio
+async def test_reconcile_unchanged_board_reads_job_count_before_commit_expires_row(monkeypatch) -> None:
+    expired = False
+
+    class _ExpiringSnapshot:
+        board_hash = "abc123"
+        last_verified_at = datetime.now(timezone.utc) - timedelta(hours=25)
+
+        @property
+        def job_count(self) -> int:
+            if expired:
+                raise AssertionError("job_count accessed after commit expired ORM attributes")
+            return 42
+
+    class _ExpiringSession(_Session):
+        async def commit(self):
+            nonlocal expired
+            await super().commit()
+            expired = True
+
+    async def _load(*_args, **_kwargs):
+        return _ExpiringSnapshot()
+
+    monkeypatch.setattr(board_snapshots, "load_snapshot", _load)
+    session = _ExpiringSession()
+
+    matched, count = await board_snapshots.reconcile_unchanged_board(
+        session, "lever", "example", "abc123"  # type: ignore[arg-type]
+    )
+
+    assert (matched, count) == (True, 42)
+    assert session.commits == 1
