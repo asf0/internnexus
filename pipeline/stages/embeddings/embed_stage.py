@@ -52,25 +52,17 @@ async def generate_embeddings(
     if embedder is None:
         return 0, 0
 
+    extra: dict[str, bool] = {}
+    if not log_exact_remaining:
+        extra["log_exact_remaining"] = False
+    if quiet_when_empty:
+        extra["quiet_when_empty"] = True
+
     if session is not None:
-        return await _run_embedding_pipeline(
-            session,
-            embedder,
-            batch_size,
-            parallel_batches,
-            log_exact_remaining=log_exact_remaining,
-            quiet_when_empty=quiet_when_empty,
-        )
+        return await _run_embedding_pipeline(session, embedder, batch_size, parallel_batches, **extra)
 
     async with AsyncSessionLocal() as db:
-        return await _run_embedding_pipeline(
-            db,
-            embedder,
-            batch_size,
-            parallel_batches,
-            log_exact_remaining=log_exact_remaining,
-            quiet_when_empty=quiet_when_empty,
-        )
+        return await _run_embedding_pipeline(db, embedder, batch_size, parallel_batches, **extra)
 
 
 def _initialize_embedder() -> EmbeddingService | None:
