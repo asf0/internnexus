@@ -34,6 +34,8 @@ class SummaryMixin(_Base):
         logger.info(f"  Jobs fetched: {self.results['jobs_fetched']}")
         logger.info(f"  Locations cleaned: {self.results['locations_cleaned']}")
         logger.info(f"  Jobs classified: {self.results['jobs_classified']}")
+        if self.results.get("jobs_classified_locally"):
+            logger.info(f"  Jobs classified locally: {self.results['jobs_classified_locally']}")
         logger.info(f"  Classification errors: {self.results['classification_errors']}")
         logger.info(f"  Embeddings generated: {self.results['embeddings_success']}")
         logger.info(f"  Embedding errors: {self.results['embeddings_errors']}")

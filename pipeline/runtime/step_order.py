@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-PIPELINE_STEPS = ("ingest", "delete_inactive", "cleanup", "classify", "embed")
+PIPELINE_STEPS = ("ingest", "delete_inactive", "cleanup", "embed", "classify")
 
 #: Steps that used to exist and may still appear in persisted PipelineRun rows.
 #: Each maps to the step a resumed run should continue from.

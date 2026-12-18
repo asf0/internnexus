@@ -133,8 +133,8 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
         "finalize_sync",
         "lock_exit",
         "cleanup",
-        "classify",
         "embed",
+        "classify",
     ]
     assert result["jobs_fetched"] == 4
     assert result["jobs_marked_inactive"] == 2

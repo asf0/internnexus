@@ -31,6 +31,7 @@ __all__ = [
     "CONFIG_PATH",
     "ENV_FILE",
     "company_roster_dir",
+    "local_classifier_model_path",
     "runtime_data_dir",
 ]
 
@@ -79,3 +80,8 @@ def runtime_data_dir() -> Path:
     and ``/app/data`` is created for this purpose.
     """
     return Path(os.getenv("DATA_DIR", "data"))
+
+
+def local_classifier_model_path() -> Path:
+    """Default location of the Mode A local job-category classifier artifact."""
+    return runtime_data_dir() / "models" / "job_category_classifier.npz"

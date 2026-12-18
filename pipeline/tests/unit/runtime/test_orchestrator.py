@@ -524,13 +524,16 @@ async def test_run_marks_failed_with_current_step(monkeypatch):
         get_incomplete_run_func=_no_incomplete_run,
         sync_lock_factory=_no_sync_lock,
     )
+    async def _ok_pair(*_args, **_kwargs):
+        return 0, 0
+
     runner.step_discover = _ok
     runner.step_ingest = _ingest
     runner.finalize_sync = _finalize
     runner.step_mark_stale_jobs = _ok
     runner.step_cleanup = _ok
     runner.step_classify = _classify_fail
-    runner.step_embed = _ok
+    runner.step_embed = _ok_pair
 
     with pytest.raises(RuntimeError, match="boom"):
         await runner.run()
@@ -568,7 +571,7 @@ async def test_run_auto_resumes_from_incomplete_db_run(monkeypatch):
 
     await runner.run()
 
-    assert executed_steps == ["classify", "embed"]
+    assert executed_steps == ["embed", "classify"]
     assert run_id_args == ["run-123"]
 
 
@@ -691,14 +694,14 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
     await runner.run()
     executed_runs.append(list(current_steps))
 
-    assert executed_runs[0] == ["classify", "embed"]
+    assert executed_runs[0] == ["embed", "classify"]
     assert executed_runs[1] == [
         "ingest",
         "mark_stale_jobs",
         "delete_inactive",
         "cleanup",
-        "classify",
         "embed",
+        "classify",
     ]
     assert run_id_args == ["run-123", None]
 
@@ -826,8 +829,8 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
         "finalize_sync",
         "lock_exit",
         "cleanup",
-        "classify",
         "embed",
+        "classify",
     ]
     assert results["jobs_fetched"] == 30_000
 
@@ -1127,7 +1130,7 @@ async def test_run_completes_with_ai_steps_skipped(monkeypatch):
     results = await runner.run()
 
     assert ("failed", "classify") not in events and ("failed", "embed") not in events
-    assert results["ai_steps_skipped"] == ["classify", "embed"]
+    assert results["ai_steps_skipped"] == ["embed", "classify"]
     assert events[-1][0] == "completed"
 
 

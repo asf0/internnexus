@@ -45,6 +45,11 @@ class Settings(PostgresSettingsMixin):
     classification_disable_thinking: bool = False
     # Bearer token for the classification endpoint; unset sends no header.
     classification_api_key: SecretStr | None = None
+    # Mode A local classifier: runs on Qwen3 embeddings + titles before escalating
+    # low-confidence or unembedded jobs to the LLM.
+    classification_local_enabled: bool = True
+    classification_local_model_path: str | None = None
+    classification_local_confidence_threshold: float | None = None
 
     greenhouse_api_url: str
     lever_api_url: str
@@ -89,6 +94,34 @@ class Settings(PostgresSettingsMixin):
         # whole pipeline from loading its settings.
         if isinstance(value, str) and not value.strip():
             return False
+        return value
+
+    @field_validator("classification_local_enabled", mode="before")
+    @classmethod
+    def _blank_local_enabled_is_true(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return True
+        return value
+
+    @field_validator("classification_local_model_path", mode="before")
+    @classmethod
+    def _blank_local_model_path_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("classification_local_confidence_threshold", mode="before")
+    @classmethod
+    def _blank_local_threshold_is_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("classification_local_confidence_threshold")
+    @classmethod
+    def validate_local_confidence_threshold(cls, value: float | None) -> float | None:
+        if value is not None and not 0.0 <= value <= 1.0:
+            raise ValueError("classification_local_confidence_threshold must be between 0.0 and 1.0")
         return value
 
     @field_validator("db_pool_size")

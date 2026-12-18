@@ -7,7 +7,12 @@ import time
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from pipeline.stages.classification import get_classifier, reset_classifier_async
+from pipeline.stages.classification import (
+    get_classifier,
+    get_local_classifier,
+    reset_classifier_async,
+    reset_local_classifier,
+)
 from pipeline.stages.cleanup import cleanup_locations
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.stages.embeddings import generate_embeddings
@@ -134,6 +139,17 @@ class StepsMixin(_Base):
         trim_process_memory()
         return count
 
+    async def _record_ai_step_skipped(self, state: PipelineStateManager | None, step_name: str) -> None:
+        logger.warning(
+            "Skipping step '%s': AI endpoint unreachable. Pending jobs stay queued for the next run.",
+            step_name,
+        )
+        skipped = self.results.setdefault("ai_steps_skipped", [])
+        if step_name not in skipped:
+            skipped.append(step_name)
+        if state:
+            await state.mark_step_complete(step_name, {f"{step_name}_skipped": AI_ENDPOINT_UNREACHABLE})
+
     async def skip_if_ai_unreachable(self, state: PipelineStateManager | None, step_name: str) -> bool:
         """Skip an AI-backed step, without failing the run, when its endpoint is down.
 
@@ -144,15 +160,7 @@ class StepsMixin(_Base):
         """
         if await health.ai_endpoint_reachable(_ai_base_url(step_name)):
             return False
-        logger.warning(
-            "Skipping step '%s': AI endpoint unreachable. Pending jobs stay queued for the next run.",
-            step_name,
-        )
-        skipped = self.results.setdefault("ai_steps_skipped", [])
-        if step_name not in skipped:
-            skipped.append(step_name)
-        if state:
-            await state.mark_step_complete(step_name, {f"{step_name}_skipped": AI_ENDPOINT_UNREACHABLE})
+        await self._record_ai_step_skipped(state, step_name)
         return True
 
     async def step_embed(self, state: PipelineStateManager | None) -> tuple[int, int]:
@@ -180,7 +188,7 @@ class StepsMixin(_Base):
         return success, errors
 
     async def step_classify(self, state: PipelineStateManager | None, limit: int | None = None) -> tuple[int, int]:
-        """Classify jobs without categories using LLM."""
+        """Classify jobs without categories using local cascade + LLM fallback."""
         step_start = time.time()
         step_name = "classify"
 
@@ -188,11 +196,28 @@ class StepsMixin(_Base):
             logger.info("[DRY RUN] Would classify jobs without categories")
             return 0, 0
 
-        if await self.skip_if_ai_unreachable(state, step_name):
+        local_classifier = get_local_classifier()
+        llm_reachable = await health.ai_endpoint_reachable(_ai_base_url(step_name))
+        if not llm_reachable and local_classifier is None:
+            await self._record_ai_step_skipped(state, step_name)
             return 0, 0
 
+        settings = get_settings()
+        env_threshold = getattr(settings, "classification_local_confidence_threshold", None)
+        threshold = (
+            env_threshold
+            if env_threshold is not None
+            else self.config.classify.local_confidence_threshold
+        )
+
+        if not llm_reachable and local_classifier is not None:
+            logger.warning(
+                "Classification LLM endpoint unreachable; running local classifier only "
+                "(low-confidence and unembedded jobs stay queued for the next run)"
+            )
+
         async with AsyncSessionLocal() as db:
-            classifier = get_classifier()
+            classifier = get_classifier() if llm_reachable else None
             try:
                 result = await run_classify_step(
                     db=db,
@@ -200,10 +225,15 @@ class StepsMixin(_Base):
                     commit_batch_size=self.classify_commit_batch_size,
                     max_attempts=self.config.classify.max_attempts,
                     limit=limit,
+                    local_classifier=local_classifier,
+                    confidence_threshold=threshold,
                 )
             finally:
-                await reset_classifier_async()
+                if classifier is not None:
+                    await reset_classifier_async()
+                reset_local_classifier()
 
+        self.results["jobs_classified_locally"] = result.local_count
         self.step_times[step_name] = time.time() - step_start
         logger.info(f"Step 'classify' completed in {self.step_times[step_name]:.1f}s")
         _log_step_rate(step_name, self.step_times[step_name], result.success_count)

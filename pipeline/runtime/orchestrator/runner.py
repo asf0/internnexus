@@ -39,6 +39,7 @@ def _empty_results() -> dict[str, Any]:
         "stale_jobs_detected": 0,
         "locations_cleaned": 0,
         "jobs_classified": 0,
+        "jobs_classified_locally": 0,
         "classification_errors": 0,
         "embeddings_success": 0,
         "embeddings_errors": 0,
@@ -191,15 +192,6 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                     state, test_mode=self.test_mode, limit=self.limit
                 )
 
-            if _should_run("classify", start_from_step):
-                self.current_step = "classify"
-                try:
-                    success, errors = await self.step_classify(state, limit=self.limit)
-                    self.results["jobs_classified"] = success
-                    self.results["classification_errors"] = errors
-                finally:
-                    await cleanup_step_resources("classify")
-
             if _should_run("embed", start_from_step):
                 self.current_step = "embed"
                 try:
@@ -208,6 +200,15 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                     self.results["embeddings_errors"] = errors
                 finally:
                     await cleanup_step_resources("embed")
+
+            if _should_run("classify", start_from_step):
+                self.current_step = "classify"
+                try:
+                    success, errors = await self.step_classify(state, limit=self.limit)
+                    self.results["jobs_classified"] = success
+                    self.results["classification_errors"] = errors
+                finally:
+                    await cleanup_step_resources("classify")
 
             if state:
                 await state.mark_completed(self.results)

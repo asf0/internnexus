@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any, cast as type_cast
 from uuid import UUID
 
-from pipeline.stages.classification import JobClassifier
+from pipeline.stages.classification import JobClassifier, LocalJobClassifier
 from pipeline.infra.models import Job
 from pipeline.infra.job_cache import invalidate_job_detail_cache
 from sqlalchemy import String, and_, cast, column, func, or_, select, update, values
@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 # should no longer reach this step; it stays listed as a safeguard.) They do
 # not count towards ``max_attempts``, so an LLM outage cannot retire every
 # pending job.
-_TRANSIENT_REASONS = frozenset({"http_or_timeout_error", "unexpected_error", "empty_response", "missing_batch_result"})
+_TRANSIENT_REASONS = frozenset(
+    {"http_or_timeout_error", "unexpected_error", "empty_response", "missing_batch_result", "llm_unreachable"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,20 +38,32 @@ class ClassifyStepResult:
         success_count: Number of jobs successfully classified.
         error_count: Number of jobs that failed classification.
         processed_count: Total number of jobs processed.
+        local_count: Subset of ``success_count`` classified by the local model.
     """
 
     success_count: int
     error_count: int
     processed_count: int
+    local_count: int = 0
 
 
 def _pending(max_attempts: int):
     return and_(Job.job_category.is_(None), Job.classification_failures < max_attempts)
 
 
-def _batch_query(batch_limit: int, cursor_posted_at: datetime | None, cursor_id: object | None, max_attempts: int):
+def _batch_query(
+    batch_limit: int,
+    cursor_posted_at: datetime | None,
+    cursor_id: object | None,
+    max_attempts: int,
+    *,
+    include_embedding: bool = False,
+):
+    columns: list[Any] = [Job.id, Job.title, Job.description_text, Job.posted_at]
+    if include_embedding:
+        columns.append(Job.description_embedding)
     query = (
-        select(Job.id, Job.title, Job.description_text, Job.posted_at)
+        select(*columns)
         .where(_pending(max_attempts))
         .order_by(Job.posted_at.desc().nulls_last(), Job.id.desc())
         .limit(batch_limit)
@@ -160,15 +174,68 @@ def _log_commit_progress(
     )
 
 
+async def _classify_rows_with_cascade(
+    rows: Sequence[Any],
+    *,
+    classifier: JobClassifier | None,
+    local_classifier: LocalJobClassifier | None,
+    confidence_threshold: float,
+) -> list[tuple[str | None, str]]:
+    """Run local confidence-gated classification first, escalating the rest to the LLM."""
+    if local_classifier is None:
+        if classifier is None:
+            return [(None, "llm_unreachable")] * len(rows)
+        inputs = [(row.title, row.description_text or "") for row in rows]
+        return await classifier.classify_batch_with_reasons(inputs)
+
+    results: list[tuple[str | None, str] | None] = [None] * len(rows)
+    embedded_indices: list[int] = []
+    embedded_vectors: list[Any] = []
+    embedded_titles: list[str] = []
+
+    for idx, row in enumerate(rows):
+        emb = getattr(row, "description_embedding", None)
+        if emb is not None:
+            embedded_indices.append(idx)
+            embedded_vectors.append(emb)
+            embedded_titles.append(row.title or "")
+
+    if embedded_indices:
+        predictions = local_classifier.predict_batch(embedded_vectors, embedded_titles)
+        for idx, prediction in zip(embedded_indices, predictions, strict=True):
+            if prediction.confidence >= confidence_threshold:
+                results[idx] = (prediction.category, "local_ok")
+
+    escalated_indices = [idx for idx, outcome in enumerate(results) if outcome is None]
+    if escalated_indices:
+        if classifier is not None:
+            llm_inputs = [(rows[idx].title, rows[idx].description_text or "") for idx in escalated_indices]
+            llm_outcomes = await classifier.classify_batch_with_reasons(llm_inputs)
+            for idx, outcome in zip(escalated_indices, llm_outcomes, strict=True):
+                results[idx] = outcome
+        else:
+            for idx in escalated_indices:
+                results[idx] = (None, "llm_unreachable")
+
+    return [outcome if outcome is not None else (None, "empty_response") for outcome in results]
+
+
 async def run_classify_step(
     *,
     db: AsyncSession,
-    classifier: JobClassifier,
+    classifier: JobClassifier | None,
     commit_batch_size: int,
     max_attempts: int = 3,
     limit: int | None = None,
+    local_classifier: LocalJobClassifier | None = None,
+    confidence_threshold: float = 0.80,
 ) -> ClassifyStepResult:
     """Fetch uncategorized jobs, classify them in batches, and persist updates.
+
+    When ``local_classifier`` is provided, embedded jobs whose calibrated top-1
+    confidence meets ``confidence_threshold`` are accepted locally; low-confidence
+    and unembedded jobs are escalated to ``classifier`` (or skipped transiently
+    when ``classifier`` is ``None``).
 
     A job the LLM has already rejected ``max_attempts`` times for its current
     title and description is skipped (see ``Job.classification_failures``).
@@ -196,13 +263,22 @@ async def run_classify_step(
         logger.info("No jobs to classify")
         return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
 
-    logger.info("Classifying %d jobs without categories...", total_jobs)
+    if local_classifier is not None:
+        logger.info(
+            "Classifying %d jobs without categories (local confidence threshold=%.2f, llm_fallback=%s)...",
+            total_jobs,
+            confidence_threshold,
+            "enabled" if classifier is not None else "unavailable",
+        )
+    else:
+        logger.info("Classifying %d jobs without categories...", total_jobs)
 
     processed = 0
     fetched = 0
     cursor_posted_at: datetime | None = None
     cursor_id: object | None = None
     success = 0
+    local_success = 0
     errors = 0
 
     async def start_next_group() -> tuple[Sequence[Any], asyncio.Task[list[tuple[str | None, str]]]] | None:
@@ -211,7 +287,15 @@ async def run_classify_step(
         if fetched >= total_jobs:
             return None
         batch_limit = min(commit_batch_size, total_jobs - fetched)
-        batch_result = await db.execute(_batch_query(batch_limit, cursor_posted_at, cursor_id, max_attempts))
+        batch_result = await db.execute(
+            _batch_query(
+                batch_limit,
+                cursor_posted_at,
+                cursor_id,
+                max_attempts,
+                include_embedding=local_classifier is not None,
+            )
+        )
         rows = batch_result.all()
         if not rows:
             logger.warning(
@@ -227,8 +311,14 @@ async def run_classify_step(
         raw_posted_at = getattr(rows[-1], "posted_at", None)
         cursor_posted_at = raw_posted_at if isinstance(raw_posted_at, datetime) else None
         cursor_id = rows[-1].id
-        inputs = [(row.title, row.description_text or "") for row in rows]
-        return rows, asyncio.create_task(classifier.classify_batch_with_reasons(inputs))
+        return rows, asyncio.create_task(
+            _classify_rows_with_cascade(
+                rows,
+                classifier=classifier,
+                local_classifier=local_classifier,
+                confidence_threshold=confidence_threshold,
+            )
+        )
 
     # Two groups overlap: the next one is fetched and classifying (its requests
     # queue on the classifier's shared request slots) while the current one
@@ -242,10 +332,12 @@ async def run_classify_step(
             upcoming = await start_next_group()
             categories_with_reason = await classification
 
+            batch_local = sum(1 for category, reason in categories_with_reason if category and reason == "local_ok")
             batch_success, batch_errors, failed_entries, changed_ids = await _apply_batch_classifications(
                 db, rows, categories_with_reason
             )
             success += batch_success
+            local_success += batch_local
             errors += batch_errors
             _log_batch_failures(failed_entries)
 
@@ -272,4 +364,19 @@ async def run_classify_step(
         if leftover:
             await asyncio.gather(*leftover, return_exceptions=True)
 
-    return ClassifyStepResult(success_count=success, error_count=errors, processed_count=processed)
+    if local_classifier is not None and processed > 0:
+        llm_success = success - local_success
+        logger.info(
+            "Classification breakdown: %d local (%.1f%%), %d llm, %d errors/deferred",
+            local_success,
+            (local_success / processed) * 100.0,
+            llm_success,
+            errors,
+        )
+
+    return ClassifyStepResult(
+        success_count=success,
+        error_count=errors,
+        processed_count=processed,
+        local_count=local_success,
+    )
