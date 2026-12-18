@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable
+import zlib
+from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
@@ -61,6 +63,14 @@ class BoardFetchResult:
 #: Above this share of a source's boards failing transiently, the provider is
 #: down or blocking us and a second pass is skipped (2026-12-15 Greenhouse: 21%).
 SECOND_PASS_MAX_FAILED_RATIO = 0.5
+
+
+def _due_for_empty_refresh(source_name: str, slug: str, refresh_days: int, today: date) -> bool:
+    """Return whether a settled empty board is due for a fresh HTTP check today."""
+    if refresh_days <= 1:
+        return True
+    bucket = zlib.crc32(f"{source_name.lower()}:{slug}".encode())
+    return (bucket + today.toordinal()) % refresh_days == 0
 
 
 def _skipped_retry_error(source_name: str, slug: str, run_id: str | None) -> SlugFetchError:
@@ -170,6 +180,9 @@ async def fetch_source_jobs_streamed(
     stats: SourceFetchStats | None = None,
     not_found_source_ratio: float | None = None,
     not_found_source_min_slugs: int | None = None,
+    settled_empty_boards: Mapping[str, str] | None = None,
+    empty_board_refresh_days: int = 0,
+    today: date | None = None,
 ) -> AsyncGenerator[BoardFetchResult, None]:
     """Fetch one source concurrently while preserving company-board boundaries.
 
@@ -198,6 +211,34 @@ async def fetch_source_jobs_streamed(
 
     for slug in retired_slugs:
         yield retired_board_result(source_name, slug, run_id)
+
+    skipped_empty_slugs: list[str] = []
+    if settled_empty_boards and empty_board_refresh_days > 1:
+        refresh_day = today or datetime.now(timezone.utc).date()
+        to_fetch: list[str] = []
+        for slug in active_slugs:
+            if slug in settled_empty_boards and not _due_for_empty_refresh(
+                source_name, slug, empty_board_refresh_days, refresh_day
+            ):
+                skipped_empty_slugs.append(slug)
+            else:
+                to_fetch.append(slug)
+        if skipped_empty_slugs:
+            logger.info(
+                "%s: skipping %d settled-empty board(s) (refreshed every %d days)",
+                source_name,
+                len(skipped_empty_slugs),
+                empty_board_refresh_days,
+            )
+            for slug in skipped_empty_slugs:
+                yield BoardFetchResult(
+                    source=source_name.lower(),
+                    slug=slug,
+                    jobs=[],
+                    unchanged_board_hash=settled_empty_boards[slug],
+                    unchanged_job_count=0,
+                )
+        active_slugs = to_fetch
 
     if not active_slugs:
         return
@@ -367,8 +408,8 @@ async def fetch_source_jobs_streamed(
 
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs
-    # already confirmed retired are excluded from the base.
-    considered = len(slugs) - len(retired_slugs)
+    # already confirmed retired or skipped as settled-empty are excluded from the base.
+    considered = len(slugs) - len(retired_slugs) - len(skipped_empty_slugs)
     not_found_total = fresh_404_count + transient_suppressed_count
     source_wide_404 = considered >= not_found_source_min_slugs and not_found_total > considered * not_found_source_ratio
     if source_wide_404 and deferred_confirmed:

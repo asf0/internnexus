@@ -262,6 +262,38 @@ async def load_settled_board_hashes(
     }
 
 
+async def load_settled_empty_boards(
+    session: AsyncSession,
+    sources: Sequence[JobSource | str],
+) -> dict[tuple[str, str], str]:
+    """Return ``(source, company_slug) -> board_hash`` for settled empty boards.
+
+    Only boards with ``job_count == 0`` and zero ``job_board_memberships`` rows
+    (neither active, pending, nor carried) qualify, so skipping their HTTP fetch
+    can never delay a job deactivation.
+    """
+    normalized_sources = [JobSource(s) for s in sources]
+    if not normalized_sources:
+        return {}
+    has_members = exists(
+        select(JobBoardMembership.fingerprint).where(
+            JobBoardMembership.source == JobBoardSnapshot.source,
+            JobBoardMembership.company_slug == JobBoardSnapshot.company_slug,
+        )
+    )
+    result = await session.execute(
+        select(JobBoardSnapshot.source, JobBoardSnapshot.company_slug, JobBoardSnapshot.board_hash).where(
+            JobBoardSnapshot.source.in_(normalized_sources),
+            JobBoardSnapshot.job_count == 0,
+            ~has_members,
+        )
+    )
+    return {
+        (source.value if isinstance(source, JobSource) else str(source), slug): board_hash
+        for source, slug, board_hash in result.all()
+    }
+
+
 async def reconcile_unchanged_board(
     session: AsyncSession,
     source: JobSource | str,

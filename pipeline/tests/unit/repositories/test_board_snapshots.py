@@ -525,3 +525,23 @@ async def test_partial_board_deactivates_only_the_failing_posting_after_bounded_
     assert failing not in board.manifest
     assert len(board.manifest) == 24  # the others are untouched and nothing keeps growing
     assert all(flag is True for flag in board.verified_flags)
+
+
+@pytest.mark.asyncio
+async def test_load_settled_empty_boards_filters_zero_count_and_no_memberships() -> None:
+    from pipeline.infra.models import JobSource
+
+    captured = []
+
+    class _QuerySession:
+        async def execute(self, statement):
+            captured.append(statement)
+            return SimpleNamespace(all=lambda: [(JobSource.workable, "empty-co", "empty-hash")])
+
+    result = await board_snapshots.load_settled_empty_boards(_QuerySession(), ["workable"])  # type: ignore[arg-type]
+
+    assert result == {("workable", "empty-co"): "empty-hash"}
+    sql = _sql(captured[0])
+    assert "job_board_snapshots.job_count = %(job_count_1)s" in sql
+    assert "NOT (EXISTS" in sql
+    assert "job_board_memberships" in sql

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -39,7 +40,7 @@ def is_rate_limited(exc: BaseException | None) -> bool:
 
 
 def retry_after_seconds(response: httpx.Response) -> float | None:
-    """Parse a ``Retry-After`` header given in seconds (the HTTP-date form is ignored)."""
+    """Parse a positive ``Retry-After`` header in seconds (HTTP-dates and non-positive values are ignored)."""
     value = response.headers.get("retry-after")
     if value is None:
         return None
@@ -47,7 +48,7 @@ def retry_after_seconds(response: httpx.Response) -> float | None:
         seconds = float(value)
     except ValueError:
         return None
-    return max(0.0, seconds)
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
 class AdaptivePacer:
