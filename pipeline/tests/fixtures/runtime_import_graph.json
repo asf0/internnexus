@@ -61,7 +61,8 @@
       "source_file": "repositories/board_snapshots.py",
       "from_module": "collections.abc",
       "imported_names": [
-        "AsyncIterator"
+        "AsyncIterator",
+        "Sequence"
       ],
       "kind": "top-level"
     },

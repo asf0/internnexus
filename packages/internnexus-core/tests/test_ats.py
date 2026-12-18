@@ -184,3 +184,46 @@ def test_a_pause_recorded_while_waiting_for_a_slot_still_applies() -> None:
     pacer.wait_turn()
 
     assert clock.now >= 100.0 + 0.5 + 0.5 + 5.0
+
+
+def test_get_json_conditional_handles_304_and_body_digest() -> None:
+    import hashlib
+
+    import pydantic_core
+
+    from internnexus_core.ats import BaseATSClient
+
+    body = pydantic_core.to_json({"jobs": [1, 2]})
+    digest = hashlib.sha256(body).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("if-none-match") == 'W/"hit"':
+            return httpx.Response(304, headers={"ETag": 'W/"hit"'})
+        return httpx.Response(200, content=body, headers={"ETag": 'W/"fresh"'})
+
+    with BaseATSClient() as client:
+        client._client = httpx.Client(transport=httpx.MockTransport(handler))
+
+        not_mod, payload, etag, sha = client._get_json_conditional(
+            "https://example.test/jobs", etag='W/"hit"', body_sha256=digest
+        )
+        assert not_mod is True
+        assert payload is None
+        assert etag == 'W/"hit"'
+        assert sha == digest
+
+        not_mod2, payload2, etag2, sha2 = client._get_json_conditional(
+            "https://example.test/jobs", etag=None, body_sha256=digest
+        )
+        assert not_mod2 is True
+        assert payload2 is None
+        assert etag2 == 'W/"fresh"'
+        assert sha2 == digest
+
+        not_mod3, payload3, etag3, sha3 = client._get_json_conditional(
+            "https://example.test/jobs", etag=None, body_sha256="other"
+        )
+        assert not_mod3 is False
+        assert payload3 == {"jobs": [1, 2]}
+        assert etag3 == 'W/"fresh"'
+        assert sha3 == digest

@@ -16,6 +16,9 @@ from pipeline.domain import JobSchema
 
 logger = logging.getLogger(__name__)
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_ENTITY_RE = re.compile(r"&[a-z]+;")
+
 
 class GreenhouseClient(PipelineATSClient):
     """Enhanced Greenhouse client that extracts all available fields."""
@@ -69,8 +72,8 @@ class GreenhouseClient(PipelineATSClient):
         """Check if content is effectively empty (no real text after stripping HTML)."""
         if not content or not content.strip():
             return True
-        text = re.sub(r"<[^>]+>", "", content)
-        text = re.sub(r"&[a-z]+;", "", text)
+        text = _HTML_TAG_RE.sub("", content)
+        text = _HTML_ENTITY_RE.sub("", text)
         text = text.strip()
         return len(text) < 10
 
@@ -101,7 +104,7 @@ class GreenhouseClient(PipelineATSClient):
 
         content = job.get("content") or ""
         metadata = job.get("metadata")
-        if self._is_content_empty(content) and metadata:
+        if metadata and self._is_content_empty(content):
             content = self._extract_description_from_metadata(metadata)
 
         return JobSchema(

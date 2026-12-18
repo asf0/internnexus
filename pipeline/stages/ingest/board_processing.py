@@ -22,7 +22,9 @@ from pipeline.repositories.board_snapshots import (
     load_snapshot,
     persist_bootstrap_snapshot,
     reconcile_board,
+    reconcile_unchanged_board,
 )
+from pipeline.stages.ingest.response_cache import ResponseCache
 from pipeline.stages.cleanup.location.source_fields import normalize_source_location
 from pipeline.stages.ingest.source_stream import BoardFetchResult
 from pipeline.stages.ingest.sources.rippling import posting_id_from_apply_url as rippling_posting_id
@@ -48,6 +50,7 @@ class IngestTotals:
     boards_fetched: int = 0
     boards_changed: int = 0
     boards_unchanged: int = 0
+    boards_fast_path: int = 0
     boards_incomplete: int = 0
     change_reasons: Counter[str] = field(default_factory=Counter)
 
@@ -168,6 +171,7 @@ async def _reconcile_ingest_board(
     suspicious_drop_ratio: float,
     suspicious_drop_min_count: int,
     totals: IngestTotals,
+    response_cache: ResponseCache | None = None,
 ) -> None:
     # A suspicious drop (or an empty board) still upserts new and changed
     # postings, but never deactivates: missing postings stay in the snapshot
@@ -199,6 +203,23 @@ async def _reconcile_ingest_board(
     totals.total_changed += reconcile_stats.changed
     totals.change_reasons.update(reconcile_stats.change_reasons)
     totals.total_deactivated += reconcile_stats.deactivated
+    if response_cache is not None:
+        source_entries = response_cache.setdefault(board.source, {})
+        if (
+            not confirmed_retired
+            and not suspicious
+            and not board.partial
+            and reconcile_stats.settled
+            and board.response_body_sha256 is not None
+        ):
+            source_entries[board.slug] = {
+                "etag": board.response_etag,
+                "body_sha256": board.response_body_sha256,
+                "board_hash": snapshot.board_hash,
+                "job_count": snapshot.job_count,
+            }
+        else:
+            source_entries.pop(board.slug, None)
     if suspicious:
         # Counted only once the reconcile succeeded: a raise is counted by the caller.
         totals.boards_incomplete += 1
@@ -219,11 +240,38 @@ async def process_ingest_board(
     suspicious_drop_ratio: float,
     suspicious_drop_min_count: int,
     totals: IngestTotals,
+    response_cache: ResponseCache | None = None,
 ) -> int:
     """Ingest one board and return the number of jobs it contributed."""
     totals.boards_fetched += 1
     confirmed_retired = bool(board.error and board.error.get("error_type") == "http_404_confirmed")
     if board.error is not None and not confirmed_retired:
+        totals.boards_incomplete += 1
+        return 0
+
+    if board.unchanged_board_hash is not None and not bootstrap:
+        matched, job_count = await reconcile_unchanged_board(
+            db, board.source, board.slug, board.unchanged_board_hash
+        )
+        if matched:
+            totals.total_fetched += job_count
+            totals.boards_unchanged += 1
+            totals.boards_fast_path += 1
+            if response_cache is not None and board.response_body_sha256 is not None:
+                response_cache.setdefault(board.source, {})[board.slug] = {
+                    "etag": board.response_etag,
+                    "body_sha256": board.response_body_sha256,
+                    "board_hash": board.unchanged_board_hash,
+                    "job_count": job_count,
+                }
+            return job_count
+        if response_cache is not None:
+            response_cache.get(board.source, {}).pop(board.slug, None)
+        logger.warning(
+            "Response cache mismatch for %s/%s; skipping fast path so next run re-fetches in full",
+            board.source,
+            board.slug,
+        )
         totals.boards_incomplete += 1
         return 0
 
@@ -282,5 +330,6 @@ async def process_ingest_board(
             suspicious_drop_ratio=suspicious_drop_ratio,
             suspicious_drop_min_count=suspicious_drop_min_count,
             totals=totals,
+            response_cache=response_cache,
         )
     return listed

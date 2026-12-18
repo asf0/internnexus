@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -68,6 +68,8 @@ class BoardReconcileStats:
     deactivated: int = 0
     snapshot_changed: bool = False
     change_reasons: Counter[str] = field(default_factory=Counter)
+    # False when the persisted manifest carries pending or carried entries.
+    settled: bool = True
 
 
 def _snapshot_upsert(
@@ -227,6 +229,58 @@ async def iter_settled_member_jobs(
     result = await session.stream(statement)
     async for company_slug, apply_url, posted_at, title in result:
         yield company_slug, apply_url, posted_at, title
+
+
+async def load_settled_board_hashes(
+    session: AsyncSession,
+    sources: Sequence[JobSource | str],
+) -> dict[tuple[str, str], str]:
+    """Return ``(source, company_slug) -> board_hash`` for settled boards.
+
+    Excludes any board that currently holds a pending (first-strike) or carried
+    membership so two-strike reconciliation is never bypassed by response caching.
+    """
+    normalized_sources = [JobSource(s) for s in sources]
+    if not normalized_sources:
+        return {}
+    unsettled = exists(
+        select(JobBoardMembership.fingerprint).where(
+            JobBoardMembership.source == JobBoardSnapshot.source,
+            JobBoardMembership.company_slug == JobBoardSnapshot.company_slug,
+            (JobBoardMembership.pending.is_(True)) | (JobBoardMembership.content_hash.like("c%:%")),
+        )
+    )
+    result = await session.execute(
+        select(JobBoardSnapshot.source, JobBoardSnapshot.company_slug, JobBoardSnapshot.board_hash).where(
+            JobBoardSnapshot.source.in_(normalized_sources),
+            ~unsettled,
+        )
+    )
+    return {
+        (source.value if isinstance(source, JobSource) else str(source), slug): board_hash
+        for source, slug, board_hash in result.all()
+    }
+
+
+async def reconcile_unchanged_board(
+    session: AsyncSession,
+    source: JobSource | str,
+    company_slug: str,
+    expected_board_hash: str,
+) -> tuple[bool, int]:
+    """Verify an HTTP 304 / raw-body-unchanged board against its DB snapshot.
+
+    Returns ``(matched, job_count)``. Refreshes ``last_verified_at`` when due
+    without touching ``jobs`` or ``job_board_memberships``.
+    """
+    normalized_source = JobSource(source)
+    current = await load_snapshot(session, normalized_source, company_slug)
+    if current is None or current.board_hash != expected_board_hash:
+        return False, 0
+    now = datetime.now(timezone.utc)
+    if _needs_verify_refresh(current, now):
+        await _refresh_verified(session, normalized_source, company_slug, now)
+    return True, current.job_count
 
 
 async def load_settled_board_entries(
@@ -478,4 +532,5 @@ async def reconcile_board(
         deactivated=deactivated,
         snapshot_changed=True,
         change_reasons=change_reasons,
+        settled=not bool(newly_missing or carried),
     )

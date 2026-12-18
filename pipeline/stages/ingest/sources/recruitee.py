@@ -17,7 +17,7 @@ import httpx
 from typing import Any, ClassVar, Literal
 
 from pipeline.domain import JobSchema
-from pipeline.stages.ingest.sources.client_base import PipelineATSClient
+from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
     detect_job_type_from_title,
     join_location,
@@ -53,11 +53,16 @@ class RecruiteeClient(PipelineATSClient):
         url = self._jobs_url(company_slug)
         for _ in range(MAX_REDIRECTS + 1):
             try:
-                payload = self._get_json(url)
+                unchanged, payload, etag, body_sha256 = self._fetch_board_payload(company_slug, url)
             except httpx.HTTPStatusError as exc:
                 url = self._next_board_url(company_slug, exc)
                 continue
-            return self._normalize_jobs(company_slug, self._extract_jobs(payload))
+            if unchanged is not None:
+                return unchanged
+            normalized = self._normalize_jobs(company_slug, self._extract_jobs(payload))
+            if body_sha256 is not None:
+                return FetchedJobs(normalized, etag=etag, body_sha256=body_sha256)
+            return normalized
         raise _gone(company_slug, f"more than {MAX_REDIRECTS} redirects", httpx.Request("GET", url))
 
     @staticmethod
