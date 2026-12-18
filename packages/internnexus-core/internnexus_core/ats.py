@@ -152,7 +152,10 @@ class BaseATSClient:
     """
 
     def __init__(self, timeout_seconds: float = 20.0) -> None:
-        self._client = httpx.Client(timeout=timeout_seconds)
+        self._client = httpx.Client(
+            timeout=timeout_seconds,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=64),
+        )
         self._pacer = AdaptivePacer()
 
     def close(self) -> None:

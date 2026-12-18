@@ -141,8 +141,12 @@ async def test_only_smartrecruiters_gets_known_postings_and_never_in_bootstrap(m
     )
 
     assert clients["SmartRecruiters"].known_during_fetch == [not bootstrap]
-    assert all(c.known_during_fetch == [False] for name, c in clients.items() if name != "SmartRecruiters")
+    assert clients["Rippling"].known_during_fetch == [not bootstrap]
+    assert all(
+        c.known_during_fetch == [False] for name, c in clients.items() if name not in {"SmartRecruiters", "Rippling"}
+    )
     assert clients["SmartRecruiters"].cleared
+    assert clients["Rippling"].cleared
 
 
 # --- sources fetched concurrently ----------------------------------------------
@@ -254,12 +258,13 @@ async def test_each_source_reports_its_own_totals(monkeypatch, caplog) -> None:
     with caplog.at_level(logging.INFO, logger=fetch_all.__name__):
         result = await _ingest()
 
-    fetched = {r.getMessage() for r in caplog.records if r.getMessage().startswith("Fetched ")}
+    fetched = {r.getMessage().rsplit(" in ", 1)[0] for r in caplog.records if r.getMessage().startswith("Fetched ")}
     expected = {
         f"Fetched {count * (10 if name == 'Greenhouse' else 1)} {name} jobs from {count} board(s)"
         for name, count in boards_per_source.items()
     }
     assert fetched == expected
+    assert set(result.source_timings) == {name.lower() for name in _SOURCES}
 
 
 @pytest.mark.asyncio
