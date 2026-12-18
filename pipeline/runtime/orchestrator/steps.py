@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from internnexus_core.embedding import EmbeddingAuthError
+from pipeline.infra.embedding import QueryEmbeddingService
 from pipeline.stages.classification import (
     get_classifier,
     get_local_classifier,
@@ -42,6 +45,21 @@ def _ai_base_url(step_name: str) -> str:
     return settings.openai_base_url
 
 
+def _create_ephemeral_embedder() -> QueryEmbeddingService | None:
+    """Create an in-memory embedding client for classifying unembedded (>120d) jobs."""
+    try:
+        return QueryEmbeddingService()
+    except Exception as exc:  # noqa: BLE001  # ephemeral embedding is an optimization; fall back to LLM
+        logger.warning("Could not initialize ephemeral embedder for classify; escalating unembedded jobs to LLM: %s", exc)
+        return None
+
+
+def _local_confidence_threshold(config_threshold: float) -> float:
+    settings = get_settings()
+    env_threshold = getattr(settings, "classification_local_confidence_threshold", None)
+    return env_threshold if env_threshold is not None else config_threshold
+
+
 class StepsMixin(_Base):
     """Individual pipeline steps, each timed and state-tracked."""
 
@@ -63,6 +81,127 @@ class StepsMixin(_Base):
         logger.info("All health checks passed")
         return True
 
+    async def _run_overlap_ai_worker(self, stop_event: asyncio.Event) -> None:
+        """Continuously embed and classify newly ingested jobs while ingest streams boards.
+
+        Best-effort background worker: never fails ingest. Any jobs remaining after
+        ingest finishes are picked up by the normal post-ingest embed/classify steps.
+        """
+        classifier = None
+        try:
+            poll_seconds = float(self.config.pipeline.overlap_ai_poll_seconds)
+            embed_url = _ai_base_url("embed")
+            classify_url = _ai_base_url("classify")
+            embed_reachable = await health.ai_endpoint_reachable(embed_url)
+            llm_reachable = (
+                embed_reachable if classify_url == embed_url else await health.ai_endpoint_reachable(classify_url)
+            )
+            local_classifier = get_local_classifier()
+
+            if not embed_reachable and not llm_reachable and local_classifier is None:
+                logger.info("Background AI overlap skipped: no AI endpoint or local classifier available")
+                return
+
+            settings = get_settings()
+            pool_capacity = settings.db_pool_size + settings.db_max_overflow
+            # Reserve connections for ingest, sync lock, state manager, and embed's cursor session.
+            bg_parallel_batches = max(1, min(self.config.embeddings.parallel_batches, pool_capacity - 4))
+            threshold = _local_confidence_threshold(self.config.classify.local_confidence_threshold)
+            ephemeral_embedder = (
+                _create_ephemeral_embedder() if (local_classifier is not None and embed_reachable) else None
+            )
+            classifier = get_classifier() if llm_reachable else None
+            embed_enabled = embed_reachable
+            classify_enabled = llm_reachable or local_classifier is not None
+
+            logger.info(
+                "Started background AI overlap during ingest (embed=%s, parallel_batches=%d, classify=%s, poll=%.0fs)",
+                embed_enabled,
+                bg_parallel_batches,
+                classify_enabled,
+                poll_seconds,
+            )
+
+            # Wait briefly before the first sweep so initial boards can commit.
+            wait_seconds = min(10.0, poll_seconds)
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_seconds)
+                    break
+                except TimeoutError:
+                    pass
+                wait_seconds = poll_seconds
+
+                if embed_enabled and not stop_event.is_set():
+                    try:
+                        s, e = await generate_embeddings(
+                            batch_size=self.config.embeddings.batch_size,
+                            parallel_batches=bg_parallel_batches,
+                            log_exact_remaining=False,
+                            quiet_when_empty=True,
+                        )
+                        self._bg_embed_success += s
+                        self._bg_embed_errors += e
+                    except EmbeddingAuthError as exc:
+                        logger.warning(
+                            "Background embedding stopped due to auth error (final embed step will handle it): %s", exc
+                        )
+                        embed_enabled = False
+                        ephemeral_embedder = None
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001  # background overlap must never fail ingest
+                        logger.exception(
+                            "Background embedding sweep failed; deferring remaining work to post-ingest step"
+                        )
+                        embed_enabled = False
+
+                if classify_enabled and not stop_event.is_set():
+                    try:
+                        async with AsyncSessionLocal() as db:
+                            c_res = await run_classify_step(
+                                db=db,
+                                classifier=classifier,
+                                commit_batch_size=self.classify_commit_batch_size,
+                                max_attempts=self.config.classify.max_attempts,
+                                local_classifier=local_classifier,
+                                confidence_threshold=threshold,
+                                ephemeral_embedder=ephemeral_embedder,
+                                ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
+                                quiet_when_empty=True,
+                            )
+                        self._bg_classify_success += c_res.success_count
+                        self._bg_classify_local += c_res.local_count
+                        self._bg_classify_errors += c_res.error_count
+                    except EmbeddingAuthError as exc:
+                        logger.warning("Background ephemeral embedding hit auth error; disabling it: %s", exc)
+                        ephemeral_embedder = None
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001  # background overlap must never fail ingest
+                        logger.exception(
+                            "Background classification sweep failed; deferring remaining work to post-ingest step"
+                        )
+                        classify_enabled = False
+
+                if not embed_enabled and not classify_enabled:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001  # setup errors in background overlap must never fail ingest
+            logger.exception("Background AI overlap failed to start; deferring AI work to post-ingest steps")
+        finally:
+            if classifier is not None:
+                await reset_classifier_async()
+            reset_local_classifier()
+            if self._bg_embed_success or self._bg_classify_success:
+                logger.info(
+                    "Background AI overlap finished: %d embedded, %d classified (%d local)",
+                    self._bg_embed_success,
+                    self._bg_classify_success,
+                    self._bg_classify_local,
+                )
+
     async def step_ingest(self, state: PipelineStateManager | None) -> IngestResult:
         step_start = time.time()
         step_name = "ingest"
@@ -76,14 +215,36 @@ class StepsMixin(_Base):
         except ValueError:
             sync_id = uuid4()
 
-        result = await fetch_and_ingest(
-            api_fetch_concurrency=self.config.api.fetch_concurrency,
-            not_found_cooldown_hours=self.config.api.slug_404_cooldown_hours,
-            slug_chunk_size=self.config.ingest.slug_chunk_size,
-            upsert_batch_size=self.config.ingest.upsert_batch_size,
-            sync_id=sync_id,
-        )
-        self.step_times[step_name] = time.time() - step_start
+        stop_overlap = asyncio.Event()
+        overlap_task: asyncio.Task[None] | None = None
+        if getattr(self, "_overlap_ai_during_ingest", False):
+            overlap_task = asyncio.create_task(
+                self._run_overlap_ai_worker(stop_overlap),
+                name="pipeline-ai-overlap",
+            )
+
+        ingest_failed = False
+        try:
+            result = await fetch_and_ingest(
+                api_fetch_concurrency=self.config.api.fetch_concurrency,
+                not_found_cooldown_hours=self.config.api.slug_404_cooldown_hours,
+                slug_chunk_size=self.config.ingest.slug_chunk_size,
+                upsert_batch_size=self.config.ingest.upsert_batch_size,
+                sync_id=sync_id,
+            )
+            self.step_times[step_name] = time.time() - step_start
+        except BaseException:
+            ingest_failed = True
+            raise
+        finally:
+            if overlap_task is not None:
+                stop_overlap.set()
+                if ingest_failed:
+                    overlap_task.cancel()
+                    await asyncio.gather(overlap_task, return_exceptions=True)
+                else:
+                    await overlap_task
+
         logger.info(f"Step 'ingest' completed in {self.step_times[step_name]:.1f}s")
         _log_step_rate(step_name, self.step_times[step_name], result.total_fetched)
 
@@ -197,18 +358,20 @@ class StepsMixin(_Base):
             return 0, 0
 
         local_classifier = get_local_classifier()
-        llm_reachable = await health.ai_endpoint_reachable(_ai_base_url(step_name))
+        classify_url = _ai_base_url(step_name)
+        embed_url = _ai_base_url("embed")
+        llm_reachable = await health.ai_endpoint_reachable(classify_url)
         if not llm_reachable and local_classifier is None:
             await self._record_ai_step_skipped(state, step_name)
             return 0, 0
 
-        settings = get_settings()
-        env_threshold = getattr(settings, "classification_local_confidence_threshold", None)
-        threshold = (
-            env_threshold
-            if env_threshold is not None
-            else self.config.classify.local_confidence_threshold
-        )
+        threshold = _local_confidence_threshold(self.config.classify.local_confidence_threshold)
+
+        ephemeral_embedder = None
+        if local_classifier is not None:
+            embed_reachable = llm_reachable if embed_url == classify_url else await health.ai_endpoint_reachable(embed_url)
+            if embed_reachable:
+                ephemeral_embedder = _create_ephemeral_embedder()
 
         if not llm_reachable and local_classifier is not None:
             logger.warning(
@@ -227,6 +390,8 @@ class StepsMixin(_Base):
                     limit=limit,
                     local_classifier=local_classifier,
                     confidence_threshold=threshold,
+                    ephemeral_embedder=ephemeral_embedder,
+                    ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
                 )
             finally:
                 if classifier is not None:

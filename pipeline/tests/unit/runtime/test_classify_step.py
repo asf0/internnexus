@@ -608,3 +608,93 @@ async def test_local_only_mode_when_llm_unavailable_does_not_penalize_escalated_
     assert result == ClassifyStepResult(success_count=1, error_count=1, processed_count=2, local_count=1)
     statements = [_sql(call.args[0]) for call in mock_db.execute.call_args_list]
     assert not any("classification_failures=(" in sql for sql in statements)
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_embedder_routes_unembedded_jobs_through_local_classifier():
+    long_desc = "Build scalable backend services, distributed systems, and Python APIs for production."
+    rows = [
+        MagicMock(id=1, title="Backend Engineer", description_text=long_desc, posted_at=None, description_embedding=[0.1] * 4),
+        MagicMock(id=2, title="Senior Data Engineer", description_text=long_desc, posted_at=None, description_embedding=None),
+        MagicMock(id=3, title="Ambiguous Generalist", description_text=long_desc, posted_at=None, description_embedding=None),
+        MagicMock(id=4, title="Tiny Stub", description_text="short", posted_at=None, description_embedding=None),
+    ]
+    mock_db = _db_returning(rows)
+    llm_inputs_seen: list[tuple[str, str]] = []
+    ephemeral_texts_seen: list[str] = []
+
+    class _FakeEphemeralEmbedder:
+        async def embed_many(self, texts, batch_size=32):
+            ephemeral_texts_seen.extend(texts)
+            return [[0.5] * 4 for _ in texts]
+
+    class _TrackingLLM:
+        async def classify_batch_with_reasons(self, inputs):
+            llm_inputs_seen.extend(inputs)
+            return [("operations", "ok"), ("sales", "ok")]
+
+    # Predictions match order: stored row 1, then ephemeral rows 2 and 3.
+    local = _FakeLocalClassifier([
+        ("software_engineering", 0.94),
+        ("data_engineering", 0.91),
+        ("operations", 0.61),
+    ])
+
+    result = await run_classify_step(
+        db=mock_db,
+        classifier=_TrackingLLM(),
+        commit_batch_size=10,
+        local_classifier=local,
+        confidence_threshold=0.80,
+        ephemeral_embedder=_FakeEphemeralEmbedder(),
+    )
+
+    assert result == ClassifyStepResult(
+        success_count=4,
+        error_count=0,
+        processed_count=4,
+        local_count=2,
+        ephemeral_embedded_count=2,
+    )
+    assert len(ephemeral_texts_seen) == 2
+    assert local.seen_titles == ["Backend Engineer", "Senior Data Engineer", "Ambiguous Generalist"]
+    assert llm_inputs_seen == [("Ambiguous Generalist", long_desc), ("Tiny Stub", "short")]
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_embedder_failure_falls_back_to_llm():
+    long_desc = "Manage financial planning, forecasting, and quarterly budget analysis across departments."
+    rows = [
+        MagicMock(id=1, title="Finance Analyst", description_text=long_desc, posted_at=None, description_embedding=None),
+    ]
+    mock_db = _db_returning(rows)
+    llm_inputs_seen: list[tuple[str, str]] = []
+
+    class _FailingEmbedder:
+        async def embed_many(self, _texts, batch_size=32):
+            raise RuntimeError("embedding server 503")
+
+    class _TrackingLLM:
+        async def classify_batch_with_reasons(self, inputs):
+            llm_inputs_seen.extend(inputs)
+            return [("finance", "ok")]
+
+    local = _FakeLocalClassifier([])
+
+    result = await run_classify_step(
+        db=mock_db,
+        classifier=_TrackingLLM(),
+        commit_batch_size=10,
+        local_classifier=local,
+        confidence_threshold=0.80,
+        ephemeral_embedder=_FailingEmbedder(),
+    )
+
+    assert result == ClassifyStepResult(
+        success_count=1,
+        error_count=0,
+        processed_count=1,
+        local_count=0,
+        ephemeral_embedded_count=0,
+    )
+    assert llm_inputs_seen == [("Finance Analyst", long_desc)]

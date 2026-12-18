@@ -2,6 +2,8 @@ pipeline:
     continuous_interval: 21600
     backoff_on_error: 300
     max_backoff_multiplier: 5
+    overlap_ai_with_ingest: true
+    overlap_ai_poll_seconds: 15.0
 
 api:
     # Boards fetched at once per source. Production effectively ran 8 (the event

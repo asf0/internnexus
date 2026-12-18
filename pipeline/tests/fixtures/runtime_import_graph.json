@@ -733,6 +733,23 @@
     },
     {
       "source_file": "runtime/classify_step.py",
+      "from_module": "internnexus_core.embedding",
+      "imported_names": [
+        "EmbeddingAuthError"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/classify_step.py",
+      "from_module": "internnexus_core.text",
+      "imported_names": [
+        "clean_text_for_embedding",
+        "job_embedding_text"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/classify_step.py",
       "from_module": "logging",
       "imported_names": [
         "logging"
@@ -1165,6 +1182,22 @@
     },
     {
       "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "asyncio",
+      "imported_names": [
+        "asyncio"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "internnexus_core.embedding",
+      "imported_names": [
+        "EmbeddingAuthError"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
       "from_module": "logging",
       "imported_names": [
         "logging"
@@ -1176,6 +1209,14 @@
       "from_module": "pipeline.infra.db",
       "imported_names": [
         "AsyncSessionLocal"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "pipeline.infra.embedding",
+      "imported_names": [
+        "QueryEmbeddingService"
       ],
       "kind": "top-level"
     },

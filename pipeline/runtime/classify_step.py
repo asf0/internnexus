@@ -10,6 +10,8 @@ from datetime import datetime
 from typing import Any, cast as type_cast
 from uuid import UUID
 
+from internnexus_core.embedding import EmbeddingAuthError
+from internnexus_core.text import clean_text_for_embedding, job_embedding_text
 from pipeline.stages.classification import JobClassifier, LocalJobClassifier
 from pipeline.infra.models import Job
 from pipeline.infra.job_cache import invalidate_job_detail_cache
@@ -18,6 +20,10 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+# Matches batch_embedder.MIN_EMBEDDABLE_TEXT_LENGTH so ephemeral embeddings stay
+# on the same input distribution as the stored embeddings used to train the local model.
+MIN_EPHEMERAL_TEXT_LENGTH = 30
 
 # Failures that say nothing about the job itself: the request produced no
 # answer, or the model left the job out of an otherwise valid batch reply.
@@ -45,6 +51,7 @@ class ClassifyStepResult:
     error_count: int
     processed_count: int
     local_count: int = 0
+    ephemeral_embedded_count: int = 0
 
 
 def _pending(max_attempts: int):
@@ -174,24 +181,84 @@ def _log_commit_progress(
     )
 
 
+async def _ephemeral_embed_rows(
+    rows: Sequence[Any],
+    indices: Sequence[int],
+    embedder: Any,
+    *,
+    batch_size: int = 32,
+    max_concurrent: int = 4,
+) -> dict[int, list[float]]:
+    """Compute in-memory embeddings for unembedded rows without persisting them to Postgres.
+
+    Allows >120-day-old jobs (excluded from Postgres vector storage) to flow through
+    the local confidence-gated classifier instead of going straight to the LLM.
+    """
+    candidates: list[tuple[int, str]] = []
+    for idx in indices:
+        row = rows[idx]
+        desc = row.description_text or ""
+        if len(clean_text_for_embedding(desc)) < MIN_EPHEMERAL_TEXT_LENGTH:
+            continue
+        text = clean_text_for_embedding(job_embedding_text(row.title or "", desc))
+        candidates.append((idx, text))
+
+    if not candidates:
+        return {}
+
+    chunk_size = max(1, batch_size)
+    chunks = [candidates[i : i + chunk_size] for i in range(0, len(candidates), chunk_size)]
+    semaphore = asyncio.Semaphore(max(1, max_concurrent))
+
+    async def _embed_chunk(chunk: list[tuple[int, str]]) -> list[tuple[int, list[float]]]:
+        async with semaphore:
+            texts = [text for _, text in chunk]
+            try:
+                vectors = await embedder.embed_many(texts, batch_size=len(texts))
+            except (asyncio.CancelledError, EmbeddingAuthError):
+                raise
+            except Exception as exc:  # noqa: BLE001  # fallback cleanly to LLM on transient embed errors
+                logger.warning("Ephemeral embedding chunk (%d jobs) failed; escalating to LLM: %s", len(chunk), exc)
+                return []
+            if len(vectors) != len(chunk):
+                logger.warning(
+                    "Ephemeral embedding count mismatch (%d != %d); escalating chunk to LLM",
+                    len(vectors),
+                    len(chunk),
+                )
+                return []
+            return [(idx, vec) for (idx, _), vec in zip(chunk, vectors, strict=True)]
+
+    embedded_chunks = await asyncio.gather(*(_embed_chunk(chunk) for chunk in chunks))
+    result: dict[int, list[float]] = {}
+    for pairs in embedded_chunks:
+        for idx, vec in pairs:
+            result[idx] = vec
+    return result
+
+
 async def _classify_rows_with_cascade(
     rows: Sequence[Any],
     *,
     classifier: JobClassifier | None,
     local_classifier: LocalJobClassifier | None,
     confidence_threshold: float,
-) -> list[tuple[str | None, str]]:
+    ephemeral_embedder: Any | None = None,
+    ephemeral_embed_batch_size: int = 32,
+    ephemeral_embed_concurrency: int = 4,
+) -> tuple[list[tuple[str | None, str]], int]:
     """Run local confidence-gated classification first, escalating the rest to the LLM."""
     if local_classifier is None:
         if classifier is None:
-            return [(None, "llm_unreachable")] * len(rows)
+            return [(None, "llm_unreachable")] * len(rows), 0
         inputs = [(row.title, row.description_text or "") for row in rows]
-        return await classifier.classify_batch_with_reasons(inputs)
+        return await classifier.classify_batch_with_reasons(inputs), 0
 
     results: list[tuple[str | None, str] | None] = [None] * len(rows)
     embedded_indices: list[int] = []
     embedded_vectors: list[Any] = []
     embedded_titles: list[str] = []
+    unembedded_indices: list[int] = []
 
     for idx, row in enumerate(rows):
         emb = getattr(row, "description_embedding", None)
@@ -199,6 +266,25 @@ async def _classify_rows_with_cascade(
             embedded_indices.append(idx)
             embedded_vectors.append(emb)
             embedded_titles.append(row.title or "")
+        else:
+            unembedded_indices.append(idx)
+
+    ephemeral_count = 0
+    if unembedded_indices and ephemeral_embedder is not None:
+        ephemeral_vectors = await _ephemeral_embed_rows(
+            rows,
+            unembedded_indices,
+            ephemeral_embedder,
+            batch_size=ephemeral_embed_batch_size,
+            max_concurrent=ephemeral_embed_concurrency,
+        )
+        ephemeral_count = len(ephemeral_vectors)
+        for idx in unembedded_indices:
+            vec = ephemeral_vectors.get(idx)
+            if vec is not None:
+                embedded_indices.append(idx)
+                embedded_vectors.append(vec)
+                embedded_titles.append(rows[idx].title or "")
 
     if embedded_indices:
         predictions = local_classifier.predict_batch(embedded_vectors, embedded_titles)
@@ -217,7 +303,7 @@ async def _classify_rows_with_cascade(
             for idx in escalated_indices:
                 results[idx] = (None, "llm_unreachable")
 
-    return [outcome if outcome is not None else (None, "empty_response") for outcome in results]
+    return [outcome if outcome is not None else (None, "empty_response") for outcome in results], ephemeral_count
 
 
 async def run_classify_step(
@@ -229,6 +315,9 @@ async def run_classify_step(
     limit: int | None = None,
     local_classifier: LocalJobClassifier | None = None,
     confidence_threshold: float = 0.80,
+    ephemeral_embedder: Any | None = None,
+    ephemeral_embed_batch_size: int = 32,
+    quiet_when_empty: bool = False,
 ) -> ClassifyStepResult:
     """Fetch uncategorized jobs, classify them in batches, and persist updates.
 
@@ -260,14 +349,18 @@ async def run_classify_step(
     total_jobs = min(limit, total_available) if limit else total_available
 
     if total_jobs == 0:
-        logger.info("No jobs to classify")
+        if quiet_when_empty:
+            logger.debug("No jobs to classify")
+        else:
+            logger.info("No jobs to classify")
         return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
 
     if local_classifier is not None:
         logger.info(
-            "Classifying %d jobs without categories (local confidence threshold=%.2f, llm_fallback=%s)...",
+            "Classifying %d jobs without categories (local confidence threshold=%.2f, ephemeral_embed=%s, llm_fallback=%s)...",
             total_jobs,
             confidence_threshold,
+            "enabled" if ephemeral_embedder is not None else "disabled",
             "enabled" if classifier is not None else "unavailable",
         )
     else:
@@ -279,9 +372,12 @@ async def run_classify_step(
     cursor_id: object | None = None
     success = 0
     local_success = 0
+    ephemeral_embedded = 0
     errors = 0
 
-    async def start_next_group() -> tuple[Sequence[Any], asyncio.Task[list[tuple[str | None, str]]]] | None:
+    async def start_next_group() -> (
+        tuple[Sequence[Any], asyncio.Task[tuple[list[tuple[str | None, str]], int]]] | None
+    ):
         """Fetch the next group and start classifying it without waiting for the result."""
         nonlocal fetched, cursor_posted_at, cursor_id
         if fetched >= total_jobs:
@@ -317,6 +413,8 @@ async def run_classify_step(
                 classifier=classifier,
                 local_classifier=local_classifier,
                 confidence_threshold=confidence_threshold,
+                ephemeral_embedder=ephemeral_embedder,
+                ephemeral_embed_batch_size=ephemeral_embed_batch_size,
             )
         )
 
@@ -330,7 +428,8 @@ async def run_classify_step(
         while current is not None:
             rows, classification = current
             upcoming = await start_next_group()
-            categories_with_reason = await classification
+            categories_with_reason, batch_ephemeral = await classification
+            ephemeral_embedded += batch_ephemeral
 
             batch_local = sum(1 for category, reason in categories_with_reason if category and reason == "local_ok")
             batch_success, batch_errors, failed_entries, changed_ids = await _apply_batch_classifications(
@@ -367,9 +466,10 @@ async def run_classify_step(
     if local_classifier is not None and processed > 0:
         llm_success = success - local_success
         logger.info(
-            "Classification breakdown: %d local (%.1f%%), %d llm, %d errors/deferred",
+            "Classification breakdown: %d local (%.1f%%, %d ephemeral-embedded), %d llm, %d errors/deferred",
             local_success,
             (local_success / processed) * 100.0,
+            ephemeral_embedded,
             llm_success,
             errors,
         )
@@ -379,4 +479,5 @@ async def run_classify_step(
         error_count=errors,
         processed_count=processed,
         local_count=local_success,
+        ephemeral_embedded_count=ephemeral_embedded,
     )

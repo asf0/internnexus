@@ -1178,3 +1178,94 @@ async def test_explicit_ai_step_succeeds_after_an_earlier_skip(monkeypatch):
 
 async def _noop():
     return None
+
+
+@pytest.mark.asyncio
+async def test_overlap_ai_worker_runs_during_ingest_and_accumulates_counts(monkeypatch):
+    import asyncio
+
+    from pipeline.runtime.classify_step import ClassifyStepResult
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    release_ingest = asyncio.Event()
+    overlap_ran = asyncio.Event()
+    embed_calls = []
+    classify_calls = []
+
+    async def _fake_fetch_and_ingest(**_kwargs):
+        await asyncio.wait_for(release_ingest.wait(), timeout=5)
+        return _ingest_result(total=10)
+
+    async def _fake_generate_embeddings(**kwargs):
+        embed_calls.append(kwargs)
+        return 5, 0
+
+    class _FakeSessionCtx:
+        async def __aenter__(self):
+            return SimpleNamespace()
+
+        async def __aexit__(self, *_a):
+            return None
+
+    async def _fake_run_classify_step(**kwargs):
+        classify_calls.append(kwargs)
+        overlap_ran.set()
+        release_ingest.set()
+        return ClassifyStepResult(success_count=4, error_count=0, processed_count=4, local_count=3)
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fake_fetch_and_ingest)
+    monkeypatch.setattr(steps_module, "generate_embeddings", _fake_generate_embeddings)
+    monkeypatch.setattr(steps_module, "run_classify_step", _fake_run_classify_step)
+    monkeypatch.setattr(steps_module, "AsyncSessionLocal", _FakeSessionCtx)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "get_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "_create_ephemeral_embedder", lambda: object())
+    monkeypatch.setattr(steps_module, "reset_classifier_async", _noop)
+    monkeypatch.setattr(steps_module, "reset_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+
+    runner = PipelineRunner()
+    runner.config.pipeline.overlap_ai_poll_seconds = 0.01
+    runner._overlap_ai_during_ingest = True
+
+    result = await runner.step_ingest(None)
+
+    assert overlap_ran.is_set()
+    assert result.total_fetched == 10
+    assert embed_calls and embed_calls[0]["log_exact_remaining"] is False
+    assert classify_calls and classify_calls[0]["ephemeral_embedder"] is not None
+    assert runner._bg_embed_success == 5
+    assert runner._bg_classify_success == 4
+    assert runner._bg_classify_local == 3
+
+
+@pytest.mark.asyncio
+async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch):
+    import asyncio
+
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    release_ingest = asyncio.Event()
+
+    async def _fake_fetch_and_ingest(**_kwargs):
+        await asyncio.wait_for(release_ingest.wait(), timeout=5)
+        return _ingest_result(total=3)
+
+    async def _boom(**_kwargs):
+        release_ingest.set()
+        raise RuntimeError("gpu exploded")
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fake_fetch_and_ingest)
+    monkeypatch.setattr(steps_module, "generate_embeddings", _boom)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "get_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "reset_classifier_async", _noop)
+    monkeypatch.setattr(steps_module, "reset_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+
+    runner = PipelineRunner()
+    runner.config.pipeline.overlap_ai_poll_seconds = 0.01
+    runner._overlap_ai_during_ingest = True
+
+    result = await runner.step_ingest(None)
+    assert result.total_fetched == 3
