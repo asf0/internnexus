@@ -309,10 +309,12 @@ async def reconcile_unchanged_board(
     current = await load_snapshot(session, normalized_source, company_slug)
     if current is None or current.board_hash != expected_board_hash:
         return False, 0
+    # Read before _refresh_verified() commits and expires ORM attributes on AsyncSession.
+    job_count = current.job_count
     now = datetime.now(timezone.utc)
     if _needs_verify_refresh(current, now):
         await _refresh_verified(session, normalized_source, company_slug, now)
-    return True, current.job_count
+    return True, job_count
 
 
 async def load_settled_board_entries(
