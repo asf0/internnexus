@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Self
 
 import httpx
-import orjson
+import pydantic_core
 from tenacity import RetryCallState, Retrying, retry_if_exception
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ def _wait(retry_state: RetryCallState) -> float:
 def _decode_json_response(response: httpx.Response) -> Any:
     content = response.content
     if isinstance(content, (bytes, bytearray, memoryview)):
-        return orjson.loads(content)
+        return pydantic_core.from_json(content)
     return response.json()
 
 
@@ -241,7 +241,7 @@ class BaseATSClient:
             new_etag = response.headers.get("etag")
             if body_sha256 is not None and digest == body_sha256:
                 return True, None, new_etag or etag, digest
-            return False, orjson.loads(content), new_etag, digest
+            return False, pydantic_core.from_json(content), new_etag, digest
 
         def log_retry(retry_state: RetryCallState) -> None:
             exc = retry_state.outcome.exception() if retry_state.outcome else None

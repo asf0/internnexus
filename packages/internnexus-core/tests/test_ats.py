@@ -189,11 +189,11 @@ def test_a_pause_recorded_while_waiting_for_a_slot_still_applies() -> None:
 def test_get_json_conditional_handles_304_and_body_digest() -> None:
     import hashlib
 
-    import orjson
+    import pydantic_core
 
     from internnexus_core.ats import BaseATSClient
 
-    body = orjson.dumps({"jobs": [1, 2]})
+    body = pydantic_core.to_json({"jobs": [1, 2]})
     digest = hashlib.sha256(body).hexdigest()
 
     def handler(request: httpx.Request) -> httpx.Response:

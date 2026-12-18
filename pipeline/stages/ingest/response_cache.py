@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import orjson
+import pydantic_core
 
 from pipeline.infra.paths import board_response_cache_path
 
@@ -41,7 +41,7 @@ def load_response_cache(path: Path | None = None) -> ResponseCache:
     if not cache_path.is_file():
         return {}
     try:
-        raw = orjson.loads(cache_path.read_bytes())
+        raw = pydantic_core.from_json(cache_path.read_bytes())
     except Exception as exc:  # noqa: BLE001  # cache is an optimization; never fail ingest
         logger.warning("Ignoring unreadable board response cache at %s: %s", cache_path, exc)
         return {}
@@ -98,7 +98,7 @@ def save_response_cache(cache: Mapping[str, Mapping[str, Mapping[str, Any]]], pa
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = cache_path.with_suffix(".json.tmp")
-        tmp_path.write_bytes(orjson.dumps(payload))
+        tmp_path.write_bytes(pydantic_core.to_json(payload))
         os.replace(tmp_path, cache_path)
     except OSError as exc:
         logger.warning("Failed to save board response cache to %s: %s", cache_path, exc)

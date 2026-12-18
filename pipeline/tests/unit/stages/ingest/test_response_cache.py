@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
-import orjson
+import pydantic_core
 import pytest
 
 from pipeline.stages.ingest.board_processing import IngestTotals, process_ingest_board
@@ -58,7 +58,7 @@ def test_greenhouse_304_and_body_hash_short_circuit(monkeypatch: pytest.MonkeyPa
             }
         ]
     }
-    raw_bytes = orjson.dumps(payload)
+    raw_bytes = pydantic_core.to_json(payload)
     digest = hashlib.sha256(raw_bytes).hexdigest()
     sent_headers: list[dict[str, str]] = []
 
