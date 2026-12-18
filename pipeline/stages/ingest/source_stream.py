@@ -19,7 +19,13 @@ from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
 from pipeline.infra.pipeline_config import get_config
 from pipeline.stages.ingest.fetch_one import SlugFetchError, fetch_one
-from pipeline.stages.ingest.sources.client_base import failed_posting_ids, is_partial, unchanged_posting_ids
+from pipeline.stages.ingest.sources.client_base import (
+    failed_posting_ids,
+    is_partial,
+    response_fingerprint,
+    unchanged_board_info,
+    unchanged_posting_ids,
+)
 from pipeline.stages.ingest.slug_cooldown import (
     load_slug_404_cache,
     partition_cooldown_slugs,
@@ -44,6 +50,12 @@ class BoardFetchResult:
     # Postings listed but whose detail request failed: like unchanged ones,
     # their stored snapshot entries are kept (see ``board_processing``).
     failed_posting_ids: frozenset[str] = frozenset()
+    # Set when HTTP 304 or an identical raw response body matched a DB-verified
+    # settled snapshot (skips JSON decode, normalization, and hashing).
+    unchanged_board_hash: str | None = None
+    unchanged_job_count: int = 0
+    response_etag: str | None = None
+    response_body_sha256: str | None = None
 
 
 #: Above this share of a source's boards failing transiently, the provider is
@@ -273,6 +285,21 @@ async def fetch_source_jobs_streamed(
                 deferred_confirmed.append(error)
                 return None
             stats.record_error(error.get("error_type", "unknown"))
+        unchanged_board = unchanged_board_info(source_jobs)
+        etag, body_sha256 = response_fingerprint(source_jobs)
+        if unchanged_board is not None:
+            expected_board_hash, cached_job_count = unchanged_board
+            stats.jobs_fetched += cached_job_count
+            return BoardFetchResult(
+                source=source_name.lower(),
+                slug=slug,
+                jobs=[],
+                error=error,
+                unchanged_board_hash=expected_board_hash,
+                unchanged_job_count=cached_job_count,
+                response_etag=etag,
+                response_body_sha256=body_sha256,
+            )
         stats.jobs_fetched += len(source_jobs) + len(unchanged_posting_ids(source_jobs))
         return BoardFetchResult(
             source=source_name.lower(),
@@ -282,6 +309,8 @@ async def fetch_source_jobs_streamed(
             partial=is_partial(source_jobs),
             unchanged_posting_ids=unchanged_posting_ids(source_jobs),
             failed_posting_ids=failed_posting_ids(source_jobs),
+            response_etag=etag,
+            response_body_sha256=body_sha256,
         )
 
     try:

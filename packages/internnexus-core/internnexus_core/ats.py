@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -9,6 +10,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Self
 
 import httpx
+import orjson
 from tenacity import RetryCallState, Retrying, retry_if_exception
 
 logger = logging.getLogger(__name__)
@@ -140,6 +142,13 @@ def _wait(retry_state: RetryCallState) -> float:
     return min(max(0.5 * 2 ** (attempt - 1), 0.5), 2.0)  # 0.5, 1 s
 
 
+def _decode_json_response(response: httpx.Response) -> Any:
+    content = response.content
+    if isinstance(content, (bytes, bytearray, memoryview)):
+        return orjson.loads(content)
+    return response.json()
+
+
 class BaseATSClient:
     """Lifecycle and retry policy shared by synchronous ATS adapters.
 
@@ -177,7 +186,7 @@ class BaseATSClient:
                 pacer.record_throttle(retry_after_seconds(response))
             response.raise_for_status()
             pacer.record_success()
-            return response.json()
+            return _decode_json_response(response)
 
         def log_retry(retry_state: RetryCallState) -> None:
             exc = retry_state.outcome.exception() if retry_state.outcome else None
@@ -196,6 +205,61 @@ class BaseATSClient:
             sleep=self._retry_sleep,
             reraise=True,
         )(request_json)
+
+    def _get_json_conditional(
+        self,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        etag: str | None = None,
+        body_sha256: str | None = None,
+    ) -> tuple[bool, Any, str | None, str | None]:
+        """GET JSON with ETag (304) and raw-body SHA-256 unchanged short-circuit.
+
+        Returns ``(not_modified, payload, new_etag, new_body_sha256)``. When
+        ``not_modified`` is ``True``, ``payload`` is ``None`` and JSON decoding
+        was skipped completely.
+        """
+        pacer = self._pacer
+        headers = {"If-None-Match": etag} if etag else None
+
+        def request_conditional() -> tuple[bool, Any, str | None, str | None]:
+            pacer.wait_turn()
+            if headers is not None:
+                response = self._client.get(url, params=params, headers=headers)
+            else:
+                response = self._client.get(url, params=params)
+            if response.status_code == 304:
+                pacer.record_success()
+                return True, None, response.headers.get("etag") or etag, body_sha256
+            if response.status_code == 429:
+                pacer.record_throttle(retry_after_seconds(response))
+            response.raise_for_status()
+            pacer.record_success()
+            content = response.content
+            digest = hashlib.sha256(content).hexdigest()
+            new_etag = response.headers.get("etag")
+            if body_sha256 is not None and digest == body_sha256:
+                return True, None, new_etag or etag, digest
+            return False, orjson.loads(content), new_etag, digest
+
+        def log_retry(retry_state: RetryCallState) -> None:
+            exc = retry_state.outcome.exception() if retry_state.outcome else None
+            logger.debug(
+                "Retrying ATS request to %s after %s (attempt %d)",
+                url,
+                exc or "unknown error",
+                retry_state.attempt_number,
+            )
+
+        return Retrying(
+            stop=_stop,
+            wait=_wait,
+            retry=retry_if_exception(is_retryable_ats_error),
+            before_sleep=log_retry,
+            sleep=self._retry_sleep,
+            reraise=True,
+        )(request_conditional)
 
     def _retry_sleep(self, seconds: float) -> None:
         time.sleep(seconds)

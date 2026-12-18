@@ -7,7 +7,7 @@ and per-job normalization.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, ClassVar, TypeVar
@@ -73,6 +73,53 @@ def failed_posting_ids(jobs: list[JobSchema]) -> frozenset[str]:
     return jobs.failed_posting_ids if isinstance(jobs, ListedJobs) else frozenset()
 
 
+class UnchangedBoard(list[JobSchema]):
+    """Marker returned when HTTP 304 or an identical raw response body matched a cached settled board."""
+
+    def __init__(
+        self,
+        *,
+        expected_board_hash: str,
+        job_count: int,
+        etag: str | None = None,
+        body_sha256: str | None = None,
+    ) -> None:
+        super().__init__()
+        self.expected_board_hash = expected_board_hash
+        self.job_count = job_count
+        self.etag = etag
+        self.body_sha256 = body_sha256
+
+
+class FetchedJobs(list[JobSchema]):
+    """Normalized board jobs carrying the response ETag and raw-body SHA-256."""
+
+    def __init__(
+        self,
+        jobs: list[JobSchema],
+        *,
+        etag: str | None = None,
+        body_sha256: str | None = None,
+    ) -> None:
+        super().__init__(jobs)
+        self.etag = etag
+        self.body_sha256 = body_sha256
+
+
+def unchanged_board_info(jobs: list[JobSchema]) -> tuple[str, int] | None:
+    """Return ``(expected_board_hash, job_count)`` when ``jobs`` is an :class:`UnchangedBoard`."""
+    if isinstance(jobs, UnchangedBoard):
+        return jobs.expected_board_hash, jobs.job_count
+    return None
+
+
+def response_fingerprint(jobs: list[JobSchema]) -> tuple[str | None, str | None]:
+    """Return ``(etag, body_sha256)`` captured for a single-request board fetch."""
+    if isinstance(jobs, (UnchangedBoard, FetchedJobs)):
+        return jobs.etag, jobs.body_sha256
+    return None, None
+
+
 class DetailResults(list[tuple[_Item, Any]]):
     """Successful ``(item, detail)`` pairs plus the failed detail requests' items."""
 
@@ -91,6 +138,17 @@ class PipelineATSClient(BaseATSClient):
     def __init__(self, timeout_seconds: float = 20.0) -> None:
         super().__init__(timeout_seconds)
         self.base_url = getattr(get_settings(), self.settings_attr)
+        self._response_cache_enabled = False
+        self._response_cache: Mapping[str, Mapping[str, Any]] = {}
+
+    def enable_response_cache(self, entries: Mapping[str, Mapping[str, Any]]) -> None:
+        """Enable ETag / raw-body hash short-circuiting using DB-verified entries."""
+        self._response_cache_enabled = True
+        self._response_cache = entries
+
+    def clear_response_cache(self) -> None:
+        self._response_cache_enabled = False
+        self._response_cache = {}
 
     #: Parallel per-job detail requests within one board, for sources whose
     #: listing omits descriptions. Boards themselves are already fetched
@@ -145,10 +203,49 @@ class PipelineATSClient(BaseATSClient):
         """Mark ``jobs`` partial when some detail requests failed (see ``PartialJobList``)."""
         return PartialJobList(jobs) if details.failed else jobs
 
+    def _fetch_board_payload(
+        self,
+        company_slug: str,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> tuple[UnchangedBoard | None, Any, str | None, str | None]:
+        """Fetch one single-request board JSON payload, honouring the response cache when enabled."""
+        if not self._response_cache_enabled:
+            return None, self._get_json(url, params=params), None, None
+        cached = self._response_cache.get(company_slug)
+        not_modified, payload, etag, body_sha256 = self._get_json_conditional(
+            url,
+            params=params,
+            etag=cached.get("etag") if cached else None,
+            body_sha256=cached.get("body_sha256") if cached else None,
+        )
+        if not_modified and cached is not None:
+            return (
+                UnchangedBoard(
+                    expected_board_hash=str(cached["board_hash"]),
+                    job_count=int(cached["job_count"]),
+                    etag=etag,
+                    body_sha256=body_sha256,
+                ),
+                None,
+                etag,
+                body_sha256,
+            )
+        return None, payload, etag, body_sha256
+
     def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
         """Fetch and normalize all jobs for one company slug."""
-        payload = self._get_json(self._jobs_url(company_slug), params=self._request_params())
-        return self._normalize_jobs(company_slug, self._extract_jobs(payload))
+        unchanged, payload, etag, body_sha256 = self._fetch_board_payload(
+            company_slug,
+            self._jobs_url(company_slug),
+            params=self._request_params(),
+        )
+        if unchanged is not None:
+            return unchanged
+        normalized = self._normalize_jobs(company_slug, self._extract_jobs(payload))
+        if body_sha256 is not None:
+            return FetchedJobs(normalized, etag=etag, body_sha256=body_sha256)
+        return normalized
 
     def _jobs_url(self, company_slug: str) -> str:
         raise NotImplementedError

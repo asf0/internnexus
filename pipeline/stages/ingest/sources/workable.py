@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, ClassVar
 
 from pipeline.domain import JobSchema
-from pipeline.stages.ingest.sources.client_base import PipelineATSClient
+from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
     detect_job_type_from_title,
     detect_work_mode_from_text,
@@ -42,9 +42,15 @@ class WorkableClient(PipelineATSClient):
         return {"details": "true"}
 
     def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
-        payload = self._get_json(self._jobs_url(company_slug), params=self._request_params())
+        unchanged, payload, etag, body_sha256 = self._fetch_board_payload(
+            company_slug,
+            self._jobs_url(company_slug),
+            params=self._request_params(),
+        )
+        if unchanged is not None:
+            return unchanged
         if not isinstance(payload, dict):
-            return []
+            return FetchedJobs([], etag=etag, body_sha256=body_sha256) if body_sha256 is not None else []
         company = (payload.get("name") or "").strip() or company_slug
         by_url: dict[str, list[JobSchema]] = {}
         for job in payload.get("jobs") or []:
@@ -54,7 +60,10 @@ class WorkableClient(PipelineATSClient):
                 logger.warning("Skipping malformed workable posting for %s: %s", company_slug, exc)
                 continue
             by_url.setdefault(normalized.apply_url, []).append(normalized)
-        return [self._merge_locations(entries) for entries in by_url.values()]
+        merged = [self._merge_locations(entries) for entries in by_url.values()]
+        if body_sha256 is not None:
+            return FetchedJobs(merged, etag=etag, body_sha256=body_sha256)
+        return merged
 
     @staticmethod
     def _merge_locations(entries: list[JobSchema]) -> JobSchema:

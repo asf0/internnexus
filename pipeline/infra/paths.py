@@ -30,6 +30,7 @@ __all__ = [
     "OUTPUT_DIR",
     "CONFIG_PATH",
     "ENV_FILE",
+    "board_response_cache_path",
     "company_roster_dir",
     "local_classifier_model_path",
     "runtime_data_dir",
@@ -85,3 +86,8 @@ def runtime_data_dir() -> Path:
 def local_classifier_model_path() -> Path:
     """Default location of the Mode A local job-category classifier artifact."""
     return runtime_data_dir() / "models" / "job_category_classifier.npz"
+
+
+def board_response_cache_path() -> Path:
+    """Persistent ETag / raw-body hash cache for single-request ATS boards."""
+    return runtime_data_dir() / "board_response_cache.json"

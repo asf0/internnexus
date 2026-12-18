@@ -18,12 +18,22 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.sync_result import IngestResult, SourceFetchStats
-from pipeline.repositories.board_snapshots import is_bootstrap_complete, iter_settled_member_jobs
+from pipeline.repositories.board_snapshots import (
+    is_bootstrap_complete,
+    iter_settled_member_jobs,
+    load_settled_board_hashes,
+)
 from pipeline.repositories.sync_ops import (
     SYNC_BATCH_SIZE,
     batched_mark_stale_jobs_inactive,
 )
 from pipeline.stages.ingest.board_processing import IngestTotals, process_ingest_board
+from pipeline.stages.ingest.response_cache import (
+    ResponseCache,
+    filter_verified_cache,
+    load_response_cache,
+    save_response_cache,
+)
 from pipeline.stages.ingest.source_stream import BoardFetchResult, fetch_source_jobs_streamed
 from pipeline.stages.ingest.sources.registry import (
     get_ashby_slugs,
@@ -150,6 +160,37 @@ async def _skip_unchanged_rippling_postings(
     )
 
 
+_SINGLE_REQUEST_SOURCES = ("greenhouse", "lever", "ashby", "recruitee", "workable")
+
+
+async def _prepare_response_cache(
+    db: AsyncSession,
+    clients: dict[str, JobSourceClient],
+) -> ResponseCache:
+    """Load persisted ETag/body-hash cache, filter against settled DB boards, and arm clients."""
+    raw_cache = load_response_cache()
+    verified: ResponseCache = {}
+    if raw_cache:
+        try:
+            settled_hashes = await load_settled_board_hashes(db, _SINGLE_REQUEST_SOURCES)
+            await db.commit()
+            verified = filter_verified_cache(raw_cache, settled_hashes)
+        except Exception:  # noqa: BLE001  # cache is an optimization; never fail ingest
+            logger.exception("Could not load settled board hashes; starting with an empty response cache")
+            if hasattr(db, "rollback"):
+                await db.rollback()
+
+    armed = sum(len(entries) for entries in verified.values())
+    for source_key, client in clients.items():
+        enable = getattr(client, "enable_response_cache", None)
+        if callable(enable):
+            # Pass a shallow copy per source so worker threads only read while
+            # the DB consumer mutates ``verified`` on the event loop thread.
+            enable(dict(verified.get(source_key, {})))
+    logger.info("Armed HTTP 304 / raw-body fast path for %d verified settled board(s)", armed)
+    return verified
+
+
 async def fetch_and_ingest_streamed(
     db: AsyncSession,
     *,
@@ -219,6 +260,14 @@ async def fetch_and_ingest_streamed(
     source_totals: dict[str, int] = {}
     board_counts: dict[str, int] = {}
     source_timings: dict[str, float] = {}
+    response_cache: ResponseCache | None = None
+    single_request_clients: dict[str, JobSourceClient] = {
+        "greenhouse": greenhouse,
+        "lever": lever,
+        "ashby": ashby,
+        "recruitee": recruitee,
+        "workable": workable,
+    }
     try:
         # Before any fetch starts: priming reads the session the boards are
         # then ingested on. Not during the bootstrap: it upserts (and so
@@ -232,6 +281,8 @@ async def fetch_and_ingest_streamed(
             await _skip_unchanged_rippling_postings(
                 db, rippling_client, refresh_days=ingest_config.rippling_refresh_days
             )
+        if not bootstrap:
+            response_cache = await _prepare_response_cache(db, single_request_clients)
         ingest_start = time.monotonic()
         for source_name, slugs, client in sources:
             source_key = source_name.lower()
@@ -288,6 +339,7 @@ async def fetch_and_ingest_streamed(
                     suspicious_drop_ratio=ingest_config.suspicious_drop_ratio,
                     suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
                     totals=totals,
+                    response_cache=response_cache,
                 )
             except Exception:  # noqa: BLE001  # one bad board must not end the run (CancelledError is not an Exception)
                 # Treated like a failed fetch: the board keeps its previous
@@ -310,6 +362,12 @@ async def fetch_and_ingest_streamed(
             await asyncio.gather(*pumps, return_exceptions=True)
         smartrecruiters_client.clear_known_postings()
         rippling_client.clear_known_postings()
+        for client in single_request_clients.values():
+            clear = getattr(client, "clear_response_cache", None)
+            if callable(clear):
+                clear()
+        if response_cache is not None:
+            save_response_cache(response_cache)
         _close_api_clients(greenhouse, lever, ashby, recruitee, workable, rippling, smartrecruiters)
 
     if failed_boards:
@@ -322,9 +380,11 @@ async def fetch_and_ingest_streamed(
             " ..." if len(failed_boards) > 20 else "",
         )
     logger.info(
-        "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated (by reason: %s)",
+        "Streamed ingestion complete: %d jobs processed, %d inserted/changed/reactivated "
+        "(%d board(s) skipped JSON parse via 304/body-hash fast path; by reason: %s)",
         totals.total_fetched,
         totals.total_changed,
+        totals.boards_fast_path,
         dict(totals.change_reasons.most_common()),
     )
     return IngestResult(
