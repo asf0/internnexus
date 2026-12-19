@@ -132,6 +132,14 @@
     },
     {
       "source_file": "repositories/board_snapshots.py",
+      "from_module": "pipeline.repositories.db_retry",
+      "imported_names": [
+        "with_db_retry"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/board_snapshots.py",
       "from_module": "pipeline.repositories.job_text_sql",
       "imported_names": [
         "rowcount"

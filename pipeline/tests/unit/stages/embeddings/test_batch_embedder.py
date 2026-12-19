@@ -416,3 +416,35 @@ async def test_pending_estimate_skips_the_regex_cleanup_but_keeps_the_filters(mo
     assert "octet_length(jobs.description_text)" in estimate_sql
     assert "regexp_replace" not in estimate_sql
     assert "regexp_replace" in exact_sql
+
+
+def test_embedding_update_rows_are_written_in_id_order():
+    """Multi-row UPDATEs lock rows in id order, like the classify update and the ingest upsert."""
+    from uuid import UUID
+
+    low, high = UUID(int=1), UUID(int=2)
+    stmt = batch_embedder._embedding_update_stmt(
+        [(high, [0.1], "hash-high", None), (low, [0.2], "hash-low", None)]
+    )
+
+    params = stmt.compile(dialect=postgresql.dialect()).params
+    ids = [value for value in params.values() if isinstance(value, UUID)]
+    assert ids == [low, high]
+
+
+@pytest.mark.asyncio
+async def test_skip_markers_are_written_in_id_order():
+    from uuid import UUID
+
+    statements = []
+
+    class _Db:
+        async def execute(self, statement):
+            statements.append(statement)
+
+    low, high = UUID(int=1), UUID(int=2)
+    await batch_embedder._mark_jobs_skipped(_Db(), [(high, "too_short"), (low, "empty_text")])
+
+    params = statements[0].compile(dialect=postgresql.dialect()).params
+    ids = [value for value in params.values() if isinstance(value, UUID)]
+    assert ids == [low, high]

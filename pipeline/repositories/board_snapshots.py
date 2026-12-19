@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.board_snapshot import BoardSnapshot, canonical_json
+from pipeline.repositories.db_retry import with_db_retry
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.repositories.job_text_sql import rowcount as _rowcount
 from pipeline.infra.models import Job, JobBoardMembership, JobBoardSnapshot, JobSource, PipelineSyncState
@@ -415,6 +416,40 @@ def _not_present_on_another_board(
 
 
 async def reconcile_board(
+    session: AsyncSession,
+    source: JobSource | str,
+    company_slug: str,
+    snapshot: BoardSnapshot,
+    *,
+    batch_size: int | None = None,
+    verified: bool = True,
+    preserve_missing: bool = False,
+    carry_limit: int | None = None,
+) -> BoardReconcileStats:
+    """Reconcile one board, retrying the whole transaction on a deadlock.
+
+    Overlapped AI writes lock job rows too, so a deadlock with them is possible
+    (and Postgres aborts one side). The transaction is safe to replay: every
+    attempt starts with a rollback and re-reads the stored snapshot, and the
+    only side effect outside the database (cache invalidation) happens after
+    the commit. See :func:`_reconcile_board_once` for the semantics.
+    """
+    return await with_db_retry(
+        lambda: _reconcile_board_once(
+            session,
+            source,
+            company_slug,
+            snapshot,
+            batch_size=batch_size,
+            verified=verified,
+            preserve_missing=preserve_missing,
+            carry_limit=carry_limit,
+        ),
+        rollback=session.rollback,
+    )
+
+
+async def _reconcile_board_once(
     session: AsyncSession,
     source: JobSource | str,
     company_slug: str,
