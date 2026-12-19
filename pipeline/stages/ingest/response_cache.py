@@ -30,7 +30,21 @@ from pipeline.infra.paths import board_response_cache_path
 
 logger = logging.getLogger(__name__)
 
+#: On-disk layout of the cache file.
 CACHE_VERSION = 1
+
+#: Version of everything between a raw board response and its stored content hash
+#: that a code change can alter: description cleaning (``clean_job_description``),
+#: location normalization, field mapping in the source adapters, job identity.
+#: A cache entry skips a board whose response bytes are unchanged, so without a
+#: bump a normalization fix never reaches those boards (their stored hashes
+#: still describe the old output). BUMP THIS whenever such code changes. A bump
+#: discards the whole cache, so the next run downloads, parses and reconciles
+#: every board in full once (the run takes as long as the first one after the
+#: cache file was lost); unchanged boards then write nothing new beyond the
+#: postings whose normalized text really differs. Do not bump it for changes
+#: that leave stored job fields as they were.
+NORMALIZATION_VERSION = 1
 
 ResponseCache = dict[str, dict[str, dict[str, Any]]]
 
@@ -46,6 +60,10 @@ def load_response_cache(path: Path | None = None) -> ResponseCache:
         logger.warning("Ignoring unreadable board response cache at %s: %s", cache_path, exc)
         return {}
     if not isinstance(raw, dict) or raw.get("version") != CACHE_VERSION:
+        return {}
+    # Files written before this key existed describe NORMALIZATION_VERSION 1.
+    if raw.get("normalization_version", 1) != NORMALIZATION_VERSION:
+        logger.info("Board response cache was built by older normalization code; ignoring it")
         return {}
     sources = raw.get("sources")
     if not isinstance(sources, dict):
@@ -94,7 +112,7 @@ def filter_verified_cache(
 def save_response_cache(cache: Mapping[str, Mapping[str, Mapping[str, Any]]], path: Path | None = None) -> None:
     """Atomically persist the board response cache (best-effort)."""
     cache_path = path or board_response_cache_path()
-    payload = {"version": CACHE_VERSION, "sources": cache}
+    payload = {"version": CACHE_VERSION, "normalization_version": NORMALIZATION_VERSION, "sources": cache}
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = cache_path.with_suffix(".json.tmp")
