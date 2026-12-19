@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, cast
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.users.dependencies import (
     current_user_dependency,
@@ -13,6 +13,7 @@ from app.api.users.dependencies import (
 from app.models import User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.schemas.users import UpdateUserRequest, UserProfileResponse
+from app.services.users.admin_roles import LastSuperAdminError
 from app.services.users.user import UpdateProfileData, UserService
 
 router = APIRouter()
@@ -48,5 +49,11 @@ async def delete_account(
     current_user: Annotated[User, Depends(current_user_dependency)],
     user_service: UserService = Depends(user_service_dependency),
 ) -> dict:
-    await user_service.delete_account(current_user)
+    try:
+        await user_service.delete_account(current_user)
+    except LastSuperAdminError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You are the only super admin. Grant the role to another account before deleting this one.",
+        ) from exc
     return {"message": "Account deleted successfully"}

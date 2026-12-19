@@ -1,0 +1,193 @@
+"""Account lifecycle guards: deactivation, the last super admin, deletion and export."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    Admin,
+    AdminAuditLog,
+    AdminRole,
+    Job,
+    JobClick,
+    JobSource,
+    MCPApiKey,
+    MCPInvocation,
+    Session,
+    User,
+)
+from tests.auth_helpers import oauth_sign_in
+
+pytestmark = pytest.mark.integration
+
+
+async def _sign_in(
+    client, db_session: AsyncSession, *, role: AdminRole | None = None
+) -> tuple[dict[str, str], UUID]:
+    response = await oauth_sign_in(client, f"guard_{uuid4().hex[:8]}@example.com")
+    assert response.status_code == 200, response.text
+    user_id = UUID(response.json()["user"]["id"])
+    if role is not None:
+        db_session.add(Admin(id=uuid4(), user_id=user_id, role=role))
+        await db_session.commit()
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}, user_id
+
+
+async def _audit_rows(db_session: AsyncSession, action: str) -> list[AdminAuditLog]:
+    db_session.expire_all()
+    return list(
+        (await db_session.execute(select(AdminAuditLog).where(AdminAuditLog.action == action))).scalars().all()
+    )
+
+
+async def test_deactivation_ends_sessions_and_api_keys_for_good(client, db_session) -> None:
+    admin_headers, _ = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    user_headers, user_id = await _sign_in(client, db_session)
+    db_session.add(
+        MCPApiKey(
+            user_id=user_id,
+            name="k",
+            key_hash=hashlib.sha256(uuid4().bytes).hexdigest(),
+            key_prefix="inx_test",
+            expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        )
+    )
+    await db_session.commit()
+    assert (await client.get("/users/me", headers=user_headers)).status_code == 200
+
+    response = await client.post(f"/admin/users/{user_id}/deactivate", headers=admin_headers)
+    assert response.status_code == 200, response.text
+
+    db_session.expire_all()
+    sessions = await db_session.scalar(select(func.count()).select_from(Session).where(Session.user_id == user_id))
+    assert sessions == 0
+    key = (await db_session.execute(select(MCPApiKey).where(MCPApiKey.user_id == user_id))).scalar_one()
+    assert key.revoked_at is not None
+
+    # Reactivation used to revive the old login and API key.
+    response = await client.post(f"/admin/users/{user_id}/reactivate", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    assert (await client.get("/users/me", headers=user_headers)).status_code == 401
+    db_session.expire_all()
+    key = (await db_session.execute(select(MCPApiKey).where(MCPApiKey.user_id == user_id))).scalar_one()
+    assert key.revoked_at is not None
+
+
+async def test_the_only_super_admin_cannot_demote_or_delete_themselves(client, db_session) -> None:
+    headers, user_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+
+    demote = await client.post(f"/admin/users/{user_id}/grant-admin", headers=headers, json={"role": "admin"})
+    assert demote.status_code == 409, demote.text
+
+    delete = await client.delete("/users/me", headers=headers)
+    assert delete.status_code == 409, delete.text
+
+    db_session.expire_all()
+    admin = (await db_session.execute(select(Admin).where(Admin.user_id == user_id))).scalar_one()
+    assert admin.role == AdminRole.super_admin
+    user = await db_session.get(User, user_id)
+    assert user.is_deleted is False
+    assert (await client.get("/admin/me", headers=headers)).status_code == 200
+
+
+async def test_a_deactivated_super_admin_does_not_count_as_remaining(client, db_session) -> None:
+    headers, user_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    _, other_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    assert (await client.post(f"/admin/users/{other_id}/deactivate", headers=headers)).status_code == 200
+
+    demote = await client.post(f"/admin/users/{user_id}/grant-admin", headers=headers, json={"role": "admin"})
+
+    assert demote.status_code == 409, demote.text
+
+
+async def test_super_admin_can_step_down_when_another_remains(client, db_session) -> None:
+    headers, user_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    other_headers, other_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+
+    revoke = await client.delete(f"/admin/users/{other_id}/revoke-admin", headers=headers)
+    assert revoke.status_code == 200, revoke.text
+    assert (await client.get("/admin/me", headers=other_headers)).status_code == 403
+
+    # Now the only one again.
+    demote = await client.post(f"/admin/users/{user_id}/grant-admin", headers=headers, json={"role": "admin"})
+    assert demote.status_code == 409, demote.text
+
+
+async def test_self_deletion_unlinks_history_and_removes_the_admin_row(client, db_session) -> None:
+    await _sign_in(client, db_session, role=AdminRole.super_admin)  # another super admin remains
+    headers, user_id = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    job = Job(
+        id=uuid4(),
+        fingerprint=f"guard-{uuid4()}",
+        source=JobSource.greenhouse,
+        title="Intern",
+        company="Acme",
+        location="Remote",
+        apply_url="https://example.com/apply",
+        description_text="d",
+        is_active=True,
+        posted_at=datetime.now(timezone.utc),
+    )
+    job_id = job.id
+    db_session.add(job)
+    user = await db_session.get(User, user_id)
+    user.notes = "admin-written note about this person"
+    await db_session.commit()
+    db_session.add_all(
+        [JobClick(job_id=job_id, user_id=user_id), MCPInvocation(user_id=user_id, tool_name="search_jobs", success=True, duration_ms=1)]
+    )
+    await db_session.commit()
+
+    response = await client.delete("/users/me", headers=headers)
+    assert response.status_code == 200, response.text
+
+    db_session.expire_all()
+    user = await db_session.get(User, user_id)
+    assert user.is_deleted is True
+    assert user.notes is None
+    assert user.email.endswith("@deleted.invalid")
+    assert (await db_session.scalar(select(func.count()).select_from(Admin).where(Admin.user_id == user_id))) == 0
+    click = (await db_session.execute(select(JobClick).where(JobClick.job_id == job_id))).scalar_one()
+    assert click.user_id is None  # kept for analytics, no longer tied to the person
+    linked = await db_session.scalar(
+        select(func.count()).select_from(MCPInvocation).where(MCPInvocation.user_id == user_id)
+    )
+    assert linked == 0
+
+
+async def test_user_export_is_audited(client, db_session) -> None:
+    headers, admin_id = await _sign_in(client, db_session, role=AdminRole.admin)
+    before = len(await _audit_rows(db_session, "user.export"))
+
+    response = await client.get("/admin/users/export", headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "guard_" in response.text  # rows were written before the audit commit
+    rows = await _audit_rows(db_session, "user.export")
+    assert len(rows) == before + 1
+    newest = max(rows, key=lambda row: row.created_at)
+    assert newest.actor_user_id == admin_id
+    assert newest.metadata_["rows"] >= 1
+
+
+async def test_hard_delete_audit_row_keeps_no_email(client, db_session) -> None:
+    headers, _ = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    email = f"gone_{uuid4().hex[:8]}@example.com"
+    victim = User(id=uuid4(), email=email)
+    victim_id = victim.id
+    db_session.add(victim)
+    await db_session.commit()
+
+    response = await client.delete(f"/admin/users/{victim_id}/hard", headers=headers)
+    assert response.status_code == 200, response.text
+
+    rows = [row for row in await _audit_rows(db_session, "user.hard_delete") if row.target_id == victim_id]
+    assert len(rows) == 1
+    assert email not in str(rows[0].metadata_)

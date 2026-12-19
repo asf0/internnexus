@@ -31,6 +31,7 @@ class TestAuthService:
         repo = AsyncMock()
         repo.get_by_provider_account_id.return_value = None
         repo.get_oauth_providers.return_value = []
+        repo.get_by_provider.return_value = None
         return repo
 
     @pytest.fixture

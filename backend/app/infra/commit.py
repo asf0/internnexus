@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 
 from fastapi import HTTPException
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -59,3 +59,19 @@ async def rollback_or_500(
         logger.exception("Database rollback failed during %s", operation)
         message = detail if detail is not None else f"Failed to {operation}"
         raise HTTPException(status_code=500, detail=message) from exc
+
+
+def conflict_on_integrity_error(detail: str) -> Callable[[SQLAlchemyError], HTTPException | None]:
+    """Build an ``error_mapper`` that reports a lost check-then-insert race as 409.
+
+    A request that checks for a row and then inserts it can lose to a
+    concurrent twin on the unique constraint; that is a conflict the client
+    can retry, not a server error.
+    """
+
+    def mapper(exc: SQLAlchemyError) -> HTTPException | None:
+        if isinstance(exc, IntegrityError):
+            return HTTPException(status_code=409, detail=detail)
+        return None
+
+    return mapper

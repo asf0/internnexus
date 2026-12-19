@@ -136,9 +136,18 @@ class AuthService:
             )
 
         if not by_account:
-            if user.email_verified and await self.account_repo.get_oauth_providers(user.id):
-                # The address belongs to an account created with another
-                # provider. An address reported by a provider proves control of
+            # Already linked means a concurrent callback for this same identity
+            # committed between our two lookups: a normal sign-in, not a link.
+            existing_account = await self.account_repo.get_by_provider(
+                user.id, provider, provider_account_id
+            )
+            if (
+                existing_account is None
+                and user.email_verified
+                and await self.account_repo.get_oauth_providers(user.id)
+            ):
+                # The address belongs to an account that signs in with a
+                # different provider identity. An address reported by a provider proves control of
                 # it there and now, not ownership of whichever account holds it
                 # here: recycled work addresses and stale profiles made silent
                 # linking an account takeover. The user signs in the way they
@@ -173,9 +182,6 @@ class AuthService:
                 await self.revoke_all_sessions(user.id)
                 await self.session.execute(delete(MCPApiKey).where(MCPApiKey.user_id == user.id))
 
-            existing_account = await self.account_repo.get_by_provider(
-                user.id, provider, provider_account_id
-            )
             if not existing_account:
                 try:
                     async with self.session.begin_nested():
