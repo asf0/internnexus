@@ -56,6 +56,18 @@ class ParsedSearch:
     simple_terms: list[str] = field(default_factory=list)
 
 
+# Limits for pipe-delimited filters. The UI's multi-selects stay far below these.
+MAX_FILTER_VALUES = 50
+MAX_FILTER_VALUE_LENGTH = 100
+# Longest raw filter string worth accepting at the API boundary.
+MAX_FILTER_LENGTH = MAX_FILTER_VALUES * (MAX_FILTER_VALUE_LENGTH + 1)
+
+
+def escape_like(value: str) -> str:
+    """Escape LIKE/ILIKE metacharacters so user text matches literally (use with ``escape="\\"``)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """Split a pipe-delimited filter value, stripping each token.
 
@@ -64,7 +76,10 @@ def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """
     if not value:
         return []
-    tokens = [token.strip() for token in value.split("|")]
+    # Bounded on both axes: every value becomes SQL predicates (three ILIKEs
+    # per location) or an in-memory scan, and callers are anonymous.
+    raw_tokens = value.split("|", MAX_FILTER_VALUES)[:MAX_FILTER_VALUES]
+    tokens = [token.strip()[:MAX_FILTER_VALUE_LENGTH] for token in raw_tokens]
     return [token for token in tokens if token] if drop_empty else tokens
 
 

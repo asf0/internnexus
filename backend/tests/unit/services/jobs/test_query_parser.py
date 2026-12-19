@@ -404,3 +404,14 @@ class TestHasFieldRestriction:
 
         # Assert
         assert result is True
+
+
+def test_split_pipe_values_caps_count_and_length() -> None:
+    from app.services.jobs.query_parser import MAX_FILTER_VALUE_LENGTH, MAX_FILTER_VALUES, split_pipe_values
+
+    values = split_pipe_values("|".join(["x" * 500] * 9_000), drop_empty=True)
+
+    assert len(values) == MAX_FILTER_VALUES
+    assert all(len(value) == MAX_FILTER_VALUE_LENGTH for value in values)
+    assert split_pipe_values("a| b |", drop_empty=True) == ["a", "b"]
+    assert split_pipe_values("a||b", drop_empty=False) == ["a", "", "b"]

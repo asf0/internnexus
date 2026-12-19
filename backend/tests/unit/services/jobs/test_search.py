@@ -258,3 +258,42 @@ def test_internship_filter_uses_word_boundary_title_match() -> None:
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "~*" in sql
     assert "%intern%" not in sql
+
+
+def test_location_filter_is_bounded_however_many_values_are_sent() -> None:
+    """An anonymous caller must not be able to compile thousands of ILIKEs."""
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    params = JobSearchParams(location="|".join(f"zq{index}" for index in range(8_000)))
+
+    stmt = service._apply_filters(select(Job), params, valid_ids=[])
+    compiled = stmt.compile(dialect=postgresql.dialect())
+
+    # 50 values x (3 ILIKE + 1 equality) plus the default recency cutoff.
+    assert len(compiled.params) <= 50 * 4 + 1
+    assert len(params.location or "") <= 50 * 101
+
+
+def test_company_and_category_filters_are_bounded() -> None:
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    many = "|".join(f"value{index}" for index in range(8_000))
+    stmt = service._apply_filters(select(Job), JobSearchParams(company=many, category=many), valid_ids=[])
+    compiled = stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
+
+    assert len(compiled.params) <= 50 * 2 + 1
+
+
+def test_location_filter_escapes_like_wildcards() -> None:
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    stmt = service._apply_filters(select(Job), JobSearchParams(location="100%_remote"), valid_ids=[])
+    compiled = stmt.compile(dialect=postgresql.dialect())
+
+    patterns = [value for value in compiled.params.values() if isinstance(value, str) and value.startswith("%")]
+    assert patterns and all(value == "%100\\%\\_remote%" for value in patterns)
+    assert "ESCAPE" in str(compiled)
+
+
+def test_match_ids_are_bounded() -> None:
+    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    raw = "|".join(str(UUID(int=index + 1)) for index in range(5_000))
+
+    assert len(service._parse_match_ids(JobSearchParams(match_ids=raw).match_ids)) <= 2_000

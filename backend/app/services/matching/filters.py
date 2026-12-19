@@ -20,6 +20,10 @@ def parse_filter_values(filter_value: str | None) -> list[str]:
     return split_pipe_values(filter_value, drop_empty=True)
 
 
+def _contains_any(haystack: str, needles: list[str]) -> bool:
+    return any(needle in haystack for needle in needles)
+
+
 def filter_matches(
     matches: list[MatchResult],
     search: str | None = None,
@@ -63,15 +67,14 @@ def filter_matches(
         location_values = parse_filter_values(location)
         if location_values:
             location_values_lower = [v.lower() for v in location_values]
+            # One lowered haystack per match, not one per (match, value) pair.
+            # The newline keeps the fields apart for any ordinary filter value.
             filtered = [
                 m
                 for m in filtered
-                if any(
-                    v in m.location.lower()
-                    or (m.city and v in m.city.lower())
-                    or (m.state and v in m.state.lower())
-                    or (m.country and v in m.country.lower())
-                    for v in location_values_lower
+                if _contains_any(
+                    "\n".join(part for part in (m.location, m.city, m.state, m.country) if part).lower(),
+                    location_values_lower,
                 )
             ]
 

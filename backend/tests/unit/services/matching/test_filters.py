@@ -21,3 +21,40 @@ def test_search_matches_sanitized_description_html() -> None:
     )
 
     assert filter_matches([match], search="distributed") == [match]
+
+
+def _match(**overrides: object) -> MatchResult:
+    fields: dict[str, object] = {
+        "job_id": uuid4(),
+        "score": 0.8,
+        "match_percentage": 80,
+        "title": "Platform Engineer",
+        "company": "Example Co",
+        "location": "Lisbon, Portugal",
+        "apply_url": "https://example.com/apply",
+        "description_html": "<p>Build things.</p>",
+        "posted_at": datetime.now(timezone.utc),
+    }
+    fields.update(overrides)
+    return MatchResult(**fields)  # type: ignore[arg-type]
+
+
+def test_location_filter_matches_any_location_field_case_insensitively() -> None:
+    lisbon = _match()
+    berlin = _match(location="Berlin", city="Berlin", country="Germany")
+
+    assert filter_matches([lisbon, berlin], location="PORTUGAL") == [lisbon]
+    assert filter_matches([lisbon, berlin], location="nowhere|germany") == [berlin]
+    # A value must not match across two different fields.
+    assert filter_matches([berlin], location="BerlinGermany") == []
+
+
+def test_location_filter_work_is_bounded_for_huge_value_lists() -> None:
+    import time
+
+    matches = [_match() for _ in range(1000)]
+    started = time.perf_counter()
+    filter_matches(matches, location="|".join(f"zq{index}" for index in range(5_000)))
+
+    # Was ~1 s of event-loop time per request before values were capped.
+    assert time.perf_counter() - started < 0.25
