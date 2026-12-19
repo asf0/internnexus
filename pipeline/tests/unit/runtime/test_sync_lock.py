@@ -154,3 +154,105 @@ async def test_lock_uses_dedicated_connection_not_session():
 
     assert len(session_local_calls) == 0
     assert len(conn.executed) == 2
+
+
+# -- pipeline_run_lock: non-blocking "a run is active" lock --
+
+
+class _TryLockConn(_FakeConn):
+    def __init__(self, acquired: bool):
+        super().__init__()
+        self.acquired = acquired
+
+    async def execute(self, sql, params=None):
+        await super().execute(sql, params)
+        result = MagicMock()
+        result.scalar.return_value = self.acquired
+        return result
+
+
+def _engine_returning(*conns):
+    engine = MagicMock()
+    engine.connect = AsyncMock(side_effect=list(conns))
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_run_lock_is_non_blocking_session_lock_with_its_own_key():
+    from pipeline.repositories.sync_ops import PIPELINE_RUN_LOCK_KEY
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    conn = _TryLockConn(acquired=True)
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn)):
+        async with pipeline_run_lock() as held:
+            assert held is True
+            assert "pg_try_advisory_lock" in conn.executed[0][0]
+            assert "pg_advisory_lock(" not in conn.executed[0][0]
+            assert conn.executed[0][1] == {"key": PIPELINE_RUN_LOCK_KEY}
+            assert not conn.closed
+        assert "pg_advisory_unlock" in conn.executed[-1][0]
+        assert conn.closed
+    assert PIPELINE_RUN_LOCK_KEY != JOB_SYNC_LOCK_KEY
+
+
+@pytest.mark.asyncio
+async def test_run_lock_busy_yields_false_and_releases_the_connection():
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    conn = _TryLockConn(acquired=False)
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn)):
+        async with pipeline_run_lock() as held:
+            assert held is False
+        assert conn.closed
+        assert not any("pg_advisory_unlock" in sql for sql, _ in conn.executed)
+
+
+@pytest.mark.asyncio
+async def test_run_lock_is_reentrant_within_one_task_and_released_after():
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    first, second = _TryLockConn(True), _TryLockConn(True)
+    engine = _engine_returning(first, second)
+    with patch("pipeline.runtime.sync_lock.async_engine", engine):
+        async with pipeline_run_lock() as outer:
+            async with pipeline_run_lock() as inner:
+                assert (outer, inner) == (True, True)
+            assert engine.connect.await_count == 1
+        async with pipeline_run_lock() as again:
+            assert again is True
+        assert engine.connect.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_run_lock_releases_on_exception():
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    conn = _TryLockConn(True)
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn)):
+        with pytest.raises(ValueError, match="boom"):
+            async with pipeline_run_lock():
+                raise ValueError("boom")
+        assert "pg_advisory_unlock" in conn.executed[-1][0]
+        assert conn.closed
+
+
+@pytest.mark.asyncio
+async def test_run_lock_connection_is_invalidated_when_unlock_fails():
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    class _Conn(_TryLockConn):
+        invalidated = False
+
+        async def execute(self, sql, params=None):
+            if "pg_advisory_unlock" in str(sql):
+                raise RuntimeError("connection lost")
+            return await super().execute(sql, params)
+
+        async def invalidate(self):
+            self.invalidated = True
+
+    conn = _Conn(True)
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn)):
+        async with pipeline_run_lock():
+            pass
+    assert conn.invalidated and conn.closed

@@ -129,6 +129,9 @@ async def check_job_apis() -> HealthCheckResult:
         "simplify_new_grad": (settings.simplify_jobs_new_grad_url, None, {200}),
     }
 
+    # An unset URL (the optional Simplify lists) has nothing to check.
+    endpoints = {name: endpoint for name, endpoint in endpoints.items() if endpoint[0]}
+
     details: dict[str, Any] = {}
     async with httpx.AsyncClient(timeout=timeout) as client:
         for name, (url, params, accepted) in endpoints.items():

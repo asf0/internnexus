@@ -348,3 +348,20 @@ def test_stored_job_and_listing_produce_the_same_signature() -> None:
 )
 def test_posting_id_from_apply_url(url, posting_id) -> None:
     assert posting_id_from_apply_url(url) == posting_id
+
+
+def test_smartrecruiters_quotes_listing_ids_in_detail_urls(fake_http) -> None:
+    hostile = "1/../../other?x=1"
+    requested: list[str] = []
+
+    def router(url, params):
+        requested.append(url)
+        if url == BASE:
+            return 200, {"offset": 0, "totalFound": 1, "content": [{"id": hostile, "name": "SWE Intern"}]}
+        return 404, {}
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        client.fetch_jobs("Acme")
+
+    assert [url for url in requested if url != BASE] == [f"{BASE}/1%2F..%2F..%2Fother%3Fx%3D1"]

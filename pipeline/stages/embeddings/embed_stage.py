@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from internnexus_core.embedding import EmbeddingAuthError
@@ -41,8 +41,14 @@ async def generate_embeddings(
     *,
     log_exact_remaining: bool = True,
     quiet_when_empty: bool = False,
+    stop_event: asyncio.Event | None = None,
 ) -> tuple[int, int]:
-    """Generate embeddings for jobs without them using parallel processing."""
+    """Generate embeddings for jobs without them using parallel processing.
+
+    When ``stop_event`` is set the sweep starts no new batch and skips the retry
+    queue, so it ends once the batches already running finish; what is left
+    stays pending for the next sweep or the embed step.
+    """
     if not quiet_when_empty:
         logger.info("=" * 60)
         logger.info("STEP 4: Generating embeddings (parallel mode with retry)...")
@@ -52,11 +58,13 @@ async def generate_embeddings(
     if embedder is None:
         return 0, 0
 
-    extra: dict[str, bool] = {}
+    extra: dict[str, Any] = {}
     if not log_exact_remaining:
         extra["log_exact_remaining"] = False
     if quiet_when_empty:
         extra["quiet_when_empty"] = True
+    if stop_event is not None:
+        extra["stop_event"] = stop_event
 
     if session is not None:
         return await _run_embedding_pipeline(session, embedder, batch_size, parallel_batches, **extra)
@@ -88,6 +96,7 @@ async def _run_embedding_pipeline(
     *,
     log_exact_remaining: bool = True,
     quiet_when_empty: bool = False,
+    stop_event: asyncio.Event | None = None,
 ) -> tuple[int, int]:
     """Run the full embedding pipeline."""
     # Upper-bound estimate: the exact count takes minutes on production, and
@@ -109,6 +118,8 @@ async def _run_embedding_pipeline(
 
     completed = False
     try:
+        # Forwarded only when given, so callers and test doubles that predate it keep working.
+        batch_extra = {"stop_event": stop_event} if stop_event is not None else {}
         result = await _process_batches(
             db,
             semaphore,
@@ -116,10 +127,15 @@ async def _run_embedding_pipeline(
             batch_size,
             effective_parallel_batches,
             pending_estimate=initial_count,
+            **batch_extra,
         )
         total_success, total_errors, total_skipped, retry_queue, _ = result
 
-        if retry_queue:
+        if retry_queue and stop_event is not None and stop_event.is_set():
+            # Stopped on request: the failed jobs are still unembedded and are
+            # picked up by the next sweep or the embed step.
+            logger.info("Embedding sweep stopped on request; deferring %d retry(ies)", len(retry_queue))
+        elif retry_queue:
             total_success, total_errors, total_skipped = await _handle_retries(
                 retry_queue,
                 embedder,
@@ -159,17 +175,17 @@ async def _run_embedding_pipeline(
 
 
 def _bounded_parallelism(parallel_batches: int) -> int:
-    """Cap in-flight batches so each, plus the cursor session, gets a DB connection.
+    """Cap in-flight batches so each, plus the cursor session and the run lock's connection, gets a DB connection.
 
     Every batch holds a pooled connection while its embeddings are computed;
     asking for more batches than the pool allows would leave them waiting on
     the pool (and time out) instead of on the embedding server.
     """
     settings = get_settings()
-    pool_limit = max(1, settings.db_pool_size + settings.db_max_overflow - 1)
+    pool_limit = max(1, settings.db_pool_size + settings.db_max_overflow - 2)
     if parallel_batches > pool_limit:
         logger.warning(
-            "embeddings.parallel_batches=%d exceeds the DB pool (DB_POOL_SIZE + DB_MAX_OVERFLOW - 1 = %d); using %d",
+            "embeddings.parallel_batches=%d exceeds the DB pool (DB_POOL_SIZE + DB_MAX_OVERFLOW - 2 = %d); using %d",
             parallel_batches,
             pool_limit,
             pool_limit,
@@ -216,6 +232,7 @@ async def _process_batches(
     batch_size: int,
     parallel_batches: int,
     pending_estimate: int | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]], bool]:
     """Process all batches of jobs in a rolling window.
 
@@ -241,6 +258,9 @@ async def _process_batches(
 
     try:
         while True:
+            if not stopping and stop_event is not None and stop_event.is_set():
+                logger.info("Embedding sweep stopping at a batch boundary on request")
+                stopping = True
             while not stopping and len(in_flight) < window:
                 # The cursor only moves forward, so an empty fetch means the
                 # candidates are exhausted for this run.

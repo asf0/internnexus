@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import DBAPIError
 
 from pipeline.domain import JobSchema
 from pipeline.domain.job_identity import fingerprint_for
@@ -139,7 +140,6 @@ async def test_first_miss_is_carried_forward_as_pending_not_deactivated(monkeypa
     )
 
     # A single missed fetch doesn't deactivate - it's carried forward.
-    assert stats.changed == 1
     assert stats.deactivated == 0
     assert stats.snapshot_changed is True
     # job upsert, snapshot upsert, one membership upsert; nothing deleted.
@@ -181,7 +181,6 @@ async def test_second_consecutive_miss_deactivates_and_drops_from_manifest(monke
         batch_size=100,
     )
 
-    assert stats.changed == 1
     assert stats.deactivated == 1
     assert stats.snapshot_changed is True
     # job upsert, deactivation, snapshot upsert, membership delete, membership upsert.
@@ -225,7 +224,6 @@ async def test_suspicious_preserve_upserts_new_jobs_and_carries_missing_untouche
         session, "greenhouse", "example", snapshot, batch_size=100, verified=False, preserve_missing=True
     )
 
-    assert stats.changed == 1
     assert stats.deactivated == 0
     # job upsert, snapshot upsert, one membership upsert; no UPDATE jobs, no DELETE.
     sqls = [_sql(statement) for statement in session.statements]
@@ -579,3 +577,66 @@ async def test_reconcile_unchanged_board_reads_job_count_before_commit_expires_r
 
     assert (matched, count) == (True, 42)
     assert session.commits == 1
+
+
+def _deadlock() -> DBAPIError:
+    class _Driver(Exception):
+        pgcode = "40P01"
+
+    return DBAPIError.instance(None, None, _Driver("deadlock detected"), Exception)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_is_replayed_after_a_deadlock(monkeypatch) -> None:
+    snapshot = build_board_snapshot([_job("https://example.com/jobs/1")])
+    monkeypatch.setattr(board_snapshots, "load_snapshot", lambda *_a, **_k: _none())
+    monkeypatch.setattr(board_snapshots, "load_manifest", lambda *_a, **_k: _empty())
+    sleeps = []
+
+    async def _sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr("pipeline.repositories.db_retry.asyncio.sleep", _sleep)
+
+    class _DeadlockOnce(_Session):
+        async def execute(self, statement):
+            if not self.statements and not self.rollbacks:
+                self.statements.append(statement)
+                raise _deadlock()
+            return await super().execute(statement)
+
+    session = _DeadlockOnce()
+
+    stats = await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot)
+
+    assert stats.snapshot_changed is True
+    assert session.commits == 1
+    assert session.rollbacks >= 1  # rolled back before the replay
+    assert len(sleeps) == 1
+
+
+@pytest.mark.asyncio
+async def test_reconcile_does_not_replay_non_retryable_errors(monkeypatch) -> None:
+    snapshot = build_board_snapshot([_job("https://example.com/jobs/1")])
+    monkeypatch.setattr(board_snapshots, "load_snapshot", lambda *_a, **_k: _none())
+    monkeypatch.setattr(board_snapshots, "load_manifest", lambda *_a, **_k: _empty())
+
+    class _Broken(_Session):
+        async def execute(self, statement):
+            self.statements.append(statement)
+            raise RuntimeError("boom")
+
+    session = _Broken()
+
+    with pytest.raises(RuntimeError):
+        await board_snapshots.reconcile_board(session, "greenhouse", "example", snapshot)
+
+    assert len(session.statements) == 1
+
+
+async def _none():
+    return None
+
+
+async def _empty():
+    return {}

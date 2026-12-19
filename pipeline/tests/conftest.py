@@ -1,5 +1,6 @@
 import importlib.util
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -59,7 +60,63 @@ def fake_http() -> Iterator[Callable[[Router], MagicMock]]:
                 status, payload = router(url, params)
                 return httpx.Response(status_code=status, json=payload, request=httpx.Request("GET", url))
 
+            def stream(method: str, url: str, params: dict[str, Any] | None = None, **_kwargs: Any):
+                # The ATS client streams its GETs (size cap, deadline); same routing as ``get``.
+                return nullcontext(get(url, params))
+
             http.get.side_effect = get
+            http.stream.side_effect = stream
             return http
 
         yield install
+
+
+class FakeLockConn:
+    """AsyncConnection stand-in for advisory-lock tests; ``try_lock_result`` answers pg_try_advisory_lock."""
+
+    def __init__(self, try_lock_result: bool = True):
+        self.try_lock_result = try_lock_result
+        self.executed: list[tuple[str, dict]] = []
+        self.commits = 0
+        self.closed = False
+
+    async def execute(self, sql, params=None):
+        text = str(sql)
+        self.executed.append((text, params or {}))
+        result = MagicMock()
+        result.scalar.return_value = self.try_lock_result if "pg_try_advisory_lock" in text else None
+        return result
+
+    async def commit(self):
+        self.commits += 1
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def _free_advisory_locks():
+    """Never touch a real database for the advisory locks; every try-lock succeeds."""
+
+    async def connect():
+        return FakeLockConn()
+
+    engine = MagicMock()
+    engine.connect = connect
+    with patch("pipeline.runtime.sync_lock.async_engine", engine):
+        yield
+
+
+@pytest.fixture
+def busy_run_lock():
+    """Make pg_try_advisory_lock fail, as if another live process holds the run lock."""
+    conns: list[FakeLockConn] = []
+
+    async def connect():
+        conns.append(FakeLockConn(try_lock_result=False))
+        return conns[-1]
+
+    engine = MagicMock()
+    engine.connect = connect
+    with patch("pipeline.runtime.sync_lock.async_engine", engine):
+        yield conns

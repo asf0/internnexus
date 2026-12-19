@@ -50,6 +50,7 @@ from pipeline.runtime import (
     run_and_report_health,
 )
 from pipeline.runtime.orchestrator import PipelineRunner as _RuntimePipelineRunner
+from pipeline.runtime.sync_lock import AnotherRunActiveError, pipeline_run_lock
 from pipeline.runtime.services import (
     AIStepSkippedError,
     resolve_resume_run_id,
@@ -115,6 +116,22 @@ async def _run_once(args) -> None:
             sys.exit(1)
         return
 
+    if args.step or (args.dry_run and not args.fresh):
+        # Steps take the run lock themselves when they ingest; a dry run writes
+        # nothing (unless --fresh, which clears running rows and so needs the lock).
+        await _run_once_unlocked(args)
+        return
+
+    # Resume lookup, --fresh and the run itself must all happen under the run
+    # lock: while it is held, any `running` row belongs to a dead process.
+    async with pipeline_run_lock() as held:
+        if not held:
+            logger.warning("Another pipeline run is active; exiting without running")
+            return
+        await _run_once_unlocked(args)
+
+
+async def _run_once_unlocked(args) -> None:
     resume_run_id = await resolve_resume_run_id(
         resume_requested=args.resume,
         get_incomplete_run=get_resumable_run,
@@ -130,6 +147,8 @@ async def _run_once(args) -> None:
         except AIStepSkippedError as exc:
             logger.error("%s", exc)
             sys.exit(1)
+        except AnotherRunActiveError as exc:
+            logger.warning("%s; step '%s' not run", exc, args.step)
         return
 
     ran_ingest = False

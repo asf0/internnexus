@@ -17,6 +17,7 @@ import zlib
 from collections.abc import Set
 from datetime import date
 from typing import Any, ClassVar
+from urllib.parse import quote
 
 from internnexus_core.text import strip_control_chars
 
@@ -96,7 +97,7 @@ class RipplingClient(PipelineATSClient):
                 to_fetch.append(item)
 
         try:
-            details = self._fetch_details(to_fetch, lambda item: f"{self._jobs_url(company_slug)}/{item['uuid']}")
+            details = self._fetch_details(to_fetch, lambda item: f"{self._jobs_url(company_slug)}/{quote(str(item['uuid']), safe='')}")
         except Exception:
             if not unchanged:
                 raise

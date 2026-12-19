@@ -26,6 +26,7 @@ from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any, ClassVar, Literal
+from urllib.parse import quote
 
 from internnexus_core.text import strip_control_chars
 
@@ -139,7 +140,7 @@ class SmartRecruitersClient(PipelineATSClient):
                 to_fetch.append(posting)
         try:
             details = self._fetch_details(
-                to_fetch, lambda posting: f"{self._jobs_url(company_slug)}/{posting['id']}"
+                to_fetch, lambda posting: f"{self._jobs_url(company_slug)}/{quote(str(posting['id']), safe='')}"
             )
         except Exception:
             if not unchanged:

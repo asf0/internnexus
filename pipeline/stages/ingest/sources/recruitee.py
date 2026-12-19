@@ -18,6 +18,7 @@ from typing import Any, ClassVar, Literal
 
 from pipeline.domain import JobSchema
 from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
+from pipeline.stages.ingest.sources.registry import is_valid_slug
 from pipeline.stages.ingest.sources.utils import (
     detect_job_type_from_title,
     join_location,
@@ -77,6 +78,9 @@ class RecruiteeClient(PipelineATSClient):
         return str(target)
 
     def _jobs_url(self, company_slug: str) -> str:
+        # The slug is a hostname label: a dot or other character would change the host.
+        if not is_valid_slug(company_slug, host_label=True):
+            raise ValueError(f"invalid recruitee slug {company_slug[:60]!r}")
         return self.base_url.format(slug=company_slug)
 
     def _extract_jobs(self, payload: Any) -> list[dict[str, Any]]:

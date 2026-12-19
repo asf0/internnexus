@@ -90,6 +90,11 @@ class SyncConfig(BaseModel):
     board_stale_days: int = Field(default=14, ge=2)
     board_stale_runs: int = Field(default=3, ge=1)
     max_sweep_ratio: float = Field(default=0.05, gt=0, le=1)
+    # An ingest in which at least this share of the boards it attempted failed
+    # or came back incomplete is recorded as a failed run, not a completed one:
+    # it is an outage (network, DNS, a blocked IP), and a "completed" run would
+    # count towards board_stale_runs and age every board towards retirement.
+    max_failed_board_ratio: float = Field(default=0.9, gt=0, le=1)
     sweep_batch_size: int = Field(default=5000, ge=1)
     # Share of fetched boards that must have succeeded before the snapshot
     # bootstrap is handed over to per-board reconciliation.

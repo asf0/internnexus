@@ -298,11 +298,17 @@ class _FakeSession:
             # the VALUES construct rather than the WHERE clause.
             batch_rows = _batched_update_rows(query)
             if batch_rows is not None:
-                by_id = {job_id: category for job_id, category in batch_rows}
+                # (id, category, read_hash) for assignments; (id, read_hash) rows
+                # are the failure counter, which these fakes do not model.
+                by_id = {row[0]: row[1:] for row in batch_rows if len(row) == 3}
                 for job in self.jobs:
-                    category = by_id.get(getattr(job, "id", None))
-                    # Mirrors the IS DISTINCT FROM guard in the real statement.
-                    if category is not None and job.job_category != category:
+                    category, read_hash = by_id.get(getattr(job, "id", None), (None, None))
+                    # Mirrors the IS DISTINCT FROM and text-version guards of the real statement.
+                    if (
+                        category is not None
+                        and job.job_category != category
+                        and job.embedding_input_hash == read_hash
+                    ):
                         job.job_category = category
                 return _FakeResult()
 
@@ -373,11 +379,11 @@ class _FakeSession:
 @pytest.mark.asyncio
 async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
     jobs = [
-        SimpleNamespace(id=1, title="A", description_text="d1", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=2, title="B", description_text="d2", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=3, title="C", description_text="d3", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=4, title="D", description_text="d4", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=5, title="E", description_text="d5", job_category=None, classification_attempts=0),
+        SimpleNamespace(id=1, title="A", description_text="d1", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=2, title="B", description_text="d2", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=3, title="C", description_text="d3", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=4, title="D", description_text="d4", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=5, title="E", description_text="d5", job_category=None, classification_attempts=0, embedding_input_hash=None),
     ]
     fake_session = _FakeSession(jobs)
 
@@ -445,8 +451,8 @@ async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
 @pytest.mark.asyncio
 async def test_step_classify_does_not_starve_new_rows_when_first_row_fails(monkeypatch):
     jobs = [
-        SimpleNamespace(id=1, title="Failing", description_text="d1", job_category=None),
-        SimpleNamespace(id=2, title="Second", description_text="d2", job_category=None),
+        SimpleNamespace(id=1, title="Failing", description_text="d1", job_category=None, embedding_input_hash=None),
+        SimpleNamespace(id=2, title="Second", description_text="d2", job_category=None, embedding_input_hash=None),
     ]
     fake_session = _FakeSession(jobs)
 
@@ -1269,3 +1275,227 @@ async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch):
 
     result = await runner.step_ingest(None)
     assert result.total_fetched == 3
+
+
+@pytest.mark.asyncio
+async def test_run_does_not_adopt_a_run_while_another_process_holds_the_run_lock(busy_run_lock):
+    looked_up = []
+
+    async def _incomplete():
+        looked_up.append(1)
+        return SimpleNamespace(id="live-run", step_completed=None, started_at="now")
+
+    started = []
+    runner = PipelineRunner(
+        state_manager_class=lambda run_id=None: started.append(run_id),
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+
+    results = await runner.run()
+
+    assert looked_up == []
+    assert started == []
+    assert results["skipped_reason"] == "another pipeline run is active"
+    assert len(busy_run_lock) == 1 and busy_run_lock[0].closed
+
+
+@pytest.mark.asyncio
+async def test_run_resumes_a_stale_running_row_once_the_lock_is_free():
+    """A crashed process leaves a `running` row but no lock; the next run resumes it."""
+    resumed = []
+
+    async def _incomplete():
+        return SimpleNamespace(id="stale-run", step_completed="cleanup", started_at="now")
+
+    _FakeState = make_fake_state(default_run_id="stale-run", on_init=resumed.append, resume_walker=True)
+
+    async def _ok(*_a, **_k):
+        return 0
+
+    async def _ok_pair(*_a, **_k):
+        return 0, 0
+
+    runner = PipelineRunner(
+        state_manager_class=_FakeState,
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+    runner.step_cleanup = _ok
+    runner.step_embed = _ok_pair
+    runner.step_classify = _ok_pair
+
+    await runner.run()
+
+    assert resumed == ["stale-run"]
+
+
+@pytest.mark.asyncio
+async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
+    async def _none():
+        return None
+
+    runner = PipelineRunner(dry_run=True, get_incomplete_run_func=_none, sync_lock_factory=_no_sync_lock)
+
+    async def _ok(*_a, **_k):
+        return 0
+
+    async def _ok_pair(*_a, **_k):
+        return 0, 0
+
+    async def _ingest(*_a, **_k):
+        return _ingest_result()
+
+    runner.step_ingest = _ingest
+    runner.finalize_sync = _ok
+    runner.step_cleanup = _ok
+    runner.step_embed = _ok_pair
+    runner.step_classify = _ok_pair
+
+    results = await runner.run()
+
+    assert busy_run_lock == []
+    assert "skipped_reason" not in results
+
+
+@pytest.mark.asyncio
+async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(monkeypatch):
+    """The background sweeps must see the same event ingest sets when it finishes."""
+    import asyncio
+
+    from pipeline.runtime.classify_step import ClassifyStepResult
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    release_ingest = asyncio.Event()
+    events = {}
+
+    async def _fake_fetch_and_ingest(**_kwargs):
+        await asyncio.wait_for(release_ingest.wait(), timeout=5)
+        return _ingest_result(total=1)
+
+    async def _fake_generate_embeddings(**kwargs):
+        events["embed"] = kwargs["stop_event"]
+        return 0, 0
+
+    class _FakeSessionCtx:
+        async def __aenter__(self):
+            return SimpleNamespace()
+
+        async def __aexit__(self, *_a):
+            return None
+
+    async def _fake_run_classify_step(**kwargs):
+        events["classify"] = kwargs["stop_event"]
+        release_ingest.set()
+        return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fake_fetch_and_ingest)
+    monkeypatch.setattr(steps_module, "generate_embeddings", _fake_generate_embeddings)
+    monkeypatch.setattr(steps_module, "run_classify_step", _fake_run_classify_step)
+    monkeypatch.setattr(steps_module, "AsyncSessionLocal", _FakeSessionCtx)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "get_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "_create_ephemeral_embedder", lambda: object())
+    monkeypatch.setattr(steps_module, "reset_classifier_async", _noop)
+    monkeypatch.setattr(steps_module, "reset_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+
+    runner = PipelineRunner()
+    runner.config.pipeline.overlap_ai_poll_seconds = 0.01
+    runner._overlap_ai_during_ingest = True
+
+    await runner.step_ingest(None)
+
+    assert isinstance(events["embed"], asyncio.Event)
+    assert events["embed"] is events["classify"]
+    assert events["embed"].is_set()  # set once ingest finished
+
+
+def _ingest_with_boards(fetched: int, incomplete: int) -> IngestResult:
+    return IngestResult(
+        sync_id=uuid4(),
+        total_fetched=0,
+        source_counts={"greenhouse": 0},
+        fetch_error_counts={"greenhouse": incomplete},
+        source_complete={"greenhouse": incomplete == 0},
+        boards_fetched=fetched,
+        boards_incomplete=incomplete,
+        boards_failed=incomplete,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fetched", "incomplete", "fails"),
+    [(10, 10, True), (10, 9, True), (10, 8, False), (10, 0, False), (0, 0, False)],
+)
+@pytest.mark.asyncio
+async def test_ingest_fails_the_run_when_nearly_every_board_failed(monkeypatch, fetched, incomplete, fails):
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    async def _fetch(**_kwargs):
+        return _ingest_with_boards(fetched, incomplete)
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fetch)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+    completed_steps = []
+    state = make_fake_state(on_step_complete=completed_steps.append)()
+    runner = PipelineRunner()
+    assert runner.config.sync.max_failed_board_ratio == 0.9
+
+    if fails:
+        with pytest.raises(steps_module.IngestMostlyFailedError, match="failed or were incomplete"):
+            await runner.step_ingest(state)
+        assert completed_steps == []
+    else:
+        await runner.step_ingest(state)
+        assert completed_steps == ["ingest"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_where_every_board_failed_is_recorded_failed_not_completed():
+    completed = []
+    fake_state = make_fake_state()()
+
+    async def _mark_completed(_results=None):
+        completed.append(True)
+
+    fake_state.mark_completed = _mark_completed
+
+    async def _no_incomplete_run():
+        return None
+
+    async def _ingest(*_a, **_k):
+        from pipeline.runtime.orchestrator.steps import IngestMostlyFailedError
+
+        raise IngestMostlyFailedError("every board failed")
+
+    runner = PipelineRunner(
+        state_manager_class=lambda run_id=None: fake_state,
+        get_incomplete_run_func=_no_incomplete_run,
+        sync_lock_factory=_no_sync_lock,
+    )
+    runner.step_ingest = _ingest
+
+    with pytest.raises(Exception, match="every board failed"):
+        await runner.run()
+
+    assert fake_state.failed_step == "ingest"
+    assert completed == []  # so it never counts towards sync.board_stale_runs
+
+
+def test_the_failed_board_ratio_is_configurable_and_validated():
+    from pydantic import ValidationError
+
+    from pipeline.infra.pipeline_config import SyncConfig
+
+    assert SyncConfig().max_failed_board_ratio == 0.9
+    assert SyncConfig(max_failed_board_ratio=1.0).max_failed_board_ratio == 1.0
+    for bad in (0, -0.1, 1.5):
+        with pytest.raises(ValidationError):
+            SyncConfig(max_failed_board_ratio=bad)
+
+
+def test_pipeline_yaml_sets_the_failed_board_ratio():
+    from pipeline.infra.pipeline_config import get_config
+
+    assert get_config().sync.max_failed_board_ratio == 0.9

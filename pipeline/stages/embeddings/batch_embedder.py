@@ -297,7 +297,7 @@ async def _mark_jobs_skipped(db: AsyncSession, skipped_jobs: list[tuple[UUID, st
         column("id", PG_UUID(as_uuid=True)),
         column("reason", String),
         name="v",
-    ).data(list(skipped_jobs))
+    ).data(sorted(skipped_jobs, key=lambda item: str(item[0])))
 
     await db.execute(
         update(Job)
@@ -337,6 +337,9 @@ def _embedding_update_stmt(rows: list[tuple[UUID, list[float], str, str | None]]
     `unknown`/`text`, which has no implicit coercion to `vector`.
     """
     embedding_type = Job.__table__.c.description_embedding.type
+    # Id order, so this UPDATE locks rows in the same order as the classify
+    # update. (The ingest upsert locks in board order; reconcile_board retries.)
+    rows = sorted(rows, key=lambda row: str(row[0]))
     batch = values(
         column("id", PG_UUID(as_uuid=True)),
         column("emb", embedding_type),

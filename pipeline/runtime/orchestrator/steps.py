@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 AI_ENDPOINT_UNREACHABLE = "ai_endpoint_unreachable"
 
 
+class IngestMostlyFailedError(RuntimeError):
+    """Nearly every board attempted by an ingest failed: the run must not be recorded as completed."""
+
+
 def _ai_base_url(step_name: str) -> str:
     settings = get_settings()
     if step_name == "classify":
@@ -104,8 +108,8 @@ class StepsMixin(_Base):
 
             settings = get_settings()
             pool_capacity = settings.db_pool_size + settings.db_max_overflow
-            # Reserve connections for ingest, sync lock, state manager, and embed's cursor session.
-            bg_parallel_batches = max(1, min(self.config.embeddings.parallel_batches, pool_capacity - 4))
+            # Reserve connections for ingest, sync lock, run lock, state manager, and embed's cursor session.
+            bg_parallel_batches = max(1, min(self.config.embeddings.parallel_batches, pool_capacity - 5))
             threshold = _local_confidence_threshold(self.config.classify.local_confidence_threshold)
             ephemeral_embedder = (
                 _create_ephemeral_embedder() if (local_classifier is not None and embed_reachable) else None
@@ -139,6 +143,7 @@ class StepsMixin(_Base):
                             parallel_batches=bg_parallel_batches,
                             log_exact_remaining=False,
                             quiet_when_empty=True,
+                            stop_event=stop_event,
                         )
                         self._bg_embed_success += s
                         self._bg_embed_errors += e
@@ -169,6 +174,7 @@ class StepsMixin(_Base):
                                 ephemeral_embedder=ephemeral_embedder,
                                 ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
                                 quiet_when_empty=True,
+                                stop_event=stop_event,
                             )
                         self._bg_classify_success += c_res.success_count
                         self._bg_classify_local += c_res.local_count
@@ -244,6 +250,17 @@ class StepsMixin(_Base):
                     await asyncio.gather(overlap_task, return_exceptions=True)
                 else:
                     await overlap_task
+
+        # Before the step is recorded as complete: a failed run does not count
+        # towards sync.board_stale_runs (only completed runs do), and a resume
+        # redoes ingest.
+        max_failed_ratio = self.config.sync.max_failed_board_ratio
+        if result.boards_fetched > 0 and result.incomplete_board_ratio >= max_failed_ratio:
+            raise IngestMostlyFailedError(
+                f"{result.boards_incomplete} of {result.boards_fetched} boards failed or were incomplete "
+                f"({result.incomplete_board_ratio:.0%}, limit sync.max_failed_board_ratio={max_failed_ratio:.0%}); "
+                "treating the run as failed (network or provider outage?)"
+            )
 
         logger.info(f"Step 'ingest' completed in {self.step_times[step_name]:.1f}s")
         _log_step_rate(step_name, self.step_times[step_name], result.total_fetched)

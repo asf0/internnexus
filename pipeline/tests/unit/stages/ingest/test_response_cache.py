@@ -154,3 +154,37 @@ async def test_process_ingest_board_takes_unchanged_fast_path(monkeypatch: pytes
     assert totals.boards_fast_path == 1
     assert cache["greenhouse"]["stripe"]["etag"] == 'W/"v2"'
     assert cache["greenhouse"]["stripe"]["board_hash"] == "bh_stripe"
+
+
+def _entry() -> dict:
+    return {"etag": None, "body_sha256": "ab", "board_hash": "bh", "job_count": 1}
+
+
+def test_cache_is_discarded_when_the_normalization_version_changes(tmp_path: Path, monkeypatch) -> None:
+    from pipeline.stages.ingest import response_cache
+
+    path = tmp_path / "cache.json"
+    cache = {"greenhouse": {"stripe": _entry()}}
+    save_response_cache(cache, path=path)
+    assert load_response_cache(path=path) == cache
+
+    monkeypatch.setattr(response_cache, "NORMALIZATION_VERSION", response_cache.NORMALIZATION_VERSION + 1)
+
+    assert load_response_cache(path=path) == {}
+
+
+def test_cache_records_the_normalization_version_it_was_built_with(tmp_path: Path) -> None:
+    from pipeline.stages.ingest import response_cache
+
+    path = tmp_path / "cache.json"
+    save_response_cache({"greenhouse": {"stripe": _entry()}}, path=path)
+
+    stored = pydantic_core.from_json(path.read_bytes())
+    assert stored["normalization_version"] == response_cache.NORMALIZATION_VERSION
+
+
+def test_a_cache_written_before_the_normalization_version_existed_is_still_valid(tmp_path: Path) -> None:
+    path = tmp_path / "cache.json"
+    path.write_bytes(pydantic_core.to_json({"version": 1, "sources": {"greenhouse": {"stripe": _entry()}}}))
+
+    assert load_response_cache(path=path) == {"greenhouse": {"stripe": _entry()}}

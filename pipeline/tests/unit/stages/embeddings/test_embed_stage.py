@@ -253,7 +253,7 @@ def test_parallelism_is_capped_by_the_db_pool(monkeypatch, caplog):
         assert embed_stage._bounded_parallelism(8) == 8
     assert "exceeds the DB pool" not in caplog.text
     with caplog.at_level("WARNING"):
-        assert embed_stage._bounded_parallelism(20) == 9
+        assert embed_stage._bounded_parallelism(20) == 8  # pool 10 - cursor - run lock
     assert "exceeds the DB pool" in caplog.text
     assert embed_stage._bounded_parallelism(0) == 1
 
@@ -275,3 +275,86 @@ async def test_failed_step_skips_the_slow_exact_count(monkeypatch):
 
     with pytest.raises(EmbeddingAuthError):
         await embed_stage._run_embedding_pipeline(object(), object(), batch_size=50, parallel_batches=2)
+
+
+@pytest.mark.asyncio
+async def test_stop_event_starts_no_new_batch_and_skips_the_retry_queue(monkeypatch):
+    stop = asyncio.Event()
+    fetched: list[int] = []
+    processed: list[int] = []
+
+    async def _fetch(_db, _size, after_id=None):
+        fetched.append(1)
+        return [uuid.uuid4()]  # an endless backlog
+
+    async def _process(_semaphore, _ids, _embedder, batch_num):
+        processed.append(batch_num)
+        stop.set()  # ingest finished while this batch was running
+        return (1, 0, 0, [(uuid.uuid4(), EmbeddingError("slow down", retryable=True))])
+
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", _fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _process)
+
+    success, errors, skipped, retry_queue, _ = await embed_stage._process_batches(
+        None, asyncio.Semaphore(1), None, 10, 1, stop_event=stop
+    )
+
+    assert processed == [1]
+    assert len(fetched) == 1
+    assert success == 1
+    assert len(retry_queue) == 1  # handed back, not retried inline
+
+
+@pytest.mark.asyncio
+async def test_stop_event_is_forwarded_and_skips_retries(monkeypatch):
+    stop = asyncio.Event()
+    stop.set()
+    seen = {}
+
+    async def _estimate(_db):
+        return 5
+
+    async def _batches(*_args, **kwargs):
+        seen.update(kwargs)
+        return 2, 1, 0, [(uuid.uuid4(), "rate_limit", "x", 0)], False
+
+    async def _retries(*_args, **_kwargs):
+        raise AssertionError("retries must be deferred after a stop request")
+
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", _estimate)
+    monkeypatch.setattr(embed_stage, "_process_batches", _batches)
+    monkeypatch.setattr(embed_stage, "_handle_retries", _retries)
+    monkeypatch.setattr(embed_stage, "_bounded_parallelism", lambda n: n)
+
+    result = await embed_stage._run_embedding_pipeline(
+        None, None, 10, 2, log_exact_remaining=False, quiet_when_empty=True, stop_event=stop
+    )
+
+    assert result == (2, 1)
+    assert seen["stop_event"] is stop
+
+
+@pytest.mark.asyncio
+async def test_generate_embeddings_forwards_stop_event_only_when_given(monkeypatch):
+    calls = []
+
+    async def _run(db, embedder, batch_size, parallel_batches, **extra):
+        calls.append(extra)
+        return 0, 0
+
+    class _Ctx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *_a):
+            return None
+
+    monkeypatch.setattr(embed_stage, "_initialize_embedder", lambda: object())
+    monkeypatch.setattr(embed_stage, "_run_embedding_pipeline", _run)
+    monkeypatch.setattr(embed_stage, "AsyncSessionLocal", _Ctx)
+    stop = asyncio.Event()
+
+    await embed_stage.generate_embeddings()
+    await embed_stage.generate_embeddings(stop_event=stop)
+
+    assert calls == [{}, {"stop_event": stop}]

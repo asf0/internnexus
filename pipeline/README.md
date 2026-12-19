@@ -45,6 +45,9 @@ How a job stops being active:
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
    alone is not enough.
+   An ingest in which at least `sync.max_failed_board_ratio` (90%) of the boards it
+   attempted failed or came back incomplete is recorded as a *failed* run (an
+   outage, not a run), so it never counts as one of those completed runs.
    `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully

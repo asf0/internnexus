@@ -374,8 +374,10 @@ async def test_rejected_jobs_get_their_failure_count_incremented():
     increment_call = next(
         call for call in mock_db.execute.call_args_list if "classification_failures=(" in _sql(call.args[0])
     )
-    params = increment_call.args[0].compile().params
-    assert [1] in params.values()
+    stmt = increment_call.args[0]
+    params = stmt.compile().params
+    assert 1 in params.values()  # the rejected job's id; the accepted one (2) is not touched
+    assert 2 not in params.values()
 
 
 @pytest.mark.asyncio
@@ -698,3 +700,97 @@ async def test_ephemeral_embedder_failure_falls_back_to_llm():
         ephemeral_embedded_count=0,
     )
     assert llm_inputs_seen == [("Finance Analyst", long_desc)]
+
+
+def _hashed_rows():
+    return [
+        MagicMock(id=22, title="B", description_text="d2", posted_at=None, embedding_input_hash="hash-b"),
+        MagicMock(id=11, title="A", description_text="d1", posted_at=None, embedding_input_hash=None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_category_write_only_applies_to_the_text_version_that_was_classified():
+    mock_db = _db_returning(_hashed_rows())
+
+    await run_classify_step(
+        db=mock_db,
+        classifier=_FakeClassifier([("finance", "ok"), ("finance", "ok")]),
+        commit_batch_size=10,
+    )
+
+    update_call = next(c for c in mock_db.execute.call_args_list if "SET job_category" in _sql(c.args[0]))
+    sql = _sql(update_call.args[0])
+    assert "jobs.embedding_input_hash IS NOT DISTINCT FROM v.read_hash" in sql
+    # rows are written in id order so concurrent multi-row updates lock consistently
+    params = list(update_call.args[0].compile().params.values())
+    assert params.index(11) < params.index(22)
+    assert "hash-b" in params
+
+
+@pytest.mark.asyncio
+async def test_failure_counter_is_guarded_by_the_text_version_too():
+    mock_db = _db_returning(_hashed_rows())
+
+    await run_classify_step(
+        db=mock_db,
+        classifier=_FakeClassifier([(None, "no_mappable_token"), (None, "invalid_json_shape")]),
+        commit_batch_size=10,
+    )
+
+    call = next(c for c in mock_db.execute.call_args_list if "classification_failures=(" in _sql(c.args[0]))
+    sql = _sql(call.args[0])
+    assert "jobs.embedding_input_hash IS NOT DISTINCT FROM f.read_hash" in sql
+    assert "jobs.job_category IS NULL" in sql
+    params = list(call.args[0].compile().params.values())
+    assert params.index(11) < params.index(22)
+    assert "hash-b" in params
+
+
+@pytest.mark.asyncio
+async def test_stop_event_ends_the_sweep_at_the_next_batch_boundary():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=6)
+    groups = [MagicMock(), MagicMock(), MagicMock()]
+    groups[0].all = MagicMock(return_value=_rows(1, 2))
+    groups[1].all = MagicMock(return_value=_rows(3, 4))
+    groups[2].all = MagicMock(return_value=_rows(5, 6))
+    mock_db.execute.side_effect = [total, MagicMock(), *groups, *[MagicMock() for _ in range(4)]]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+    stop = asyncio.Event()
+
+    class _StoppingClassifier(_FakeClassifier):
+        async def classify_batch_with_reasons(self, inputs):
+            stop.set()  # ingest finished while the first group was classifying
+            return [("finance", "ok")] * len(inputs)
+
+    result = await run_classify_step(
+        db=mock_db, classifier=_StoppingClassifier([]), commit_batch_size=2, stop_event=stop
+    )
+
+    # The group already prefetched finishes; the third is never fetched.
+    assert result.processed_count == 4
+    assert mock_db.commit.call_count == 2
+    fetches = [c for c in mock_db.execute.call_args_list if "FROM jobs" in _sql(c.args[0]) and "LIMIT" in _sql(c.args[0])]
+    assert len(fetches) == 2
+
+
+@pytest.mark.asyncio
+async def test_without_a_stop_event_the_whole_backlog_is_processed():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=4)
+    first, second = MagicMock(), MagicMock()
+    first.all = MagicMock(return_value=_rows(1, 2))
+    second.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [total, MagicMock(), first, second, MagicMock(), MagicMock()]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+
+    result = await run_classify_step(
+        db=mock_db, classifier=_FakeClassifier([("finance", "ok")] * 4), commit_batch_size=2
+    )
+
+    assert result.processed_count == 4
