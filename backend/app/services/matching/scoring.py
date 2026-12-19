@@ -7,6 +7,7 @@ defaults when unset.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -59,7 +60,12 @@ class ResumeSignals:
 def clamp_01(value: float | None) -> float:
     if value is None:
         return 0.0
-    return max(0.0, min(1.0, float(value)))
+    number = float(value)
+    # max(0.0, min(1.0, nan)) is 1.0, which ranked a NaN similarity (pgvector
+    # returns one for a zero-norm vector) as a perfect match.
+    if not math.isfinite(number):
+        return 0.0
+    return max(0.0, min(1.0, number))
 
 
 def tokenize(text: str, limit: int = 300) -> set[str]:

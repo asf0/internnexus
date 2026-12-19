@@ -30,6 +30,8 @@ class TestAuthService:
     def mock_account_repo(self):
         repo = AsyncMock()
         repo.get_by_provider_account_id.return_value = None
+        repo.get_oauth_providers.return_value = []
+        repo.get_by_provider.return_value = None
         return repo
 
     @pytest.fixture
@@ -43,6 +45,7 @@ class TestAuthService:
     def _user(**overrides):
         user = MagicMock(spec=User)
         user.id = uuid4()
+        user.is_deleted = False
         user.email = "ok@example.com"
         user.email_verified = True
         user.hashed_password = None
@@ -141,3 +144,62 @@ class TestAuthService:
 
         auth_service.session.delete.assert_awaited_once_with(authoritative_session)
         auth_service.session.commit.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_oauth_does_not_link_to_an_account_owned_by_another_provider(
+        self, auth_service, mock_session, mock_user_repo, mock_account_repo
+    ):
+        """A matching email alone used to link the new provider and sign the caller in."""
+        from fastapi import HTTPException
+
+        victim = self._user(email="a@corp.com")
+        mock_user_repo.get_by_email_ci.return_value = victim
+        mock_account_repo.get_oauth_providers.return_value = ["Github"]
+
+        with pytest.raises(HTTPException) as exc_info:
+            await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="attacker-sub", email="A@corp.com"
+            )
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["code"] == "account_exists_other_provider"
+        mock_account_repo.create_oauth_account.assert_not_awaited()
+        mock_session.add.assert_not_called()  # no session issued
+        mock_session.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_oauth_still_links_a_verified_account_that_has_no_provider(
+        self, auth_service, mock_user_repo, mock_account_repo
+    ):
+        user = self._user()
+        mock_user_repo.get_by_email_ci.return_value = user
+        mock_account_repo.get_oauth_providers.return_value = []
+        mock_account_repo.get_by_provider.return_value = None
+
+        with patch("app.services.users.auth_service.create_access_token", return_value="tok"):
+            _, token = await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub1", email="ok@example.com"
+            )
+
+        assert token == "tok"
+        mock_account_repo.create_oauth_account.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_oauth_rejects_a_deactivated_user(
+        self, auth_service, mock_session, mock_user_repo, mock_account_repo
+    ):
+        from fastapi import HTTPException
+
+        user = self._user(is_deleted=True)
+        mock_account_repo.get_by_provider_account_id.return_value = MagicMock(user_id=user.id)
+        mock_user_repo.get_by_id.return_value = user
+
+        with pytest.raises(HTTPException) as exc_info:
+            await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub1", email="ok@example.com"
+            )
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail["code"] == "account_deactivated"
+        mock_session.add.assert_not_called()
+        mock_session.commit.assert_not_awaited()

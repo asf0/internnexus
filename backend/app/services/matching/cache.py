@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from typing import Any
 from uuid import UUID
 
 from app.schemas.matching import MatchResult
-from app.infra.cache.cache_service import CacheService, get_cache_service
+from app.infra.cache.cache_service import CacheService, get_match_cache_store
 from app.infra.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+# A user pages through one result set at a time; a few are kept so switching
+# the score threshold back and forth stays served from cache.
+MAX_SESSIONS_PER_USER = 3
 
 
 def _scoring_fingerprint() -> str:
@@ -34,6 +39,20 @@ def _scoring_fingerprint() -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:12]
 
 
+_index_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _index_lock() -> asyncio.Lock:
+    """The session-index lock for the running event loop (a lock belongs to one loop)."""
+    loop = asyncio.get_running_loop()
+    lock = _index_locks.get(loop)
+    if lock is None:
+        for stale in [known for known in _index_locks if known.is_closed()]:
+            del _index_locks[stale]
+        lock = _index_locks[loop] = asyncio.Lock()
+    return lock
+
+
 class MatchCacheService:
     """Service for caching job match results.
 
@@ -54,16 +73,40 @@ class MatchCacheService:
     def _get_cache(self) -> CacheService:
         """Get or create the cache service instance."""
         if self._redis is None:
-            self._redis = get_cache_service()
+            self._redis = get_match_cache_store()
         return self._redis
 
     def _make_key(self, user_id: UUID, session_id: str) -> str:
         """Generate the Redis key for a user's match session."""
         return f"match:{user_id}:{session_id}"
 
+    def _make_index_key(self, user_id: UUID) -> str:
+        """Key of the per-user list of live session ids (newest last)."""
+        return f"match:index:{user_id}"
+
+    async def _register_session(self, user_id: UUID, session_id: str, ttl: int) -> None:
+        """Record a new session and drop the user's oldest ones beyond the cap.
+
+        One session is several MB. Without a cap a single account could store
+        one per distinct ``min_score`` and exhaust the process memory.
+        """
+        redis = self._get_cache()
+        index_key = self._make_index_key(user_id)
+        # Read-modify-write: two matches for one user finishing together would
+        # otherwise both start from the same list and one session would drop
+        # out of the index, escaping the cap. (One process serves the API; with
+        # several, a lost update is still bounded by the session TTL.)
+        async with _index_lock():
+            existing = await redis.get(index_key)
+            session_ids = [sid for sid in existing if isinstance(sid, str)] if isinstance(existing, list) else []
+            session_ids = [sid for sid in session_ids if sid != session_id] + [session_id]
+            for stale_id in session_ids[:-MAX_SESSIONS_PER_USER]:
+                await redis.delete(self._make_key(user_id, stale_id))
+            await redis.set(index_key, session_ids[-MAX_SESSIONS_PER_USER:], ttl=ttl)
+
     def _make_resume_hash_key(self, user_id: UUID, resume_hash: str, min_score: float) -> str:
         """Generate key mapping a resume hash to the latest match session."""
-        score_bucket = f"{min_score:.3f}"
+        score_bucket = f"{min_score:.2f}"
         return f"match:resume:{user_id}:{score_bucket}:{_scoring_fingerprint()}:{resume_hash}"
 
     async def cache_matches(
@@ -94,6 +137,7 @@ class MatchCacheService:
             # Store in Redis with TTL using the public API
             result = await redis.set(key, matches_data, ttl=ttl)
             if result:
+                await self._register_session(user_id, session_id, ttl)
                 logger.debug(f"Cached {len(matches)} matches for user {user_id} session {session_id} (TTL: {ttl}s)")
             return result
         except (RuntimeError, TypeError, ValueError) as e:
@@ -244,6 +288,7 @@ class MatchCacheService:
         try:
             count += await redis.delete_pattern(f"match:{user_key}:*")
             count += await redis.delete_pattern(f"match:resume:{user_key}:*")
+            await redis.delete(self._make_index_key(user_id))
         except (RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"Failed to invalidate sessions for user {user_id}: {e}")
         if count:

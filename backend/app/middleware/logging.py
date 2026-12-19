@@ -10,6 +10,9 @@ from typing import Callable
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.infra.ip_pseudonym import pseudonymize_ip
+from app.infra.rate_limiter import get_real_client_ip
+
 logger = logging.getLogger("internnexus.access")
 
 EXCLUDED_PATHS = {"/health", "/docs", "/redoc", "/openapi.json"}
@@ -28,9 +31,11 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         if request.url.path in EXCLUDED_PATHS:
             return response
 
-        client_ip = request.headers.get(
-            "x-forwarded-for", request.client.host if request.client else "unknown"
-        )
+        # The same proxy-aware address the rate limiter uses (the raw
+        # X-Forwarded-For header is caller-controlled), stored as a keyed
+        # pseudonym: enough to follow one client through the log without
+        # keeping visitor addresses in container logs.
+        client_ip = get_real_client_ip(request)
 
         log_entry = {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -39,7 +44,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             "query_params": str(request.query_params) if request.query_params else None,
             "status_code": response.status_code,
             "duration_ms": duration_ms,
-            "client_ip": client_ip.split(",")[0].strip() if "," in client_ip else client_ip,
+            "client": pseudonymize_ip(client_ip, purpose="access-log:v1") if client_ip else None,
             "user_agent": request.headers.get("user-agent"),
         }
 

@@ -18,7 +18,8 @@ class TestUserService:
         """Create a mock async session."""
         session = AsyncMock()
         session.commit = AsyncMock()
-        session.execute = AsyncMock()
+        # execute() results are read synchronously (.scalars().all()).
+        session.execute = AsyncMock(return_value=MagicMock())
         return session
 
     @pytest.fixture
@@ -168,9 +169,11 @@ class TestUserService:
     ):
         await user_service.delete_account(mock_user)
 
-        deleted_tables = {
-            call.args[0].table.name for call in mock_session.execute.await_args_list
-        }
+        statements = [call.args[0] for call in mock_session.execute.await_args_list]
+        deleted_tables = {stmt.table.name for stmt in statements if stmt.is_delete}
+        unlinked_tables = {stmt.table.name for stmt in statements if stmt.is_update}
+        assert unlinked_tables == {"job_clicks", "mcp_invocations"}
+        assert "admins" in deleted_tables
         assert {
             "accounts",
             "sessions",
@@ -254,3 +257,19 @@ class TestUserService:
         assert mock_user.linkedin_url is None
         assert mock_user.portfolio_url is None
         assert mock_user.hashed_password is None
+
+    @pytest.mark.asyncio
+    async def test_delete_account_refuses_the_last_super_admin(self, user_service, mock_session, mock_user):
+        from app.services.users.admin_roles import LastSuperAdminError
+
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [mock_user.id]
+        mock_session.execute = AsyncMock(return_value=result)
+        mock_user.is_deleted = False
+
+        with pytest.raises(LastSuperAdminError):
+            await user_service.delete_account(mock_user)
+
+        assert mock_user.is_deleted is False
+        assert mock_user.email == "test@example.com"
+        mock_session.commit.assert_not_called()

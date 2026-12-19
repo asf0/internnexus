@@ -148,3 +148,64 @@ async def test_empty_match_list_is_stored_so_session_resolves():
 
     assert await service.validate_match_session(user_id, "empty-session") is True
     assert await service.get_paginated_matches(user_id, "empty-session") == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_user_keeps_only_the_newest_sessions() -> None:
+    from app.services.matching.cache import MAX_SESSIONS_PER_USER
+
+    store = FakeRedisService()
+    service = MatchCacheService(cache_service=store)  # type: ignore[arg-type]
+    user_id, other_user = uuid4(), uuid4()
+    await service.cache_matches(other_user, "theirs", [_match("x")])
+
+    session_ids = [f"session-{index}" for index in range(MAX_SESSIONS_PER_USER + 4)]
+    for session_id in session_ids:
+        assert await service.cache_matches(user_id, session_id, [_match(session_id)])
+
+    alive = [sid for sid in session_ids if await service.validate_match_session(user_id, sid)]
+    assert alive == session_ids[-MAX_SESSIONS_PER_USER:]
+    # Another user's session is untouched by this user's churn.
+    assert await service.validate_match_session(other_user, "theirs")
+
+
+@pytest.mark.asyncio
+async def test_resume_session_key_buckets_min_score_to_two_decimals() -> None:
+    service = MatchCacheService(cache_service=FakeRedisService())  # type: ignore[arg-type]
+    user_id = uuid4()
+
+    assert service._make_resume_hash_key(user_id, "h", 0.501) == service._make_resume_hash_key(user_id, "h", 0.5)
+    assert service._make_resume_hash_key(user_id, "h", 0.51) != service._make_resume_hash_key(user_id, "h", 0.5)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_session_registration_keeps_every_session_in_the_index() -> None:
+    """Two matches finishing together used to overwrite each other's index entry."""
+    import asyncio
+    from uuid import uuid4
+
+    from app.services.matching import cache as cache_module
+
+    class SlowStore:
+        def __init__(self) -> None:
+            self.data: dict[str, object] = {}
+
+        async def get(self, key: str) -> object:
+            value = self.data.get(key)
+            await asyncio.sleep(0.01)  # another registration runs in this gap without the lock
+            return value
+
+        async def set(self, key: str, value: object, ttl: int | None = None) -> None:
+            self.data[key] = value
+
+        async def delete(self, key: str) -> None:
+            self.data.pop(key, None)
+
+    store = SlowStore()
+    service = cache_module.MatchCacheService.__new__(cache_module.MatchCacheService)
+    service._get_cache = lambda: store  # type: ignore[method-assign]
+    user_id = uuid4()
+
+    await asyncio.gather(*(service._register_session(user_id, f"s{i}", 60) for i in range(3)))
+
+    assert sorted(store.data[service._make_index_key(user_id)]) == ["s0", "s1", "s2"]

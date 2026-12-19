@@ -20,7 +20,14 @@ from app.schemas.jobs import JobListResponse
 from app.infra.cache.cache_service import CacheService
 from app.models import Job
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
-from app.services.jobs.query_parser import ParsedSearch, SearchTerm, parse_search_query, split_pipe_values
+from app.services.jobs.query_parser import (
+    MAX_FILTER_LENGTH,
+    ParsedSearch,
+    SearchTerm,
+    escape_like,
+    parse_search_query,
+    split_pipe_values,
+)
 
 MAX_SEARCH_LENGTH = 100
 MAX_PAGINATION_OFFSET = 100_000
@@ -37,6 +44,10 @@ _FREE_TEXT_FIELDS = (
     "posted_within",
     "match_ids",
 )
+
+_PIPE_FILTER_FIELDS = ("company", "location", "category", "job_type", "work_mode", "posted_within")
+MAX_MATCH_IDS = 2000
+MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
 
 # Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
 _INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
@@ -71,6 +82,14 @@ class JobSearchParams:
             if value and "\x00" in value:
                 setattr(self, name, value.replace("\x00", ""))
         self.search = self.search[:MAX_SEARCH_LENGTH].strip() if self.search else None
+        # Bound the raw filter strings too: they feed cache keys as well as SQL,
+        # and every caller (REST, facets, MCP) builds its params through here.
+        for name in _PIPE_FILTER_FIELDS:
+            value = getattr(self, name)
+            if value and len(value) > MAX_FILTER_LENGTH:
+                setattr(self, name, value[:MAX_FILTER_LENGTH])
+        if self.match_ids and len(self.match_ids) > MAX_MATCH_IDS_LENGTH:
+            self.match_ids = self.match_ids[:MAX_MATCH_IDS_LENGTH]
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
 
 
@@ -222,7 +241,7 @@ class JobSearchService:
         if not match_ids:
             return []
         valid_ids = []
-        for raw_id in match_ids.split("|"):
+        for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
             raw_id = raw_id.strip()
             if raw_id:
                 try:
@@ -353,9 +372,9 @@ class JobSearchService:
         for loc in locations:
             conditions.append(
                 or_(
-                    Job.location.ilike(f"%{loc}%"),
-                    Job.city.ilike(f"%{loc}%"),
-                    Job.state.ilike(f"%{loc}%"),
+                    Job.location.ilike(f"%{escape_like(loc)}%", escape="\\"),
+                    Job.city.ilike(f"%{escape_like(loc)}%", escape="\\"),
+                    Job.state.ilike(f"%{escape_like(loc)}%", escape="\\"),
                     Job.country == loc,
                 )
             )

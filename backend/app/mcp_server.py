@@ -20,6 +20,7 @@ from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
@@ -30,17 +31,19 @@ from starlette.responses import JSONResponse
 from app.infra import db as db_runtime
 from app.infra.cache.cache_service import get_redis
 from app.infra.config import get_settings
+from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
 from app.models import Job, User
 from app.schemas.jobs import JobListResponse, JobSummaryResponse
 from app.repositories.job import JobRepository
-from app.services.jobs.search import JobSearchParams, JobSearchService
+from app.services.jobs.search import MAX_PAGINATION_OFFSET, JobSearchParams, JobSearchService
 from app.services.mcp.api_key import MCPApiKeyService
 from app.services.maintenance import MaintenanceModeError, get_cached_status
 from app.services.mcp.analytics import record_mcp_invocation
-from app.services.users.user_job import JobNotFoundError, UserJobService
+from app.services.users.user_job import ApplyLinkUnavailableError, JobNotFoundError, UserJobService
 
-_JOB_NOT_FOUND = "Job not found"
+_JOB_NOT_FOUND = "Job not found: no active job has this id. Use search_jobs to get current ids."
+_NO_APPLY_LINK = "This job has no usable application link."
 
 PUBLIC_URL = os.getenv("MCP_PUBLIC_URL", "http://localhost:8001")
 _public_url = urlparse(PUBLIC_URL)
@@ -50,6 +53,10 @@ _public_hostname = _public_url.hostname
 if _public_url.scheme != "https" and _public_url.hostname not in {"localhost", "127.0.0.1", "::1"}:
     raise RuntimeError("MCP_PUBLIC_URL must use HTTPS outside localhost")
 _stdio_secret = os.getenv("INTERNNEXUS_MCP_API_KEY")
+# Set by main() only for --transport stdio. The environment key stands in for
+# the caller there because the process serves exactly one local user; over
+# HTTP it would turn any request that failed authentication into that user.
+_stdio_transport = False
 _rate_windows: dict[UUID, deque[float]] = defaultdict(deque)
 _rate_lock = asyncio.Lock()
 logger = logging.getLogger(__name__)
@@ -134,6 +141,36 @@ class MCPAuthContext:
 _invocation_context: ContextVar[MCPAuthContext | None] = ContextVar("mcp_invocation_context", default=None)
 
 
+class _ClientVisibleError(ValueError):
+    """A failure whose message is written for the calling agent to read."""
+
+
+class _RateLimitExceeded(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("MCP rate limit exceeded; retry in one minute")
+
+
+def _maintenance_tool_error(exc: MaintenanceModeError) -> ToolError:
+    return ToolError(f"InternNexus is under maintenance and tools are paused. {exc} Do not retry right away.")
+
+
+def _client_error(exc: BaseException) -> ToolError | None:
+    """The error an agent should see for an anticipated failure, else None.
+
+    The SDK passes only ToolError text to the client; anything else is
+    reported as an opaque crash, which left agents retrying blindly through
+    maintenance windows, rate limits and bad job ids. Unanticipated errors
+    stay opaque on purpose: their text can carry internals.
+    """
+    if isinstance(exc, MaintenanceModeError):
+        return _maintenance_tool_error(exc)
+    if isinstance(exc, PermissionError):
+        return ToolError("Authentication failed: the InternNexus MCP API key is missing, expired or revoked.")
+    if isinstance(exc, (_RateLimitExceeded, _ClientVisibleError)):
+        return ToolError(str(exc))
+    return None
+
+
 async def _current_context() -> MCPAuthContext:
     existing = _invocation_context.get()
     if existing is not None:
@@ -147,13 +184,12 @@ async def _current_context() -> MCPAuthContext:
         async with db_runtime.AsyncSessionLocal() as session:
             user = await session.get(User, user_id)
             if user is not None and not user.is_deleted:
-                await _enforce_rate_limit(user.id)
                 return MCPAuthContext(user=user, key_id=UUID(str(key_id_raw)))
-    if _stdio_secret:
+        raise PermissionError("Authentication required")
+    if _stdio_transport and _stdio_secret:
         async with db_runtime.AsyncSessionLocal() as session:
             authenticated = await MCPApiKeyService(session).authenticate_principal(_stdio_secret)
             if authenticated is not None:
-                await _enforce_rate_limit(authenticated.user.id)
                 return MCPAuthContext(user=authenticated.user, key_id=authenticated.key_id)
     raise PermissionError("Authentication required")
 
@@ -193,7 +229,7 @@ async def _redis_rate_limit_exceeded(user_id: UUID, limit: int) -> bool | None:
 async def _enforce_rate_limit(user_id: UUID, limit: int = 120) -> None:
     exceeded = await _redis_rate_limit_exceeded(user_id, limit)
     if exceeded is True:
-        raise RuntimeError("MCP rate limit exceeded; retry in one minute")
+        raise _RateLimitExceeded
     if exceeded is False:
         return
 
@@ -203,7 +239,7 @@ async def _enforce_rate_limit(user_id: UUID, limit: int = 120) -> None:
         while window and window[0] <= now - 60:
             window.popleft()
         if len(window) >= limit:
-            raise RuntimeError("MCP rate limit exceeded; retry in one minute")
+            raise _RateLimitExceeded
         window.append(now)
 
 
@@ -231,7 +267,10 @@ def _compact_job_dict(job: Job | JobSummaryResponse) -> dict:
 
 def _search_result_dict(result: JobListResponse) -> dict:
     total_pages = ceil(result.total / result.page_size) if result.total else 0
-    has_more = result.page < total_pages
+    # Search clamps the page to the deepest one it serves. Advertising a
+    # next_page beyond that sent agents round the same clamped page forever.
+    last_served_page = min(total_pages, MAX_PAGINATION_OFFSET // result.page_size + 1)
+    has_more = result.page < last_served_page
     return {
         "items": [_compact_job_dict(job) for job in result.items],
         "total": result.total,
@@ -256,8 +295,10 @@ def _error_category(exc: Exception) -> str:
         return "authentication_error"
     if isinstance(exc, ValueError):
         return "validation_error"
-    if isinstance(exc, RuntimeError) and "rate limit" in str(exc).lower():
+    if isinstance(exc, _RateLimitExceeded):
         return "rate_limit_error"
+    if isinstance(exc, MaintenanceModeError):
+        return "maintenance"
     if isinstance(exc, SQLAlchemyError):
         return "database_error"
     return "internal_error"
@@ -323,7 +364,8 @@ def tracked_tool(tool_name: str):
             # which may be mid-migration.
             maintenance = await get_cached_status()
             if maintenance.enabled:
-                raise MaintenanceModeError(maintenance.message)
+                maintenance_error = MaintenanceModeError(maintenance.message)
+                raise _maintenance_tool_error(maintenance_error) from maintenance_error
             started = time.perf_counter()
             context: MCPAuthContext | None = None
             token = None
@@ -336,6 +378,9 @@ def tracked_tool(tool_name: str):
             try:
                 context = await _current_context()
                 token = _invocation_context.set(context)
+                # After the caller is known, so a refused call is still
+                # attributed to its user and key in analytics.
+                await _enforce_rate_limit(context.user.id)
                 result = await func(*args, **kwargs)
                 success = True
                 result_count = _result_count(result)
@@ -343,6 +388,9 @@ def tracked_tool(tool_name: str):
             except Exception as exc:
                 error_category = _error_category(exc)
                 _log_tool_failure(tool_name, error_category, context, job_id)
+                client_error = _client_error(exc)
+                if client_error is not None:
+                    raise client_error from exc
                 raise
             finally:
                 duration_ms = max(0, round((time.perf_counter() - started) * 1000))
@@ -413,7 +461,7 @@ async def get_job(job_id: UUID) -> dict:
     async with db_runtime.AsyncSessionLocal() as session:
         job = await JobRepository(session).get_by_id(job_id)
         if job is None or job.is_active is not True:
-            raise ValueError(_JOB_NOT_FOUND)
+            raise _ClientVisibleError(_JOB_NOT_FOUND)
         return _job_detail_dict(job)
 
 
@@ -441,7 +489,7 @@ async def save_job(job_id: UUID) -> dict:
         try:
             created = await UserJobService(session).save(user.id, job_id)
         except JobNotFoundError as exc:
-            raise ValueError(_JOB_NOT_FOUND) from exc
+            raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
         return {"job_id": str(job_id), "saved": True, "created": created}
 
 
@@ -480,7 +528,9 @@ async def get_application_link(job_id: UUID) -> dict:
         try:
             apply_url = await service.get_application_link(user.id, job_id)
         except JobNotFoundError as exc:
-            raise ValueError(_JOB_NOT_FOUND) from exc
+            raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
+        except ApplyLinkUnavailableError as exc:
+            raise _ClientVisibleError(_NO_APPLY_LINK) from exc
         return {
             "job_id": str(job_id),
             "apply_url": apply_url,
@@ -499,7 +549,9 @@ async def apply_to_job(job_id: UUID) -> dict:
         try:
             apply_url, created = await service.apply_from_mcp(user.id, job_id)
         except JobNotFoundError as exc:
-            raise ValueError(_JOB_NOT_FOUND) from exc
+            raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
+        except ApplyLinkUnavailableError as exc:
+            raise _ClientVisibleError(_NO_APPLY_LINK) from exc
         return {
             "job_id": str(job_id),
             "marked_applied": True,
@@ -527,9 +579,12 @@ def main() -> None:
         default=os.getenv("MCP_TRANSPORT", "stdio"),
     )
     args = parser.parse_args()
+    quiet_http_client_logs()
     if args.transport == "stdio" and not _stdio_secret:
         parser.error("INTERNNEXUS_MCP_API_KEY is required for stdio transport")
     if args.transport == "stdio":
+        global _stdio_transport
+        _stdio_transport = True
         mcp.run(transport="stdio")
         return
     mcp.run(

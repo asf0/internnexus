@@ -11,6 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from internnexus_core.identity import fingerprint_for
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.admin import (
@@ -31,6 +32,7 @@ from .shared import _add_admin_audit_log, paginate
 from app.infra.commit import commit_or_500
 
 router = APIRouter()
+_DUPLICATE_JOB_DETAIL = "Job with this title, company, and URL already exists"
 _JOB_NOT_FOUND = "Job not found"
 _JOB_SORT_FIELDS = {"posted_at", "title", "company", "click_count", "last_seen"}
 
@@ -382,7 +384,7 @@ async def create_job(
     existing_job = existing_result.scalar_one_or_none()
 
     if existing_job:
-        raise HTTPException(status_code=400, detail="Job with this title, company, and URL already exists")
+        raise HTTPException(status_code=400, detail=_DUPLICATE_JOB_DETAIL)
 
     # Parse optional enum fields
     job_type = None
@@ -421,7 +423,13 @@ async def create_job(
         is_active=True,
     )
     db.add(new_job)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        # A concurrent create (or a pipeline insert) took the fingerprint
+        # between the check above and this insert.
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=_DUPLICATE_JOB_DETAIL) from exc
     new_job_id = new_job.id
     await _add_admin_audit_log(
         db,

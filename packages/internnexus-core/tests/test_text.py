@@ -71,3 +71,37 @@ def test_job_embedding_text_hash_changes_with_the_title():
     assert embedding_input_hash(job_embedding_text("Backend Engineer", same_description)) != embedding_input_hash(
         job_embedding_text("Data Engineer", same_description)
     )
+
+
+class TestStripTagsLinear:
+    """The tag stripper must match the old regex exactly and never go quadratic."""
+
+    def test_matches_reference_regex(self):
+        import random
+        import re
+
+        from internnexus_core.text import _strip_tags
+
+        rng = random.Random(7)
+        alphabet = "<>a b/\n"
+        for _ in range(3000):
+            sample = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+            assert _strip_tags(sample) == re.sub(r"<[^>]+>", " ", sample), repr(sample)
+
+    def test_unclosed_brackets_are_linear(self):
+        import time
+
+        started = time.perf_counter()
+        result = clean_text_for_embedding("<" * 1_000_000)
+        elapsed = time.perf_counter() - started
+
+        assert result == "<" * 6000
+        # The regex took minutes on this input; allow generous CI headroom.
+        assert elapsed < 2.0
+
+    def test_spaced_unclosed_brackets_are_linear(self):
+        import time
+
+        started = time.perf_counter()
+        clean_text_for_embedding("< word " * 150_000)
+        assert time.perf_counter() - started < 2.0

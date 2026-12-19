@@ -1,0 +1,85 @@
+"""The profile resume upload endpoint end to end (parser and provider stubbed at their edges)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import select
+
+from app.infra.config import get_settings
+from app.models import UserResume
+from app.services.users import resume as resume_service
+from tests.auth_helpers import oauth_sign_in
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def resume_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "resume_encryption_key", Fernet.generate_key().decode())
+
+
+async def _sign_in(client) -> tuple[dict[str, str], UUID]:
+    response = await oauth_sign_in(client, f"upload_{uuid4().hex[:8]}@example.com")
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}, UUID(response.json()["user"]["id"])
+
+
+def _embedder(vector: list[float]):
+    service = AsyncMock()
+    service.embed.return_value = vector
+    return patch("app.api.users.resume.QueryEmbeddingService", return_value=service)
+
+
+async def test_upload_then_replace_stores_one_encrypted_resume(client, db_session, resume_key) -> None:
+    headers, user_id = await _sign_in(client)
+    dim = UserResume.__table__.c.resume_embedding.type.dim
+
+    with _embedder([0.1] * dim):
+        first = await client.post(
+            "/users/me/resume", headers=headers, files={"file": ("cv.txt", b"Python developer intern", "text/plain")}
+        )
+        assert first.status_code == 200, first.text
+        second = await client.post(
+            "/users/me/resume", headers=headers, files={"file": ("cv2.txt", b"Rust developer intern", "text/plain")}
+        )
+        assert second.status_code == 200, second.text
+
+    db_session.expire_all()
+    rows = (await db_session.execute(select(UserResume).where(UserResume.user_id == user_id))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].file_name == "cv2.txt"
+    assert "Rust" not in rows[0].encrypted_resume_text
+    assert resume_service.decrypt_resume_text(rows[0].encrypted_resume_text) == "Rust developer intern"
+    assert second.json()["has_embedding"] is True
+
+
+async def test_busy_parser_returns_503_with_retry_after(client, resume_key, monkeypatch) -> None:
+    headers, _ = await _sign_in(client)
+
+    async def busy(_filename: str, _content: bytes) -> str:
+        raise resume_service.ResumeParserBusyError
+
+    monkeypatch.setattr("app.api.users.resume.extract_resume_text", busy)
+
+    response = await client.post(
+        "/users/me/resume", headers=headers, files={"file": ("cv.pdf", b"%PDF-1.4 x", "application/pdf")}
+    )
+
+    assert response.status_code == 503, response.text
+    assert response.headers["retry-after"] == "20"
+
+
+async def test_missing_encryption_key_is_a_503_not_a_crash(client, monkeypatch) -> None:
+    headers, _ = await _sign_in(client)
+    monkeypatch.setattr(get_settings(), "resume_encryption_key", "")
+
+    response = await client.post(
+        "/users/me/resume", headers=headers, files={"file": ("cv.txt", b"Python developer", "text/plain")}
+    )
+
+    assert response.status_code == 503, response.text
+    assert "RESUME_ENCRYPTION_KEY" not in response.text

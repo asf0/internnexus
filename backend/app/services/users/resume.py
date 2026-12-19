@@ -3,32 +3,44 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import io
 import logging
 import multiprocessing
 import re
 from queue import Empty
-from typing import BinaryIO
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastapi import HTTPException, UploadFile
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from app.infra.config import get_settings
+from app.services.users.pdf_extract import (
+    EXTRACTED_TEXT_TOO_LONG as _EXTRACTED_TEXT_TOO_LONG,
+    MAX_PDF_PAGES as _MAX_PDF_PAGES,
+    PDF_EXTRACTION_ERROR as _PDF_EXTRACTION_ERROR,
+    ResumeProcessingError,
+    checked_extracted_text as _checked_extracted_text,
+    decode_text_bytes as _decode_text_bytes,
+    extract_text_from_pdf,
+    pdf_parse_worker as _pdf_parse_worker,
+)
+
+__all__ = ["ResumeProcessingError", "extract_text_from_pdf"]
 
 _WHITESPACE_RE = re.compile(r"\s+")
 logger = logging.getLogger(__name__)
 
-# Resource limits for PDF parsing to prevent crafted-file exhaustion.
-_MAX_PDF_PAGES = 50
-_MAX_EXTRACTED_TEXT_LENGTH = 1_000_000  # 1MB of text
 _PDF_PARSE_TIMEOUT_SECONDS = 10.0
 _PDF_WORKER_SHUTDOWN_SECONDS = 1.0
+# One parser process at a time: with the child's memory ceiling this keeps the
+# worst case inside the container limit. Uploads are rare and take ~1 s.
+_MAX_CONCURRENT_PDF_PARSES = 1
+_PDF_SLOT_WAIT_SECONDS = 20.0
+_PDF_PARSER_BUSY = "The server is busy processing other resumes. Please try again in a moment."
+_pdf_slots: asyncio.Semaphore | None = None
 MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024
 _CANNOT_DECRYPT_EMPTY_RESUME_TEXT = "Cannot decrypt empty resume text"
 _FAILED_TO_DECRYPT_STORED_RESUME_TEXT = "Failed to decrypt stored resume text"
 _RESUME_TEXT_IS_EMPTY = "Resume text is empty"
-_EXTRACTED_TEXT_TOO_LONG = "Extracted text is too long"
 
 _SAFE_RESUME_PROCESSING_MESSAGES = {
     "Cannot encrypt empty resume text",
@@ -37,17 +49,13 @@ _SAFE_RESUME_PROCESSING_MESSAGES = {
     _RESUME_TEXT_IS_EMPTY,
     "Invalid PDF file header",
     "Only PDF and TXT files are accepted",
-    "PDF has too many pages (max 50)",
+    f"PDF has too many pages (max {_MAX_PDF_PAGES})",
     _EXTRACTED_TEXT_TOO_LONG,
     "PDF parsing timed out",
+    _PDF_PARSER_BUSY,
     "File too large (max 10MB)",
 }
-_PDF_EXTRACTION_ERROR = "Could not extract text from PDF. Please upload a text-based PDF or TXT file."
 _TEXT_DECODE_ERROR = "Failed to decode text file"
-
-
-class ResumeProcessingError(Exception):
-    """Raised when resume parsing or crypto operations fail."""
 
 
 RESUME_SCHEMA_ERROR_DETAIL = (
@@ -74,6 +82,20 @@ async def read_resume_upload(file: UploadFile) -> bytes:
     if len(content) > MAX_RESUME_FILE_BYTES:
         raise ResumeProcessingError("File too large (max 10MB)")
     return content
+
+
+class ResumeParserBusyError(ResumeProcessingError):
+    """No parser slot came free in time: the server's condition, not the file's."""
+
+    def __init__(self) -> None:
+        super().__init__(_PDF_PARSER_BUSY)
+
+
+def resume_rejection(error: ResumeProcessingError) -> HTTPException:
+    """The HTTP error for a resume that could not be processed, with a user-safe message."""
+    if isinstance(error, ResumeParserBusyError):
+        return HTTPException(status_code=503, detail=_PDF_PARSER_BUSY, headers={"Retry-After": "20"})
+    return HTTPException(status_code=400, detail=resume_processing_client_message(error))
 
 
 def resume_processing_client_message(error: ResumeProcessingError) -> str:
@@ -103,7 +125,26 @@ def _legacy_fernet() -> Fernet:
 
 
 def _decryption_fernet() -> MultiFernet:
-    return MultiFernet([_dedicated_fernet(), _legacy_fernet()])
+    """Every key a stored resume may be encrypted under, newest first.
+
+    Previous dedicated keys are included so that replacing
+    RESUME_ENCRYPTION_KEY does not orphan existing rows: without them a key
+    change made every stored resume undecryptable, with nothing left in the
+    configuration that could read it. The current key is optional here so a
+    deployment that has lost it can still read (and re-encrypt) older blobs.
+    """
+    settings = get_settings()
+    fernets: list[Fernet] = []
+    if settings.resume_encryption_key:
+        fernets.append(Fernet(settings.resume_encryption_key.encode()))
+    fernets.extend(Fernet(key.encode()) for key in settings.previous_resume_encryption_keys)
+    if settings.auth_secret:
+        # Never derive the legacy key from an empty secret: that key would be
+        # the same for every deployment.
+        fernets.append(_legacy_fernet())
+    if not fernets:
+        raise ResumeProcessingError("No resume decryption key is configured")
+    return MultiFernet(fernets)
 
 
 def encrypt_resume_text(plaintext: str) -> str:
@@ -145,101 +186,6 @@ def compute_hash(value: str | bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _decode_text_bytes(file_content: bytes) -> str:
-    return file_content.decode("utf-8", errors="ignore").strip()
-
-
-def _checked_extracted_text(text: str) -> str:
-    if len(text) > _MAX_EXTRACTED_TEXT_LENGTH:
-        raise ResumeProcessingError(_EXTRACTED_TEXT_TOO_LONG)
-    return text
-
-
-def _extract_with_pypdf(file_obj: BinaryIO, errors: list[str]) -> str | None:
-    try:
-        from pypdf import PdfReader
-
-        file_obj.seek(0)
-        reader = PdfReader(file_obj)
-        if len(reader.pages) > _MAX_PDF_PAGES:
-            raise ResumeProcessingError(f"PDF has too many pages (max {_MAX_PDF_PAGES})")
-        text_parts = [(page.extract_text() or "") for page in reader.pages]
-        text = "\n".join(text_parts).strip()
-        if text:
-            return _checked_extracted_text(text)
-    except ResumeProcessingError:
-        raise
-    except Exception as exc:  # noqa: BLE001  # any pypdf failure falls through to next parser
-        logger.debug("pypdf failed to extract resume text", exc_info=exc)
-        errors.append("pypdf parser failed")
-    return None
-
-
-def _extract_with_pdfminer(file_obj: BinaryIO, errors: list[str]) -> str | None:
-    try:
-        from pdfminer.high_level import extract_text as pdfminer_extract
-
-        file_obj.seek(0)
-        pdf_bytes = file_obj.read()
-        text = (pdfminer_extract(io.BytesIO(pdf_bytes), maxpages=_MAX_PDF_PAGES) or "").strip()
-        if text:
-            return _checked_extracted_text(text)
-    except ResumeProcessingError:
-        raise
-    except ImportError:
-        errors.append("pdfminer: not installed")
-    except Exception as exc:  # noqa: BLE001  # any pdfminer failure falls through to next parser
-        logger.debug("pdfminer failed to extract resume text", exc_info=exc)
-        errors.append("pdfminer parser failed")
-    return None
-
-
-def _extract_with_text_fallback(file_obj: BinaryIO, errors: list[str]) -> str | None:
-    try:
-        file_obj.seek(0)
-        content = file_obj.read()
-        if isinstance(content, bytes) and content.lstrip().startswith(b"%PDF"):
-            # Decoding raw PDF bytes yields object syntax, not resume text.
-            errors.append("no extractable text")
-            return None
-        if isinstance(content, bytes):
-            decoded = _decode_text_bytes(content)
-            printable = "".join(c for c in decoded if c.isprintable() or c in "\n\r\t ")
-            if len(printable.strip()) > 100:
-                return _checked_extracted_text(printable.strip())
-    except ResumeProcessingError:
-        raise
-    except Exception as exc:  # noqa: BLE001  # any text fallback failure is recorded for the final error
-        logger.debug("text fallback failed to extract resume text", exc_info=exc)
-        errors.append("text fallback failed")
-    return None
-
-
-def extract_text_from_pdf(file_obj: BinaryIO) -> str:
-    errors: list[str] = []
-
-    for extractor in (_extract_with_pypdf, _extract_with_pdfminer, _extract_with_text_fallback):
-        text = extractor(file_obj, errors)
-        if text:
-            return text
-
-    raise ResumeProcessingError(
-        "Could not extract text from PDF. " + ("; ".join(errors) if errors else "Unknown parser error")
-    )
-
-
-def _pdf_parse_worker(file_content: bytes, result_queue: multiprocessing.Queue) -> None:
-    try:
-        text = extract_text_from_pdf(io.BytesIO(file_content))
-    except ResumeProcessingError as exc:
-        result_queue.put(("resume_error", str(exc)))
-    except Exception:  # noqa: BLE001  # raw parser errors are intentionally hidden from clients
-        logger.exception("Unexpected PDF parser worker failure")
-        result_queue.put(("error", _PDF_EXTRACTION_ERROR))
-    else:
-        result_queue.put(("ok", text))
-
-
 def _terminate_worker(process) -> None:
     process.terminate()
     process.join(_PDF_WORKER_SHUTDOWN_SECONDS)
@@ -256,6 +202,30 @@ async def _extract_text_from_pdf_with_budget(file_content: bytes) -> str:
     joining first would deadlock on any resume over the pipe buffer size.
     ``spawn`` avoids forking a multi-threaded asyncio process.
     """
+    slots = _pdf_parse_slots()
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=_PDF_SLOT_WAIT_SECONDS)
+    except TimeoutError as exc:
+        raise ResumeParserBusyError from exc
+    try:
+        return await _run_pdf_worker(file_content)
+    finally:
+        slots.release()
+
+
+def _pdf_parse_slots() -> asyncio.Semaphore:
+    """Limit concurrent parser processes (created lazily, inside the running loop).
+
+    Each child is a separate Python process; an unbounded burst of uploads
+    could exhaust the container's memory before any single parse finished.
+    """
+    global _pdf_slots
+    if _pdf_slots is None:
+        _pdf_slots = asyncio.Semaphore(_MAX_CONCURRENT_PDF_PARSES)
+    return _pdf_slots
+
+
+async def _run_pdf_worker(file_content: bytes) -> str:
     context = multiprocessing.get_context("spawn")
     result_queue = context.Queue(maxsize=1)
     process = context.Process(target=_pdf_parse_worker, args=(file_content, result_queue))

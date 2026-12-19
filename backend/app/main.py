@@ -26,12 +26,14 @@ from app.middleware.security import SecurityHeadersMiddleware
 from app.middleware.upload_limit import UploadSizeLimitMiddleware
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.errors import APIError
+from app.infra.http_client import quiet_http_client_logs
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     handlers=[logging.StreamHandler()],
 )
+quiet_http_client_logs()
 
 
 @asynccontextmanager
@@ -46,7 +48,23 @@ async def lifespan(app: FastAPI):
         await dispose_engines()
 
 
-app = FastAPI(title="InternNexus API", version="1.0.0", lifespan=lifespan)
+def create_app(*, enable_docs: bool) -> FastAPI:
+    """Build the bare application; the interactive docs and schema are opt-in."""
+    return FastAPI(
+        title="InternNexus API",
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
+    )
+
+
+# The setting itself is optional so the MCP server can run without the
+# secret; the API signs and verifies logins and must not start without it.
+get_settings().require_auth_secret()
+
+app = create_app(enable_docs=get_settings().enable_api_docs)
 
 app.state.limiter = limiter
 

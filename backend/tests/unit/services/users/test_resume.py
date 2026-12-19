@@ -27,7 +27,7 @@ from app.services.users.resume import (
 
 def test_resume_encryption_writes_with_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
     key = Fernet.generate_key()
-    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret="legacy-secret")
+    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret="legacy-secret", previous_resume_encryption_keys=[])
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
 
     ciphertext = encrypt_resume_text("resume text")
@@ -39,7 +39,9 @@ def test_resume_encryption_writes_with_dedicated_key(monkeypatch: pytest.MonkeyP
 def test_resume_decryption_retains_legacy_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     key = Fernet.generate_key()
     auth_secret = "legacy-secret"
-    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret=auth_secret)
+    settings = SimpleNamespace(
+        resume_encryption_key=key.decode(), auth_secret=auth_secret, previous_resume_encryption_keys=[]
+    )
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
     legacy_key = base64.urlsafe_b64encode(hashlib.sha256(auth_secret.encode()).digest())
     ciphertext = Fernet(legacy_key).encrypt(b"legacy resume").decode()
@@ -50,7 +52,7 @@ def test_resume_decryption_retains_legacy_fallback(monkeypatch: pytest.MonkeyPat
 
 
 def test_resume_encryption_requires_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = SimpleNamespace(resume_encryption_key="", auth_secret="legacy-secret")
+    settings = SimpleNamespace(resume_encryption_key="", auth_secret="legacy-secret", previous_resume_encryption_keys=[])
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
 
     with pytest.raises(ResumeProcessingError, match="RESUME_ENCRYPTION_KEY"):
@@ -258,3 +260,160 @@ async def test_pdf_parse_timeout_is_client_safe(monkeypatch: pytest.MonkeyPatch)
         await extract_resume_text("resume.pdf", b"%PDF fake content")
 
     assert resume_processing_client_message(exc_info.value) == "PDF parsing timed out"
+
+
+@pytest.fixture
+def fresh_pdf_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The semaphore binds to the first event loop that waits on it.
+    monkeypatch.setattr(resume_service, "_pdf_slots", None)
+
+
+@pytest.mark.asyncio
+async def test_pdf_parses_run_one_at_a_time(monkeypatch: pytest.MonkeyPatch, fresh_pdf_slots: None) -> None:
+    import asyncio
+
+    running = 0
+    peak = 0
+
+    async def _fake_worker(_content: bytes) -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return "text"
+
+    monkeypatch.setattr(resume_service, "_run_pdf_worker", _fake_worker)
+
+    results = await asyncio.gather(*(extract_resume_text("cv.pdf", b"%PDF x") for _ in range(6)))
+
+    assert results == ["text"] * 6
+    assert peak == 1
+
+
+@pytest.mark.asyncio
+async def test_pdf_parse_reports_busy_instead_of_queueing_forever(
+    monkeypatch: pytest.MonkeyPatch, fresh_pdf_slots: None
+) -> None:
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def _stuck_worker(_content: bytes) -> str:
+        await release.wait()
+        return "text"
+
+    monkeypatch.setattr(resume_service, "_run_pdf_worker", _stuck_worker)
+    monkeypatch.setattr(resume_service, "_PDF_SLOT_WAIT_SECONDS", 0.05)
+
+    first = asyncio.create_task(extract_resume_text("cv.pdf", b"%PDF x"))
+    await asyncio.sleep(0)
+    with pytest.raises(ResumeProcessingError) as exc_info:
+        await extract_resume_text("cv.pdf", b"%PDF x")
+    assert "busy" in resume_processing_client_message(exc_info.value)
+
+    release.set()
+    assert await first == "text"
+    # The slot was released: the next upload goes straight through.
+    assert await extract_resume_text("cv.pdf", b"%PDF x") == "text"
+
+
+def test_pdf_parser_child_imports_no_web_or_database_stack() -> None:
+    """The child is spawned per upload; importing the app stack cost ~120 MB each."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import app.services.users.pdf_extract as m; "
+        "heavy = [n for n in ('fastapi', 'sqlalchemy', 'pydantic', 'app.infra.config') if n in sys.modules]; "
+        "print(heavy); assert m.pdf_parse_worker.__module__ == 'app.services.users.pdf_extract'"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert result.stdout.strip() == "[]"
+    assert resume_service._pdf_parse_worker.__module__ == "app.services.users.pdf_extract"
+
+
+def test_pdf_parser_child_caps_its_address_space() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import resource; from app.services.users import pdf_extract as m; m._limit_worker_memory(); "
+        "print(resource.getrlimit(resource.RLIMIT_AS)[0] == m.PDF_WORKER_ADDRESS_SPACE_BYTES)\n"
+        "try:\n    bytearray(2 * m.PDF_WORKER_ADDRESS_SPACE_BYTES)\n    print('allocated')\n"
+        "except MemoryError:\n    print('refused')"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert result.stdout.split() == ["True", "refused"]
+
+
+def test_resume_survives_a_key_change_when_the_old_key_is_listed_as_previous(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_key, new_key = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    settings = SimpleNamespace(
+        resume_encryption_key=old_key, auth_secret="legacy-secret", previous_resume_encryption_keys=[]
+    )
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+    ciphertext = encrypt_resume_text("resume text")
+
+    # The key is replaced without keeping the old one: the documented procedure used to do this.
+    settings.resume_encryption_key = new_key
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(ciphertext)
+
+    settings.previous_resume_encryption_keys = [old_key]
+    assert decrypt_resume_text(ciphertext) == "resume text"
+    rotated = encrypt_resume_text(decrypt_resume_text(ciphertext))
+    assert decrypt_resume_text_dedicated(rotated) == "resume text"
+
+
+def test_legacy_blobs_decrypt_without_a_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth_secret = "legacy-secret"
+    settings = SimpleNamespace(resume_encryption_key="", auth_secret=auth_secret, previous_resume_encryption_keys=[])
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+    legacy_key = base64.urlsafe_b64encode(hashlib.sha256(auth_secret.encode()).digest())
+
+    assert decrypt_resume_text(Fernet(legacy_key).encrypt(b"legacy resume").decode()) == "legacy resume"
+
+
+def test_first_upload_race_is_a_conflict_not_a_server_error() -> None:
+    from sqlalchemy.exc import IntegrityError, OperationalError
+
+    from app.api.users.resume import _map_first_upload_commit_error
+
+    mapped = _map_first_upload_commit_error(IntegrityError("insert", {}, Exception("unique")))
+    assert mapped is not None and mapped.status_code == 409
+    assert _map_first_upload_commit_error(OperationalError("x", {}, Exception("down"))) is None
+
+
+def test_no_legacy_key_is_derived_from_an_empty_auth_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sha256("") would be the same "secret" key on every deployment."""
+    well_known = Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"").digest()))
+    forged = well_known.encrypt(b"forged").decode()
+    key = Fernet.generate_key().decode()
+    settings = SimpleNamespace(resume_encryption_key=key, auth_secret="", previous_resume_encryption_keys=[])
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(forged)
+    assert decrypt_resume_text(encrypt_resume_text("mine")) == "mine"
+
+    settings.resume_encryption_key = ""
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(forged)
+
+
+def test_busy_parser_is_a_retryable_503_not_a_bad_file() -> None:
+    from app.services.users.resume import ResumeParserBusyError, resume_rejection
+
+    busy = resume_rejection(ResumeParserBusyError())
+    assert busy.status_code == 503
+    assert busy.headers == {"Retry-After": "20"}
+    assert "busy" in busy.detail
+
+    bad_file = resume_rejection(ResumeProcessingError("Could not extract text from PDF. pypdf parser failed"))
+    assert bad_file.status_code == 400
+    assert "pypdf" not in bad_file.detail
