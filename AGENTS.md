@@ -217,6 +217,18 @@ cd frontend && pnpm run lint && pnpm test
   (no `--step`/`--resume`/`--fresh`/`--dry-run`/... flags) or by the continuous loop.
 - Keep secret usage in workflow files via `${{ secrets.* }}` and `${{ vars.* }}` only.
 
+### Migrate step and `MIGRATE_ALLOW_NEWER_SCHEMA`
+
+The `migrate` one-shot in `deploy/compose.prod.yml` exits 0 when Alembic fails with
+"Can't locate revision" (needed on rollback: the old image meets a newer schema). The
+same message on a forward deploy means no migration ran. `MIGRATE_ALLOW_NEWER_SCHEMA`
+controls it: `1` (default, current behavior) tolerates it and prints a
+`WARNING: NO MIGRATION WAS APPLIED` line to the migrate logs; `0` makes it fail the
+deploy. The root-owned deploy script is not in this repo, so the default stays `1`.
+Follow-up: change that script to pass `MIGRATE_ALLOW_NEWER_SCHEMA=1` (as a process
+environment variable, which wins over `--env-file`) only on the rollback path, then flip the
+default in the compose file to `0`.
+
 ## Environment and Security
 
 Primary runtime configuration is from repo root `.env` and service-specific env loading in code.
@@ -230,6 +242,59 @@ Minimum security expectations:
 - `AUTH_SECRET` must be strong (backend enforces minimum length).
 - OAuth provider credentials and resume encryption keys must never be logged or committed.
 - Avoid exposing backend tokens to client-side code paths.
+
+### Application database role
+
+In production `backend` and `mcp` (through `pgbouncer`) connect as `APP_DB_USER` /
+`APP_DB_PASSWORD`; `db`, `migrate` and `pipeline` keep the owner role
+(`POSTGRES_USER`). Both variables fall back to `POSTGRES_USER` / `POSTGRES_PASSWORD`
+when unset, so until the role below exists and the `.env` lines are added,
+nothing changes. Set both or neither.
+
+What the backend needs at runtime (checked by grepping `backend/app` and
+`packages/internnexus-core`): DML only (including `DELETE`, `SELECT ... FOR UPDATE`),
+`pg_advisory_xact_lock`, and `set_config('hnsw.*', ..., true)` (a user-settable
+pgvector GUC). No DDL, `CREATE EXTENSION`, `TRUNCATE`, `VACUUM` or session advisory
+locks. Migrations and the pipeline stay on the owner role. One-off CLIs
+(`app.maintenance`, `app.prune_analytics`, `app.rotate_resumes`) run through the
+`backend` service and therefore as the app role.
+
+One-time setup, as the owner on the VPS, from `/srv/internnexus`
+(`docker compose --env-file .env --env-file .deploy.env exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`);
+`<owner>` is the value of `POSTGRES_USER`, `<db>` of `POSTGRES_DB`, and pick a long random
+password (use hex or base64 characters so it needs no quoting in a `.env` file):
+
+```sql
+CREATE ROLE internnexus_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '<password>';
+GRANT CONNECT ON DATABASE <db> TO internnexus_app;
+GRANT USAGE ON SCHEMA public TO internnexus_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO internnexus_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO internnexus_app;
+-- Tables and sequences created by future migrations (run by <owner>):
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO internnexus_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO internnexus_app;
+REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM internnexus_app;
+-- 60s, not lower: the location facet and filtered count queries have reached
+-- 25-43 s in production (pg_stat_statements, Dec 2026) and would start failing.
+ALTER ROLE internnexus_app SET statement_timeout = '60s';
+```
+
+Then add to `/srv/internnexus/.env` and redeploy (or run
+`docker compose --env-file .env --env-file .deploy.env up -d backend mcp pgbouncer`):
+
+```
+APP_DB_USER=internnexus_app
+APP_DB_PASSWORD=<password>
+```
+
+Check right away: `/health` does not touch the database, so a wrong role or password
+still passes the deploy's `--wait`. Run
+`docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
+(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 60 s `statement_timeout` also applies to the
+one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
+owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 
 ### Maintenance Mode
 

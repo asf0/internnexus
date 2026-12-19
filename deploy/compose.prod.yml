@@ -49,8 +49,15 @@ x-ai-env: &ai-env
 # backend and mcp talk to Postgres through pgbouncer (transaction pooling).
 # migrate (DDL) and pipeline (session-level advisory lock) must connect to db
 # directly; see pipeline/runtime/sync_lock.py.
+#
+# They also run as the least-privileged application role (APP_DB_USER /
+# APP_DB_PASSWORD, see "Application database role" in AGENTS.md), not the
+# Postgres owner. Both fall back to POSTGRES_USER / POSTGRES_PASSWORD while the
+# role has not been created, so an unset APP_DB_* changes nothing.
 x-pooled-db-env: &pooled-db-env
   <<: [*db-env, *ai-env]
+  POSTGRES_USER: ${APP_DB_USER:-${POSTGRES_USER:?POSTGRES_USER is required}}
+  POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
   POSTGRES_HOST: pgbouncer
   POSTGRES_PORT: "6432"
 
@@ -134,7 +141,7 @@ services:
     image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
     restart: unless-stopped
     read_only: true
-    # The entrypoint writes pgbouncer.ini/userlist.txt from DATABASE_URL at start.
+    # The entrypoint writes pgbouncer.ini/userlist.txt from its DB_* variables at start.
     tmpfs:
       - /tmp
       - /etc/pgbouncer:uid=70,gid=70,mode=0750
@@ -142,7 +149,13 @@ services:
     security_opt: [no-new-privileges:true]
     networks: [data]
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # Separate variables instead of DATABASE_URL: the entrypoint would parse a
+      # password containing @ : / or a space out of the URL incorrectly.
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: ${APP_DB_USER:-${POSTGRES_USER:?POSTGRES_USER is required}}
+      DB_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
+      DB_NAME: ${POSTGRES_DB:?POSTGRES_DB is required}
       AUTH_TYPE: scram-sha-256
       LISTEN_PORT: "6432"
       POOL_MODE: transaction
@@ -172,13 +185,20 @@ services:
     image: ghcr.io/asf0/internnexus-backend:${TAG:?TAG is required}
     restart: "no"
     networks: [data]
+    # On rollback the previous image runs here against a schema that is
+    # already newer than its own head; Alembic then fails with "Can't locate
+    # revision". With MIGRATE_ALLOW_NEWER_SCHEMA=1 (the default, today's
+    # behavior) exactly that is treated as success (migrations are
+    # expand/contract, so older code runs on the newer schema) and a loud
+    # WARNING is printed; any other failure still fails. The same message also
+    # appears on a forward deploy whose migration files are missing from the
+    # image, where nothing was migrated, so the deploy script should pass
+    # MIGRATE_ALLOW_NEWER_SCHEMA=1 only when rolling back and the default here
+    # should then become 0. See "Migrate step" in AGENTS.md.
     environment:
       <<: [*db-env, *ai-env]
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
-    # On rollback the previous image runs here against a schema that is
-    # already newer than its own head; Alembic then fails with "Can't locate
-    # revision". Treat exactly that as success (migrations are expand/contract,
-    # so older code runs on the newer schema); any other failure still fails.
+      MIGRATE_ALLOW_NEWER_SCHEMA: ${MIGRATE_ALLOW_NEWER_SCHEMA:-1}
     command:
       - sh
       - -c
@@ -189,8 +209,11 @@ services:
           status=$$?
           printf '%s\n' "$$out" >&2
           if printf '%s' "$$out" | grep -q "Can't locate revision"; then
-            echo "Database schema is newer than this image (rollback); leaving it as is." >&2
-            exit 0
+            if [ "$${MIGRATE_ALLOW_NEWER_SCHEMA:-1}" = "1" ]; then
+              echo "!!!!!!!! WARNING: NO MIGRATION WAS APPLIED. The database schema is newer than this image or its migration files are missing (Alembic: Can't locate revision). Tolerated because MIGRATE_ALLOW_NEWER_SCHEMA=1; this is only correct when rolling back. !!!!!!!!" >&2
+              exit 0
+            fi
+            echo "ERROR: Alembic cannot locate the database's current revision and MIGRATE_ALLOW_NEWER_SCHEMA=0; failing." >&2
           fi
           exit "$$status"
         fi
@@ -212,6 +235,8 @@ services:
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
       RESUME_ENCRYPTION_KEY: ${RESUME_ENCRYPTION_KEY:?RESUME_ENCRYPTION_KEY is required}
+      # Optional comma-separated old Fernet keys, used only to decrypt.
+      RESUME_ENCRYPTION_KEYS_PREVIOUS: ${RESUME_ENCRYPTION_KEYS_PREVIOUS:-}
       IP_HASH_SECRET: ${IP_HASH_SECRET:-}
       GH_CLIENT_ID: ${GH_CLIENT_ID:-}
       GH_CLIENT_SECRET: ${GH_CLIENT_SECRET:-}
@@ -257,7 +282,8 @@ services:
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       DB_POOL_SIZE: ${MCP_DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${MCP_DB_MAX_OVERFLOW:-5}
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      # No AUTH_SECRET here on purpose: this internet-facing service never
+      # signs or verifies a login, so it does not hold the signing secret.
       REDIS_URL: ${REDIS_URL:-}
       MCP_HOST: 0.0.0.0
       MCP_PORT: "8001"
@@ -281,8 +307,9 @@ services:
     <<: *app
     image: ghcr.io/asf0/internnexus-frontend:${TAG:?TAG is required}
     # Not read_only: Next.js persists regenerated ISR pages (sitemaps, robots,
-    # revalidated job pages) under .next/server as well as .next/cache. The
-    # image runs as the unprivileged node user, which owns only /app.
+    # revalidated job pages) under .next/server/route-cache as well as
+    # .next/cache. The image runs as the unprivileged node user, which owns
+    # only those two directories; the application code is root-owned.
     read_only: false
     networks:
       edge:
@@ -297,7 +324,7 @@ services:
       BACKEND_URL: http://backend:8000
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:?MCP_PUBLIC_URL is required}
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
-      AUTH_URL: ${AUTH_URL:-}
+      AUTH_URL: ${AUTH_URL:?AUTH_URL is required}
       NEXTAUTH_URL: ${NEXTAUTH_URL:-}
       GH_CLIENT_ID: ${GH_CLIENT_ID:-}
       GH_CLIENT_SECRET: ${GH_CLIENT_SECRET:-}
@@ -340,6 +367,7 @@ services:
       CLASSIFICATION_LOCAL_ENABLED: ${CLASSIFICATION_LOCAL_ENABLED:-true}
       CLASSIFICATION_LOCAL_MODEL_PATH: ${CLASSIFICATION_LOCAL_MODEL_PATH:-}
       CLASSIFICATION_LOCAL_CONFIDENCE_THRESHOLD: ${CLASSIFICATION_LOCAL_CONFIDENCE_THRESHOLD:-}
+      # Source URLs: blank falls back to the pipeline's built-in default.
       GREENHOUSE_API_URL: ${GREENHOUSE_API_URL:-}
       LEVER_API_URL: ${LEVER_API_URL:-}
       ASHBY_API_URL: ${ASHBY_API_URL:-}

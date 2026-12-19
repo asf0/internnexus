@@ -129,7 +129,12 @@ services:
         cap_drop:
             - ALL
         environment:
-            DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+            # Separate variables: DATABASE_URL would mis-parse special characters in the password.
+            DB_HOST: db
+            DB_PORT: "5432"
+            DB_USER: ${POSTGRES_USER}
+            DB_PASSWORD: ${POSTGRES_PASSWORD}
+            DB_NAME: ${POSTGRES_DB}
             AUTH_TYPE: scram-sha-256
             LISTEN_PORT: "6432"
             POOL_MODE: transaction
