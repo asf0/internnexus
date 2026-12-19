@@ -31,6 +31,39 @@ def strip_control_chars(text: str | None) -> str | None:
     return _CONTROL_CHARS.sub("", text)
 
 
+def _strip_tags(text: str) -> str:
+    """Replace each ``<...>`` tag with a space, in linear time.
+
+    Equivalent to ``re.sub(r"<[^>]+>", " ", text)``, which is quadratic on
+    text holding many ``<`` and no ``>`` (every ``<`` rescans to the end):
+    a 1 MB resume of ``<`` characters blocked the event loop for minutes.
+    Output must stay byte-identical to that regex, because job embedding
+    hashes are computed from the cleaned text.
+    """
+    if "<" not in text:
+        return text
+    parts: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<", pos)
+        if start == -1:
+            break
+        end = text.find(">", start + 1)
+        if end == -1:
+            # No closing bracket anywhere ahead: nothing later can match either.
+            break
+        if end == start + 1:
+            # "<>" is not a tag (the regex needs at least one character inside).
+            parts.append(text[pos : start + 1])
+            pos = start + 1
+            continue
+        parts.append(text[pos:start])
+        parts.append(" ")
+        pos = end + 1
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def clean_text_for_embedding(
     text: str,
     max_chars_ascii: int = 6000,
@@ -54,7 +87,7 @@ def clean_text_for_embedding(
         return ""
 
     # Remove HTML tags
-    text = re.sub(r"<[^>]+>", " ", text)
+    text = _strip_tags(text)
     # Remove HTML entities
     text = re.sub(r"&[a-zA-Z]+;", " ", text)
     # Remove markdown code fence markers while keeping code content
