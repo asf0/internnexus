@@ -310,8 +310,9 @@ services:
     <<: *app
     image: ghcr.io/asf0/internnexus-frontend:${TAG:?TAG is required}
     # Not read_only: Next.js persists regenerated ISR pages (sitemaps, robots,
-    # revalidated job pages) under .next/server as well as .next/cache. The
-    # image runs as the unprivileged node user, which owns only /app.
+    # revalidated job pages) under .next/server/route-cache as well as
+    # .next/cache. The image runs as the unprivileged node user, which owns
+    # only those two directories; the application code is root-owned.
     read_only: false
     networks:
       edge:

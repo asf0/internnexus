@@ -59,17 +59,13 @@ COPY --from=base /app/.next/static ./.next/static
 COPY --from=base /app/public ./public
 
 # The only places Next.js writes at runtime (deploy/compose.prod.yml keeps the
-# root filesystem writable for this): the data/fetch/image cache, the route
-# handler cache, and generated ISR output (.html/.rsc/.meta) next to the
-# compiled pages in .next/server/app. Hand `node` just those directories (not
-# the files in them) so everything else stays read-only to it. Known limit: in
-# .next/server/app the compiled page modules share a directory with the ISR
-# output, so `node` could still replace those files; Next offers no separate
-# output directory for them (experimental.isrFlushToDisk=false would avoid the
-# disk writes entirely, but that is a frontend/next.config change).
+# root filesystem writable for this): .next/cache (fetch data cache, optimized
+# images) and .next/server/route-cache (regenerated ISR pages and route
+# handlers, e.g. robots.txt). The prerendered output shipped in
+# .next/server/app is only read. Verified by running the image: nothing else
+# is written.
 RUN mkdir -p .next/cache .next/server/route-cache \
-    && chown node:node .next/cache .next/server/route-cache \
-    && find .next/server/app -type d -exec chown node:node {} +
+    && chown node:node .next/cache .next/server/route-cache
 
 USER node
 
