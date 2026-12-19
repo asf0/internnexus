@@ -48,7 +48,19 @@ async def lifespan(app: FastAPI):
         await dispose_engines()
 
 
-app = FastAPI(title="InternNexus API", version="1.0.0", lifespan=lifespan)
+def create_app(*, enable_docs: bool) -> FastAPI:
+    """Build the bare application; the interactive docs and schema are opt-in."""
+    return FastAPI(
+        title="InternNexus API",
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
+    )
+
+
+app = create_app(enable_docs=get_settings().enable_api_docs)
 
 app.state.limiter = limiter
 

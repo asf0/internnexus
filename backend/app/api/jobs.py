@@ -29,6 +29,7 @@ from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
 from app.infra.cache.cache_service import CacheService, get_cache_service
 from app.infra.config import get_settings
+from app.infra.ip_pseudonym import pseudonymize_ip
 from app.infra.db import get_db
 from app.models import JobClick, SavedJob, User
 from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter
@@ -50,9 +51,7 @@ OptionalUserDependency = Annotated[User | None, Depends(get_optional_user)]
 
 def _hash_client_ip(client_ip: str) -> str:
     """Create a non-reversible, deployment-keyed pseudonym for click analytics."""
-    secret = get_settings().resolved_ip_hash_secret.encode("utf-8")
-    payload = f"job-click-ip:v1:{client_ip}".encode("utf-8")
-    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:16]
+    return pseudonymize_ip(client_ip, purpose="job-click-ip:v1")
 
 
 class ClickRequest(BaseModel):

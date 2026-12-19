@@ -377,3 +377,13 @@ def test_legacy_blobs_decrypt_without_a_dedicated_key(monkeypatch: pytest.Monkey
     legacy_key = base64.urlsafe_b64encode(hashlib.sha256(auth_secret.encode()).digest())
 
     assert decrypt_resume_text(Fernet(legacy_key).encrypt(b"legacy resume").decode()) == "legacy resume"
+
+
+def test_first_upload_race_is_a_conflict_not_a_server_error() -> None:
+    from sqlalchemy.exc import IntegrityError, OperationalError
+
+    from app.api.users.resume import _map_first_upload_commit_error
+
+    mapped = _map_first_upload_commit_error(IntegrityError("insert", {}, Exception("unique")))
+    assert mapped is not None and mapped.status_code == 409
+    assert _map_first_upload_commit_error(OperationalError("x", {}, Exception("down"))) is None

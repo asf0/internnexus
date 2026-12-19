@@ -191,3 +191,40 @@ async def test_hard_delete_audit_row_keeps_no_email(client, db_session) -> None:
     rows = [row for row in await _audit_rows(db_session, "user.hard_delete") if row.target_id == victim_id]
     assert len(rows) == 1
     assert email not in str(rows[0].metadata_)
+
+
+async def test_admin_job_create_losing_the_duplicate_race_is_a_400(client, db_session, monkeypatch) -> None:
+    headers, _ = await _sign_in(client, db_session, role=AdminRole.super_admin)
+    body = {
+        "title": "Intern",
+        "company": "Acme",
+        "location": "Remote",
+        "apply_url": f"https://example.com/apply/{uuid4().hex}",
+        "description_text": "d",
+    }
+    first = await client.post("/admin/jobs", headers=headers, json=body)
+    assert first.status_code in (200, 201), first.text
+
+    # The duplicate pre-check misses, as it does when two creates overlap.
+    real_execute = db_session.execute
+    missed = {"n": 0}
+
+    class _Empty:
+        def scalar_one_or_none(self) -> None:
+            return None
+
+    async def execute(statement, *args, **kwargs):
+        if missed["n"] == 0 and "jobs.fingerprint =" in str(statement):
+            missed["n"] += 1
+            return _Empty()
+        return await real_execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", execute)
+    second = await client.post("/admin/jobs", headers=headers, json=body)
+
+    assert missed["n"] == 1
+    assert second.status_code == 400, second.text
+    assert "already exists" in second.json()["detail"]
+    monkeypatch.undo()
+    # The session is still usable afterwards.
+    assert (await client.get("/admin/me", headers=headers)).status_code == 200

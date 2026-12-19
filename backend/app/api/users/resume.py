@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy import delete, select
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.users.dependencies import current_user_dependency
@@ -34,6 +34,16 @@ from app.services.users.resume import (
 from app.infra.commit import commit_or_500, rollback_or_500
 
 router = APIRouter()
+
+
+def _map_first_upload_commit_error(exc: SQLAlchemyError) -> HTTPException | None:
+    """Two first uploads at once race on the one-resume-per-user constraint."""
+    if isinstance(exc, IntegrityError):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Another resume upload for this account just finished. Please try again.",
+        )
+    return map_resume_schema_commit_error(exc)
 logger = logging.getLogger(__name__)
 
 
@@ -223,7 +233,7 @@ async def upload_resume_metadata(
         db,
         operation="create resume metadata",
         detail="Failed to create resume metadata",
-        error_mapper=map_resume_schema_commit_error,
+        error_mapper=_map_first_upload_commit_error,
     )
     try:
         await db.refresh(resume)

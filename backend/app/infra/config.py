@@ -65,6 +65,12 @@ class Settings(PostgresSettingsMixin):
     # run app.rotate_resumes --apply, then empty this again.
     resume_encryption_keys_previous: str = ""
 
+    # Serve /docs, /redoc and /openapi.json. Off by default: every backend
+    # route is reachable from the internet through the frontend's /api
+    # rewrite, and the schema lists the whole admin surface. Set
+    # ENABLE_API_DOCS=true for local development.
+    enable_api_docs: bool = False
+
     # Dedicated HMAC key for pseudonymizing client IPs in click analytics.
     # Falls back to auth_secret when unset so that rotating the JWT signing
     # secret does not break correlation of historical IP hashes.
