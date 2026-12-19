@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
@@ -51,7 +52,11 @@ _MATCH_SESSION_NOT_FOUND = "Match session not found or expired"
 
 def _clamp_match_params(min_score: float, page_size: int) -> tuple[float, int]:
     """Clamp user-supplied scoring/pagination params to supported ranges."""
-    return max(0.0, min(min_score, 1.0)), max(1, min(page_size, 100))
+    if not math.isfinite(min_score):
+        min_score = 0.5
+    # Two decimals is finer than the UI offers; an unrounded float made every
+    # distinct value a separate cache entry and a separate full ranking run.
+    return round(max(0.0, min(min_score, 1.0)), 2), max(1, min(page_size, 100))
 
 
 async def _filtered_session_matches(
