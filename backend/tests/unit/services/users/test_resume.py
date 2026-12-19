@@ -387,3 +387,20 @@ def test_first_upload_race_is_a_conflict_not_a_server_error() -> None:
     mapped = _map_first_upload_commit_error(IntegrityError("insert", {}, Exception("unique")))
     assert mapped is not None and mapped.status_code == 409
     assert _map_first_upload_commit_error(OperationalError("x", {}, Exception("down"))) is None
+
+
+def test_no_legacy_key_is_derived_from_an_empty_auth_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sha256("") would be the same "secret" key on every deployment."""
+    well_known = Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"").digest()))
+    forged = well_known.encrypt(b"forged").decode()
+    key = Fernet.generate_key().decode()
+    settings = SimpleNamespace(resume_encryption_key=key, auth_secret="", previous_resume_encryption_keys=[])
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(forged)
+    assert decrypt_resume_text(encrypt_resume_text("mine")) == "mine"
+
+    settings.resume_encryption_key = ""
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(forged)

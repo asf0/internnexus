@@ -124,7 +124,12 @@ def _decryption_fernet() -> MultiFernet:
     if settings.resume_encryption_key:
         fernets.append(Fernet(settings.resume_encryption_key.encode()))
     fernets.extend(Fernet(key.encode()) for key in settings.previous_resume_encryption_keys)
-    fernets.append(_legacy_fernet())
+    if settings.auth_secret:
+        # Never derive the legacy key from an empty secret: that key would be
+        # the same for every deployment.
+        fernets.append(_legacy_fernet())
+    if not fernets:
+        raise ResumeProcessingError("No resume decryption key is configured")
     return MultiFernet(fernets)
 
 

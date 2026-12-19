@@ -131,3 +131,18 @@ class TestAccessToken:
 
         # Assert
         assert decoded is None
+
+
+def test_tokens_are_never_signed_or_verified_with_an_empty_secret() -> None:
+    from types import SimpleNamespace
+
+    import pytest
+
+    from app.auth import jwt as jwt_module
+
+    settings = SimpleNamespace(auth_secret="", jwt_algorithm="HS256", jwt_expiration_hours=1)
+    with patch.object(jwt_module, "get_settings", return_value=settings):
+        with pytest.raises(RuntimeError, match="AUTH_SECRET"):
+            jwt_module.create_access_token(data={"sub": "u"}, jti="j")
+        with pytest.raises(RuntimeError, match="AUTH_SECRET"):
+            jwt_module.decode_access_token("x.y.z")

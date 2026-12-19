@@ -60,6 +60,10 @@ def create_app(*, enable_docs: bool) -> FastAPI:
     )
 
 
+# The setting itself is optional so the MCP server can run without the
+# secret; the API signs and verifies logins and must not start without it.
+get_settings().require_auth_secret()
+
 app = create_app(enable_docs=get_settings().enable_api_docs)
 
 app.state.limiter = limiter

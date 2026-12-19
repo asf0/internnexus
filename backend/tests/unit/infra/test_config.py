@@ -143,3 +143,17 @@ def test_previous_resume_keys_are_validated_and_split() -> None:
     assert Settings(**_settings_kwargs()).previous_resume_encryption_keys == []
     with pytest.raises(ValidationError, match="entry 2 is not a valid Fernet key"):
         Settings(**_settings_kwargs(resume_encryption_keys_previous=f"{first},not-a-key"))
+
+
+def test_auth_secret_may_be_absent_but_never_weak() -> None:
+    """The MCP server runs without it; the API checks for it at startup."""
+    settings = Settings(**_settings_kwargs(auth_secret=""))
+
+    with pytest.raises(RuntimeError, match="AUTH_SECRET is required"):
+        settings.require_auth_secret()
+    with pytest.raises(RuntimeError, match="IP_HASH_SECRET or AUTH_SECRET"):
+        _ = settings.resolved_ip_hash_secret
+    assert Settings(**_settings_kwargs(auth_secret="", ip_hash_secret="k" * 32)).resolved_ip_hash_secret == "k" * 32
+    with pytest.raises(ValidationError, match="at least 32 characters"):
+        Settings(**_settings_kwargs(auth_secret="short"))
+    assert Settings(**_settings_kwargs()).require_auth_secret() == "x" * 32

@@ -39,7 +39,7 @@ class Settings(PostgresSettingsMixin):
     )
 
     # Auth/JWT configuration
-    auth_secret: str
+    auth_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expiration_hours: int = 24
     app_name: str = "InternNexus API"
@@ -149,7 +149,11 @@ class Settings(PostgresSettingsMixin):
     @field_validator("auth_secret")
     @classmethod
     def validate_auth_secret_strength(cls, v: str) -> str:
-        if len(v) < 32:
+        # Empty is allowed here so processes that never sign or verify logins
+        # (the MCP server) can run without holding the secret. The API refuses
+        # to start without it (app.main), and every use goes through
+        # require_auth_secret / the checks next to each use.
+        if v and len(v) < 32:
             raise ValueError("auth_secret must be at least 32 characters for security")
         return v
 
@@ -208,7 +212,17 @@ class Settings(PostgresSettingsMixin):
     @property
     def resolved_ip_hash_secret(self) -> str:
         """HMAC key for IP pseudonymization; falls back to auth_secret when unset."""
-        return self.ip_hash_secret or self.auth_secret
+        secret = self.ip_hash_secret or self.auth_secret
+        if not secret:
+            # An empty HMAC key would make the pseudonyms trivially reversible.
+            raise RuntimeError("IP_HASH_SECRET or AUTH_SECRET must be set to pseudonymize client IPs")
+        return secret
+
+    def require_auth_secret(self) -> str:
+        """The login signing secret, or a startup-style error when it is not configured."""
+        if not self.auth_secret:
+            raise RuntimeError("AUTH_SECRET is required")
+        return self.auth_secret
 
     @model_validator(mode="after")
     def validate_match_weights_sum(self) -> "Settings":

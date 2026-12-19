@@ -28,6 +28,9 @@ class AuthenticatedMCPPrincipal:
     key_id: UUID
 
 
+LAST_USED_WRITE_INTERVAL = timedelta(minutes=1)
+
+
 class MCPApiKeyService:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -95,11 +98,17 @@ class MCPApiKeyService:
         if record.revoked_at is not None or expires_at <= now or user.is_deleted:
             return None
         key_id = record.id
-        record.last_used_at = now
-        await self.session.commit()
-        # AsyncSession expires ORM attributes on commit by default. Refresh the
-        # user before returning it because the MCP auth middleware reads user.id
-        # after this method completes; otherwise that synchronous attribute
-        # access attempts an async lazy load and raises MissingGreenlet.
-        await self.session.refresh(user)
+        last_used_at = record.last_used_at
+        if last_used_at is not None and last_used_at.tzinfo is None:
+            last_used_at = last_used_at.replace(tzinfo=timezone.utc)
+        # Every MCP request authenticates, so writing this each time meant a
+        # row update and commit per tool call. Minute resolution is plenty.
+        if last_used_at is None or now - last_used_at >= LAST_USED_WRITE_INTERVAL:
+            record.last_used_at = now
+            await self.session.commit()
+            # AsyncSession expires ORM attributes on commit by default. Refresh the
+            # user before returning it because the MCP auth middleware reads user.id
+            # after this method completes; otherwise that synchronous attribute
+            # access attempts an async lazy load and raises MissingGreenlet.
+            await self.session.refresh(user)
         return AuthenticatedMCPPrincipal(user=user, key_id=key_id)
