@@ -127,7 +127,34 @@ class AuthService:
             else:
                 by_account = True  # fresh user and account: nothing left to link
 
+        if user.is_deleted:
+            # Deactivated by an admin (or deleted). Issuing a session here made
+            # sign-in look successful and then fail on the first request.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "account_deactivated", "message": "This account has been deactivated."},
+            )
+
         if not by_account:
+            if user.email_verified and await self.account_repo.get_oauth_providers(user.id):
+                # The address belongs to an account created with another
+                # provider. An address reported by a provider proves control of
+                # it there and now, not ownership of whichever account holds it
+                # here: recycled work addresses and stale profiles made silent
+                # linking an account takeover. The user signs in the way they
+                # originally did. (A verified account with no provider at all,
+                # left over from password sign-in, has no other way in and is
+                # still linked below.)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "account_exists_other_provider",
+                        "message": (
+                            "An account with this email already exists. "
+                            "Sign in with the provider you used originally."
+                        ),
+                    },
+                )
             if not user.email_verified:
                 # The email is now proven by the OAuth provider. Anyone who
                 # pre-registered it with a password (unverified) must not keep

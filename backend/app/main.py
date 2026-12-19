@@ -26,12 +26,14 @@ from app.middleware.security import SecurityHeadersMiddleware
 from app.middleware.upload_limit import UploadSizeLimitMiddleware
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.errors import APIError
+from app.infra.http_client import quiet_http_client_logs
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     handlers=[logging.StreamHandler()],
 )
+quiet_http_client_logs()
 
 
 @asynccontextmanager

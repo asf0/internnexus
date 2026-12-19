@@ -30,6 +30,7 @@ from starlette.responses import JSONResponse
 from app.infra import db as db_runtime
 from app.infra.cache.cache_service import get_redis
 from app.infra.config import get_settings
+from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
 from app.models import Job, User
 from app.schemas.jobs import JobListResponse, JobSummaryResponse
@@ -527,6 +528,7 @@ def main() -> None:
         default=os.getenv("MCP_TRANSPORT", "stdio"),
     )
     args = parser.parse_args()
+    quiet_http_client_logs()
     if args.transport == "stdio" and not _stdio_secret:
         parser.error("INTERNNEXUS_MCP_API_KEY is required for stdio transport")
     if args.transport == "stdio":
