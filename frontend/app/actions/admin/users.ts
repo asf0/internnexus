@@ -7,6 +7,7 @@ import {
   UserClickSchema,
 } from '@/lib/schemas';
 import { fetchAdminEndpoint, fetchAdminText } from '@/lib/admin-api';
+import { isUuid } from '@/lib/utils';
 import type { AdminUser, PaginatedResponse, UserClick, UsersListParams } from './types';
 
 function buildUsersQueryParams(params: UsersListParams): URLSearchParams {
@@ -34,6 +35,7 @@ export async function fetchUsers(params: UsersListParams = {}) {
 }
 
 export async function fetchUser(userId: string) {
+  if (!isUuid(userId)) return { error: 'User not found' };
   return fetchAdminEndpoint<AdminUser>(
     `/admin/users/${userId}`,
     { cache: 'no-store' },
@@ -43,6 +45,7 @@ export async function fetchUser(userId: string) {
 }
 
 export async function grantAdmin(userId: string, role: 'admin' | 'super_admin', notes?: string) {
+  if (!isUuid(userId)) return { error: 'User not found' };
   return fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/grant-admin`,
     {
@@ -56,6 +59,7 @@ export async function grantAdmin(userId: string, role: 'admin' | 'super_admin', 
 }
 
 export async function revokeAdmin(userId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(userId)) return { success: false, error: 'User not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/revoke-admin`,
     { method: 'DELETE' },
@@ -69,6 +73,7 @@ export async function revokeAdmin(userId: string): Promise<{ success: boolean; e
 export async function deactivateUser(
   userId: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(userId)) return { success: false, error: 'User not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/deactivate`,
     { method: 'POST' },
@@ -82,6 +87,7 @@ export async function deactivateUser(
 export async function reactivateUser(
   userId: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(userId)) return { success: false, error: 'User not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/reactivate`,
     { method: 'POST' },
@@ -102,6 +108,7 @@ export async function fetchCurrentAdmin() {
 }
 
 export async function deleteUser(userId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(userId)) return { success: false, error: 'User not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/hard`,
     { method: 'DELETE' },
@@ -117,6 +124,7 @@ export async function getUserClicks(
   page?: number,
   pageSize?: number
 ): Promise<{ data?: PaginatedResponse<UserClick>; error?: string }> {
+  if (!isUuid(userId)) return { error: 'User not found' };
   const searchParams = new URLSearchParams();
   searchParams.set('page', String(page || 1));
   searchParams.set('page_size', String(pageSize || 20));
@@ -133,6 +141,7 @@ export async function updateUserNotes(
   userId: string,
   notes: string | null
 ): Promise<{ success?: boolean; error?: string }> {
+  if (!isUuid(userId)) return { error: 'User not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/users/${userId}/notes`,
     {

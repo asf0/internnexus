@@ -1,7 +1,8 @@
 'use server';
 
 import { AdminMcpKeySchema, PipelineCommandSchema } from '@/lib/schemas';
-import { fetchAdminEndpoint } from '@/lib/admin-api';
+import { fetchAdminEndpoint, type AdminResult } from '@/lib/admin-api';
+import { isUuid } from '@/lib/utils';
 import type { AdminMcpKey, PipelineCommand, PipelineTriggerRequest } from './types';
 
 /** Queue a pipeline command; the next pipeline process run claims it. */
@@ -19,7 +20,8 @@ export async function triggerPipelineRun(request: PipelineTriggerRequest) {
   );
 }
 
-export async function revokeMcpKey(keyId: string) {
+export async function revokeMcpKey(keyId: string): Promise<AdminResult<AdminMcpKey>> {
+  if (!isUuid(keyId)) return { error: 'Key not found' };
   return fetchAdminEndpoint<AdminMcpKey>(
     `/admin/mcp-keys/${encodeURIComponent(keyId)}/revoke`,
     { method: 'POST', cache: 'no-store' },

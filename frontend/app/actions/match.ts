@@ -8,6 +8,7 @@ import {
 } from '@/lib/api.server';
 import { getBackendToken } from '@/lib/auth.server';
 import { BACKEND_URL } from '@/lib/config';
+import { isUuid } from '@/lib/utils';
 import { MatchFacetsResponseSchema, MatchResponseSchema } from '@/lib/schemas';
 import type { MatchErrorCode, MatchFacetsResponse, MatchResponse } from '@/lib/types/job';
 
@@ -188,6 +189,9 @@ export async function fetchMatchPage(
   pageSize: number = 20,
   filters?: MatchFilters
 ): Promise<MatchResponse> {
+  if (!isUuid(sessionId)) {
+    return emptyMatch('Match session expired. Please upload your resume again.', 'match_expired');
+  }
   const params = buildMatchParams(filters, page, pageSize);
 
   try {
@@ -217,6 +221,7 @@ export async function fetchMatchFacets(
   sessionId: string,
   filters?: MatchFilters
 ): Promise<MatchFacetsResponse | null> {
+  if (!isUuid(sessionId)) return null;
   const params = buildMatchParams(filters);
 
   try {
