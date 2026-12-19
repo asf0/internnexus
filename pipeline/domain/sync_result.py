@@ -88,6 +88,11 @@ class IngestResult:
     # Wall-clock seconds from ingest start until each source finished streaming.
     source_timings: dict[str, float] = field(default_factory=dict)
 
+    @property
+    def incomplete_board_ratio(self) -> float:
+        """Share of the attempted boards that failed or came back incomplete (0.0 if none were attempted)."""
+        return self.boards_incomplete / self.boards_fetched if self.boards_fetched > 0 else 0.0
+
     @classmethod
     def empty(cls, sync_id: UUID) -> IngestResult:
         return cls(

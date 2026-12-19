@@ -1409,3 +1409,93 @@ async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(m
     assert isinstance(events["embed"], asyncio.Event)
     assert events["embed"] is events["classify"]
     assert events["embed"].is_set()  # set once ingest finished
+
+
+def _ingest_with_boards(fetched: int, incomplete: int) -> IngestResult:
+    return IngestResult(
+        sync_id=uuid4(),
+        total_fetched=0,
+        source_counts={"greenhouse": 0},
+        fetch_error_counts={"greenhouse": incomplete},
+        source_complete={"greenhouse": incomplete == 0},
+        boards_fetched=fetched,
+        boards_incomplete=incomplete,
+        boards_failed=incomplete,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fetched", "incomplete", "fails"),
+    [(10, 10, True), (10, 9, True), (10, 8, False), (10, 0, False), (0, 0, False)],
+)
+@pytest.mark.asyncio
+async def test_ingest_fails_the_run_when_nearly_every_board_failed(monkeypatch, fetched, incomplete, fails):
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    async def _fetch(**_kwargs):
+        return _ingest_with_boards(fetched, incomplete)
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fetch)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+    completed_steps = []
+    state = make_fake_state(on_step_complete=completed_steps.append)()
+    runner = PipelineRunner()
+    assert runner.config.sync.max_failed_board_ratio == 0.9
+
+    if fails:
+        with pytest.raises(steps_module.IngestMostlyFailedError, match="failed or were incomplete"):
+            await runner.step_ingest(state)
+        assert completed_steps == []
+    else:
+        await runner.step_ingest(state)
+        assert completed_steps == ["ingest"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_where_every_board_failed_is_recorded_failed_not_completed():
+    completed = []
+    fake_state = make_fake_state()()
+
+    async def _mark_completed(_results=None):
+        completed.append(True)
+
+    fake_state.mark_completed = _mark_completed
+
+    async def _no_incomplete_run():
+        return None
+
+    async def _ingest(*_a, **_k):
+        from pipeline.runtime.orchestrator.steps import IngestMostlyFailedError
+
+        raise IngestMostlyFailedError("every board failed")
+
+    runner = PipelineRunner(
+        state_manager_class=lambda run_id=None: fake_state,
+        get_incomplete_run_func=_no_incomplete_run,
+        sync_lock_factory=_no_sync_lock,
+    )
+    runner.step_ingest = _ingest
+
+    with pytest.raises(Exception, match="every board failed"):
+        await runner.run()
+
+    assert fake_state.failed_step == "ingest"
+    assert completed == []  # so it never counts towards sync.board_stale_runs
+
+
+def test_the_failed_board_ratio_is_configurable_and_validated():
+    from pydantic import ValidationError
+
+    from pipeline.infra.pipeline_config import SyncConfig
+
+    assert SyncConfig().max_failed_board_ratio == 0.9
+    assert SyncConfig(max_failed_board_ratio=1.0).max_failed_board_ratio == 1.0
+    for bad in (0, -0.1, 1.5):
+        with pytest.raises(ValidationError):
+            SyncConfig(max_failed_board_ratio=bad)
+
+
+def test_pipeline_yaml_sets_the_failed_board_ratio():
+    from pipeline.infra.pipeline_config import get_config
+
+    assert get_config().sync.max_failed_board_ratio == 0.9

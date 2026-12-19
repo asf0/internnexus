@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 AI_ENDPOINT_UNREACHABLE = "ai_endpoint_unreachable"
 
 
+class IngestMostlyFailedError(RuntimeError):
+    """Nearly every board attempted by an ingest failed: the run must not be recorded as completed."""
+
+
 def _ai_base_url(step_name: str) -> str:
     settings = get_settings()
     if step_name == "classify":
@@ -246,6 +250,17 @@ class StepsMixin(_Base):
                     await asyncio.gather(overlap_task, return_exceptions=True)
                 else:
                     await overlap_task
+
+        # Before the step is recorded as complete: a failed run does not count
+        # towards sync.board_stale_runs (only completed runs do), and a resume
+        # redoes ingest.
+        max_failed_ratio = self.config.sync.max_failed_board_ratio
+        if result.boards_fetched > 0 and result.incomplete_board_ratio >= max_failed_ratio:
+            raise IngestMostlyFailedError(
+                f"{result.boards_incomplete} of {result.boards_fetched} boards failed or were incomplete "
+                f"({result.incomplete_board_ratio:.0%}, limit sync.max_failed_board_ratio={max_failed_ratio:.0%}); "
+                "treating the run as failed (network or provider outage?)"
+            )
 
         logger.info(f"Step 'ingest' completed in {self.step_times[step_name]:.1f}s")
         _log_step_rate(step_name, self.step_times[step_name], result.total_fetched)
