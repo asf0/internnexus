@@ -18,7 +18,7 @@ from app.schemas.matching import MatchFacetsResponse, MatchResponse
 from app.infra.config import get_settings
 from app.auth.dependencies import get_current_user
 from app.infra.db import get_db
-from app.models import User, UserResume
+from app.models import SavedJob, User, UserResume
 from app.infra.rate_limiter import limiter, RATE_LIMITS
 from app.services.jobs.search import MAX_PAGINATION_OFFSET
 from app.services.matching.cache import MatchCacheService, get_match_cache_service
@@ -77,17 +77,31 @@ async def _filtered_session_matches(
     cache_service: MatchCacheService,
     user_id: UUID,
     session_id: str,
+    saved_job_ids: set[UUID] | None = None,
     **filters: str | None,
 ) -> list:
-    """Validate session ownership and return cached matches with filters applied."""
-    if not await cache_service.validate_match_session(user_id, session_id):
-        raise HTTPException(status_code=404, detail=_MATCH_SESSION_NOT_FOUND)
+    """Validate session ownership and return cached matches with filters applied.
 
+    ``saved_job_ids`` (when not None) restricts the result to those jobs
+    before any pagination, so totals and pages are those of the saved subset.
+    """
+    # One read: the session payload is several MB and parsing it twice (once
+    # to validate, once to load) doubled the cost of every page request.
     all_matches_data = await cache_service.get_all_matches(user_id, session_id)
     if all_matches_data is None:
         raise HTTPException(status_code=404, detail=_MATCH_SESSION_NOT_FOUND)
 
-    return filter_matches(match_results_from_cache(all_matches_data), **filters)
+    matches = match_results_from_cache(all_matches_data)
+    if saved_job_ids is not None:
+        matches = [match for match in matches if match.job_id in saved_job_ids]
+    return filter_matches(matches, **filters)
+
+
+async def _saved_job_id_filter(db: AsyncSession, user_id: UUID, saved_only: bool) -> set[UUID] | None:
+    if not saved_only:
+        return None
+    result = await db.execute(select(SavedJob.job_id).where(SavedJob.user_id == user_id))
+    return set(result.scalars().all())
 
 
 @router.post(
@@ -335,6 +349,7 @@ async def get_match_page(
     request: Request,
     session_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     cache_service: Annotated[MatchCacheService, Depends(get_match_cache_service)],
     page: Annotated[int, Query(ge=1, description='Page number')] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
@@ -345,6 +360,7 @@ async def get_match_page(
     job_type: Annotated[str | None, Query(description='Filter by job type')] = None,
     work_mode: Annotated[str | None, Query(description='Filter by work mode')] = None,
     posted_within: Annotated[str | None, Query(description='Filter by posting date (24h, 7d, 30d)')] = None,
+    saved_only: Annotated[bool, Query(description="Only the caller's saved jobs")] = False,
 ) -> MatchResponse:
     """Retrieve a specific page of cached match results with optional filters.
 
@@ -359,6 +375,7 @@ async def get_match_page(
         job_type: Optional job type filter
         work_mode: Optional work mode filter
         posted_within: Optional date filter (24h, 7d, 30d)
+        saved_only: Restrict to the caller's saved jobs before paginating
 
     Returns:
         MatchResponse with filtered and paginated matches
@@ -370,10 +387,12 @@ async def get_match_page(
     if (page - 1) * page_size > MAX_PAGINATION_OFFSET:
         raise HTTPException(status_code=422, detail=f"pagination offset must not exceed {MAX_PAGINATION_OFFSET}")
 
+    user_id = current_user.id
     filtered_matches = await _filtered_session_matches(
         cache_service,
-        current_user.id,
+        user_id,
         session_id,
+        saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
         search=search,
         company=company,
         location=location,
@@ -409,6 +428,7 @@ async def get_match_facets(
     request: Request,
     session_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     cache_service: Annotated[MatchCacheService, Depends(get_match_cache_service)],
     search: Annotated[str | None, Query(description='Search in title, company, description')] = None,
     company: Annotated[str | None, Query(description='Filter by company name')] = None,
@@ -417,6 +437,7 @@ async def get_match_facets(
     job_type: Annotated[str | None, Query(description='Filter by job type')] = None,
     work_mode: Annotated[str | None, Query(description='Filter by work mode')] = None,
     posted_within: Annotated[str | None, Query(description='Filter by posting date (24h, 7d, 30d)')] = None,
+    saved_only: Annotated[bool, Query(description="Only the caller's saved jobs")] = False,
 ) -> MatchFacetsResponse:
     """Get dynamic facets (filter options with counts) for cached match results.
 
@@ -439,10 +460,12 @@ async def get_match_facets(
     Raises:
         HTTPException 404: If session not found or expired
     """
+    user_id = current_user.id
     filtered_matches = await _filtered_session_matches(
         cache_service,
-        current_user.id,
+        user_id,
         session_id,
+        saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
         search=search,
         company=company,
         location=location,

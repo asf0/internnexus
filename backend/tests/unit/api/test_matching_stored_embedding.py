@@ -141,3 +141,53 @@ async def test_reembed_provider_failure_marks_the_reloaded_row(monkeypatch) -> N
     assert exc_info.value.status_code == 503
     assert reloaded.status == "error"
     assert db.events == ["rollback", "embed", "get", "commit"]
+
+
+def _cached_match(job_id, title: str) -> dict[str, object]:
+    from datetime import datetime, timezone
+
+    return {
+        "job_id": str(job_id),
+        "score": 0.8,
+        "match_percentage": 80.0,
+        "title": title,
+        "company": "Example",
+        "location": "Remote",
+        "apply_url": "https://example.com/apply",
+        "description_html": "<p>Description</p>",
+        "posted_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+class _SessionCache:
+    def __init__(self, data: list[dict[str, object]] | None) -> None:
+        self.data = data
+        self.reads = 0
+
+    async def get_all_matches(self, _user_id, _session_id):
+        self.reads += 1
+        return self.data
+
+
+@pytest.mark.asyncio
+async def test_saved_only_filters_the_whole_session_before_pagination() -> None:
+    ids = [uuid4() for _ in range(60)]
+    cache = _SessionCache([_cached_match(job_id, f"Job {index}") for index, job_id in enumerate(ids)])
+    saved = {ids[3], ids[45], ids[59]}  # two of them beyond the first page of 20
+
+    matches = await matching._filtered_session_matches(cache, uuid4(), "s", saved_job_ids=saved)  # type: ignore[arg-type]
+
+    assert [match.job_id for match in matches] == [ids[3], ids[45], ids[59]]
+    assert cache.reads == 1
+    everything = await matching._filtered_session_matches(cache, uuid4(), "s", saved_job_ids=None)  # type: ignore[arg-type]
+    assert len(everything) == 60
+    nothing = await matching._filtered_session_matches(cache, uuid4(), "s", saved_job_ids=set())  # type: ignore[arg-type]
+    assert nothing == []
+
+
+@pytest.mark.asyncio
+async def test_missing_session_is_404() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await matching._filtered_session_matches(_SessionCache(None), uuid4(), "gone")  # type: ignore[arg-type]
+
+    assert exc_info.value.status_code == 404

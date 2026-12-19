@@ -244,6 +244,13 @@ async def get_locations(
         "match_ids": params.match_ids or "",
         "saved_only": params.saved_only,
         "user_id": str(user.id) if (saved_only and user) else "",
+        # The saved set itself, not just whose it is: keyed on the user alone,
+        # saved-only counts stayed stale for the 15-minute TTL after a save.
+        "saved_ids": hashlib.sha256(
+            "|".join(sorted(str(job_id) for job_id in (saved_job_ids or []))).encode()
+        ).hexdigest()
+        if saved_only
+        else "",
     }
     cache_key = (
         "filters:v2:locations_hierarchy:"
