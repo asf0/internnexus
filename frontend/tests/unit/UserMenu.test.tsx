@@ -33,6 +33,35 @@ describe('UserMenu', () => {
     );
   });
 
+  it('opens sign-in with the refusal message after a refused sign-in', () => {
+    query.current = 'auth=error&reason=account_exists_other_provider';
+    render(<UserMenu user={null} />);
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(authModal).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialError:
+          'An account with this email already exists. Sign in with the provider you used originally.',
+      })
+    );
+  });
+
+  it('shows the deactivated-account message', () => {
+    query.current = 'auth=error&reason=account_deactivated';
+    render(<UserMenu user={null} />);
+
+    expect(authModal).toHaveBeenLastCalledWith(
+      expect.objectContaining({ initialError: 'This account has been deactivated.' })
+    );
+  });
+
+  it('never shows text taken from the URL', () => {
+    query.current = 'auth=error&reason=%3Cb%3Eevil%3C%2Fb%3E';
+    render(<UserMenu user={null} />);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('ignores an unsafe callbackUrl', () => {
     query.current = 'auth=required&callbackUrl=https%3A%2F%2Fevil.example';
     render(<UserMenu user={null} />);
