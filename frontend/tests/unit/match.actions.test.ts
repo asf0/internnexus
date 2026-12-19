@@ -8,9 +8,15 @@ vi.mock('@/lib/auth.server', () => ({
 
 import { headers } from 'next/headers';
 import { getBackendToken } from '@/lib/auth.server';
-import { matchResume, matchProfileResume, fetchMatchPage } from '@/app/actions/match';
+import {
+  matchResume,
+  matchProfileResume,
+  fetchMatchPage,
+  fetchMatchFacets,
+} from '@/app/actions/match';
 
 const mockedGetBackendToken = vi.mocked(getBackendToken);
+const SESSION_ID = '75079d3a-4ffb-4ffb-9340-8f74cdfe73bf';
 
 const validMatchResponse = {
   matches: [],
@@ -148,19 +154,38 @@ describe('match actions', () => {
     it('distinguishes 401 from an expired match session on page fetches', async () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
       stubFetch(new Response(JSON.stringify({ detail: 'nope' }), { status: 401 }));
-      expect((await fetchMatchPage('session-1')).code).toBe('unauthorized');
+      expect((await fetchMatchPage(SESSION_ID)).code).toBe('unauthorized');
 
       stubFetch(new Response(JSON.stringify({ detail: 'gone' }), { status: 404 }));
-      expect((await fetchMatchPage('session-1')).code).toBe('match_expired');
+      expect((await fetchMatchPage(SESSION_ID)).code).toBe('match_expired');
 
       stubFetch(new Response(JSON.stringify({ detail: 'boom' }), { status: 500 }));
-      expect((await fetchMatchPage('session-1')).code).toBeUndefined();
+      expect((await fetchMatchPage(SESSION_ID)).code).toBeUndefined();
     });
 
-    it('url-encodes the session id in the backend path', async () => {
+    it('rejects a non-UUID session id before building a backend path', async () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
-      await fetchMatchPage('a/b?c');
-      expect(vi.mocked(fetch).mock.calls[0]![0]).toContain('/match/a%2Fb%3Fc?');
+      stubFetch(new Response('{}', { status: 200 }));
+      for (const id of ['a/b?c', '..', '../../users/me']) {
+        expect((await fetchMatchPage(id)).code).toBe('match_expired');
+      }
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    });
+
+    it('forwards saved_only to the page and facets endpoints', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(new Response('{}', { status: 200 }));
+      await fetchMatchPage(SESSION_ID, 2, 20, { saved_only: 'true' });
+      await fetchMatchFacets(SESSION_ID, { saved_only: 'true' });
+      const urls = vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
+      expect(urls[0]).toContain('saved_only=true');
+      expect(urls[1]).toContain(`/match/${SESSION_ID}/facets?saved_only=true`);
+    });
+
+    it('puts a UUID session id in the backend path', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      await fetchMatchPage(SESSION_ID);
+      expect(vi.mocked(fetch).mock.calls[0]![0]).toContain(`/match/${SESSION_ID}?`);
     });
   });
 

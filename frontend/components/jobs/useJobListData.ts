@@ -35,6 +35,10 @@ export function useJobListData({
   const [clientJobs, setClientJobs] = useState<JobSummary[]>([]);
   const [isLoading, setIsLoading] = useState(matched);
   const [clientTotal, setClientTotal] = useState(0);
+  // False when a saved-only match page came back holding jobs that are not
+  // saved, i.e. a backend that ignores `saved_only`. Fixed at fetch time so a
+  // later unsave (which keeps the card until the next fetch) cannot flip it.
+  const [savedOnlyHonored, setSavedOnlyHonored] = useState(true);
   const [appendedJobs, setAppendedJobs] = useState<JobSummary[]>([]);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [lastLoadedPage, setLastLoadedPage] = useState(currentPage);
@@ -43,6 +47,11 @@ export function useJobListData({
   // Bumped whenever the filters change so a late load-more response for the
   // previous filters cannot be appended to the new list.
   const loadMoreGeneration = useRef(0);
+
+  // Read inside the matched fetch only to validate the response, never a
+  // dependency: saving or unsaving a job must not refetch the matched page.
+  const savedJobIdsRef = useRef(savedJobIds);
+  savedJobIdsRef.current = savedJobIds;
 
   const searchQuery = searchParams.get('search') || '';
   const company = searchParams.get('company') || '';
@@ -53,15 +62,21 @@ export function useJobListData({
   const postedWithin = searchParams.get('posted_within') || '';
   const savedOnly = searchParams.get('saved_only') === '1';
 
-  // Saved filtering is derived at render time (not inside the fetch effect), so
-  // saving a job never refetches the matched page.
-  const matchedJobs = savedOnly ? clientJobs.filter((job) => savedJobIds.has(job.id)) : clientJobs;
+  // Matched pages: the backend filters saved-only before paginating
+  // (`saved_only` on GET /match/{session_id}) and returns the matching total, so
+  // pagination covers every saved match. Only a backend that ignores the
+  // parameter (savedOnlyHonored === false) falls back to the old page-local
+  // filter and total.
+  const matchedLegacyFilter = savedOnly && !savedOnlyHonored;
+  const matchedJobs = matchedLegacyFilter
+    ? clientJobs.filter((job) => savedJobIds.has(job.id))
+    : clientJobs;
   const jobs = matched
     ? matchedJobs
     : [...(serverJobs || []), ...appendedJobs].filter(
         (job) => !savedOnly || savedJobIds.has(job.id)
       );
-  const matchedTotal = savedOnly ? matchedJobs.length : clientTotal;
+  const matchedTotal = matchedLegacyFilter ? matchedJobs.length : clientTotal;
   const total = matched ? matchedTotal : serverTotal || 0;
   const totalPagesComputed = matched
     ? Math.ceil(matchedTotal / DEFAULT_PAGE_SIZE)
@@ -96,6 +111,7 @@ export function useJobListData({
           job_type: jobType,
           work_mode: workMode,
           posted_within: postedWithin,
+          saved_only: savedOnly ? 'true' : undefined,
         });
 
         if (ignore) return;
@@ -124,6 +140,9 @@ export function useJobListData({
             posted_at: match.posted_at ?? null,
             is_active: true,
           }));
+          setSavedOnlyHonored(
+            !savedOnly || jobsFromMatches.every((job) => savedJobIdsRef.current.has(job.id))
+          );
           setClientJobs(jobsFromMatches);
           setClientTotal(data.total);
         }
@@ -153,6 +172,7 @@ export function useJobListData({
     jobType,
     workMode,
     postedWithin,
+    savedOnly,
     clearMatches,
   ]);
 

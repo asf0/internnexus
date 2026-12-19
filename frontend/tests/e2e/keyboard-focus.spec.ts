@@ -125,6 +125,6 @@ test.describe('representative keyboard and focus behavior', () => {
     await viewJob.focus();
     await expect(viewJob).toBeFocused();
     await viewJob.press('Enter');
-    await expect(page).toHaveURL(/\/admin\/jobs\/job-frontend-1$/);
+    await expect(page).toHaveURL(/\/admin\/jobs\/11111111-1111-4111-8111-111111111111$/);
   });
 });

@@ -243,7 +243,9 @@ export const config = {
      *   (/api/health) and internal routes (/api/internal/*): they must keep
      *   working during maintenance. Anchored to whole segments so a future
      *   /api/authors or /api/internal-x is still gated. The rest of /api is
-     *   gated here.
+     *   gated here: the two allowlisted backend rewrites in api-rewrites.mjs
+     *   (/api/jobs/:id, /api/maintenance) and, since every other /api path
+     *   404s, those 404s too (maintenance answers 503 first).
      */
     '/((?!_next/static|_next/image|favicon.ico|public/|api/auth(?:/|$)|api/health$|api/internal/).*)',
   ],

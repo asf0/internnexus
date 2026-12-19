@@ -5,6 +5,12 @@ import type { DefaultSession } from 'next-auth';
 import { SESSION_MAX_AGE_SECONDS, SESSION_UPDATE_AGE_SECONDS } from '@/lib/constants';
 import { BACKEND_URL as backendBaseUrl } from '@/lib/config';
 import { getClientForwardHeaders } from '@/lib/client-forward-headers';
+import {
+  SIGN_IN_ERROR_STATUS,
+  isSignInErrorCode,
+  signInErrorRedirectPath,
+  type SignInErrorCode,
+} from '@/lib/auth-errors';
 
 // Fail fast at runtime when the session secret is missing; without this
 // NextAuth only errors on the first sign-in attempt. `next build` runs
@@ -106,6 +112,27 @@ async function visitorHeaders(): Promise<Record<string, string>> {
   }
 }
 
+/** The backend refused the sign-in for a reason the visitor should be told about. */
+class SignInRefusedError extends Error {
+  constructor(readonly code: SignInErrorCode) {
+    super(`Sign-in refused: ${code}`);
+  }
+}
+
+/**
+ * The refusal code in a failed exchange, if the backend sent one we know. Only
+ * `detail.code` from an allowlist is read; no other backend text is used.
+ */
+async function readSignInRefusal(response: Response): Promise<SignInErrorCode | undefined> {
+  try {
+    const code = (await response.json())?.detail?.code;
+    if (isSignInErrorCode(code) && SIGN_IN_ERROR_STATUS[code] === response.status) return code;
+  } catch {
+    // Not JSON (or an older backend): fall through to the generic failure.
+  }
+  return undefined;
+}
+
 async function exchangeOAuthToken(
   account: OAuthAccount
 ): Promise<{ accessToken: string; userId: string }> {
@@ -120,6 +147,8 @@ async function exchangeOAuthToken(
   });
 
   if (!response.ok) {
+    const refusal = await readSignInRefusal(response.clone());
+    if (refusal) throw new SignInRefusedError(refusal);
     if (process.env.NODE_ENV !== 'production') {
       console.error('OAuth callback failed:', await response.text());
     }
@@ -130,9 +159,25 @@ async function exchangeOAuthToken(
   return { accessToken: data.access_token, userId: data.user.id };
 }
 
+type Exchange = Promise<{ accessToken: string; userId: string }>;
+
+// Auth.js passes the same `account` object to the signIn and jwt callbacks, so
+// the exchange done in signIn (to be able to refuse the sign-in with a
+// message) is reused by jwt instead of calling the backend twice.
+const exchanges = new WeakMap<object, Exchange>();
+
+function exchangeOnce(account: OAuthAccount): Exchange {
+  let exchange = exchanges.get(account);
+  if (!exchange) {
+    exchange = exchangeOAuthToken(account);
+    exchanges.set(account, exchange);
+  }
+  return exchange;
+}
+
 async function attachOAuthToken(token: AuthToken, account: OAuthAccount): Promise<void> {
   try {
-    const { accessToken, userId } = await exchangeOAuthToken(account);
+    const { accessToken, userId } = await exchangeOnce(account);
     token.backendToken = accessToken;
     token.id = userId;
   } catch (error) {
@@ -179,6 +224,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       : []),
   ],
   callbacks: {
+    /**
+     * Exchanges the provider token with the backend up front so a refusal the
+     * backend explains (account exists under another provider, account
+     * deactivated) sends the visitor back to the site with a clear message
+     * instead of Auth.js's generic error page. Any other failure is left for
+     * the jwt callback, which re-reads the same attempt and fails as before.
+     */
+    async signIn({ account }) {
+      if (account && (account.type === 'oauth' || account.type === 'oidc')) {
+        try {
+          await exchangeOnce(account);
+        } catch (error) {
+          if (error instanceof SignInRefusedError) return signInErrorRedirectPath(error.code);
+        }
+      }
+      return true;
+    },
     async jwt({ token, account, trigger, session }) {
       // Handle session update (after profile save)
       if (trigger === 'update' && session) {

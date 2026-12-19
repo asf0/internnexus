@@ -7,6 +7,11 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { isSafeInternalPath } from '@/lib/navigation';
+import {
+  SIGN_IN_ERROR_AUTH_PARAM,
+  SIGN_IN_ERROR_CODE_PARAM,
+  signInErrorMessage,
+} from '@/lib/auth-errors';
 
 const AuthModal = dynamic(() => import('@/components/auth/AuthModal'), { ssr: false });
 
@@ -21,11 +26,19 @@ interface UserMenuProps {
 
 export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
   // proxy.ts redirects protected pages to /?auth=required&callbackUrl=...
+  // A sign-in the backend refused comes back as /?auth=error&reason=<code>.
   const searchParams = useSearchParams();
-  const autoOpenAuthModal = searchParams.get('auth') === 'required';
+  const authParam = searchParams.get('auth');
+  const signInError =
+    authParam === SIGN_IN_ERROR_AUTH_PARAM
+      ? signInErrorMessage(searchParams.get(SIGN_IN_ERROR_CODE_PARAM))
+      : null;
+  const autoOpenAuthModal = authParam === 'required' || signInError !== null;
   const postAuthRedirectPath = searchParams.get('callbackUrl') ?? undefined;
   const [isOpen, setIsOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  // Only the auto-opened modal shows the refusal; reopening it by hand starts clean.
+  const [modalError, setModalError] = useState<string | undefined>(undefined);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const hasAutoOpened = useRef(false);
   const menuId = useId();
@@ -40,9 +53,10 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
     }
     if (!user && !hasAutoOpened.current) {
       hasAutoOpened.current = true;
+      setModalError(signInError ?? undefined);
       setIsAuthModalOpen(true);
     }
-  }, [user, autoOpenAuthModal]);
+  }, [user, autoOpenAuthModal, signInError]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -83,7 +97,11 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
         {isAuthModalOpen && (
           <AuthModal
             isOpen={isAuthModalOpen}
-            onClose={() => setIsAuthModalOpen(false)}
+            onClose={() => {
+              setIsAuthModalOpen(false);
+              setModalError(undefined);
+            }}
+            initialError={modalError}
             callbackUrl={
               isSafeInternalPath(postAuthRedirectPath) ? postAuthRedirectPath : undefined
             }

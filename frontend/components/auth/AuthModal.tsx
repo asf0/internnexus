@@ -10,6 +10,8 @@ interface AuthModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly callbackUrl?: string;
+  /** Shown when the modal opens, e.g. why the sign-in just attempted was refused. */
+  readonly initialError?: string;
 }
 
 async function loadOAuthProviders(): Promise<OAuthProviderName[]> {
@@ -19,7 +21,7 @@ async function loadOAuthProviders(): Promise<OAuthProviderName[]> {
   );
 }
 
-export default function AuthModal({ isOpen, onClose, callbackUrl }: AuthModalProps) {
+export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }: AuthModalProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oauthProviders, setOAuthProviders] = useReducer(
@@ -29,10 +31,10 @@ export default function AuthModal({ isOpen, onClose, callbackUrl }: AuthModalPro
 
   useEffect(() => {
     if (isOpen) {
-      setError(null);
+      setError(initialError ?? null);
       setIsLoading(false);
     }
-  }, [isOpen]);
+  }, [isOpen, initialError]);
 
   useEffect(() => {
     if (!isOpen) return;

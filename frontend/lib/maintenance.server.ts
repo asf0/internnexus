@@ -89,14 +89,13 @@ const EXEMPT_PREFIXES = [
 ];
 // Crawler-facing files must keep answering during maintenance: a 5xx
 // robots.txt makes Google stop crawling the whole site. Plus the OG image,
-// the web manifest, and the backend's readiness and status endpoints so
-// uptime checks keep working.
+// the web manifest, and the backend's public maintenance status (the only
+// backend path besides /api/jobs/:id that next.config.mjs proxies).
 const EXEMPT_EXACT = new Set([
   '/robots.txt',
   '/sitemap-index.xml',
   '/og',
   '/manifest.webmanifest',
-  '/api/ready',
   '/api/maintenance',
 ]);
 

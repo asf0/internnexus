@@ -148,6 +148,20 @@ export function useJobActions({
     [isAuthenticated, setPendingForJob]
   );
 
+  /**
+   * "Yes, I applied" on the confirm prompt. The prompt is cleared afterwards
+   * only if it still belongs to `jobId`: another job's prompt may have replaced
+   * it while the request was in flight, and that one must stay. In-flight state
+   * is the same pending set the card buttons use.
+   */
+  const confirmApplied = useCallback(
+    async (jobId: string) => {
+      await handleToggleApplied(jobId, true);
+      setPendingAppliedConfirmJobId((current) => (current === jobId ? null : current));
+    },
+    [handleToggleApplied]
+  );
+
   const promptAppliedConfirmation = useCallback((jobId: string) => {
     setPendingAppliedConfirmJobId(jobId);
   }, []);
@@ -238,6 +252,7 @@ export function useJobActions({
     setPendingAppliedConfirmJobId,
     handleToggleSave,
     handleToggleApplied,
+    confirmApplied,
     handleApply,
   };
 }

@@ -250,7 +250,6 @@ describe('proxy matcher', () => {
     '/api/authors',
     '/api/healthz',
     '/api/internal-stats',
-    '/api/ready',
   ])('gates %s', (url) => {
     expect(matches(url)).toBe(true);
   });
@@ -271,11 +270,9 @@ describe('proxy edge cases', () => {
     expect(response.headers.get('x-middleware-request-x-nonce')).toBeNull();
   });
 
-  it('keeps /api/ready and /api/maintenance reachable for uptime checks', async () => {
+  it('keeps /api/maintenance reachable while maintenance is on', async () => {
     getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
-    for (const path of ['/api/ready', '/api/maintenance']) {
-      expect((await run(path)).status).toBe(200);
-    }
+    expect((await run('/api/maintenance')).status).toBe(200);
   });
 
   it('does not touch a leftover preview cookie inside /admin', async () => {

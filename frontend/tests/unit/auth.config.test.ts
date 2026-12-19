@@ -172,4 +172,100 @@ describe('Auth.js configuration', () => {
       })
     );
   });
+
+  describe('refused sign-ins', () => {
+    const account = () => ({
+      type: 'oauth',
+      provider: 'github',
+      providerAccountId: 'p',
+      access_token: 'provider-token',
+    });
+    const refusal = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    it('sends a new-provider sign-in on an existing email back with an explanation', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          refusal(409, {
+            detail: { code: 'account_exists_other_provider', message: 'backend text' },
+          })
+        )
+      );
+      const config = mocks.nextAuth.mock.calls[0]![0];
+
+      await expect(config.callbacks.signIn({ account: account() })).resolves.toBe(
+        '/?auth=error&reason=account_exists_other_provider'
+      );
+    });
+
+    it('sends a deactivated account back with an explanation', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValue(
+            refusal(403, { detail: { code: 'account_deactivated', message: 'x' } })
+          )
+      );
+      const config = mocks.nextAuth.mock.calls[0]![0];
+
+      await expect(config.callbacks.signIn({ account: account() })).resolves.toBe(
+        '/?auth=error&reason=account_deactivated'
+      );
+    });
+
+    it.each([
+      ['an unknown code', 409, { detail: { code: 'something_else', message: 'secret' } }],
+      ['a known code with the wrong status', 500, { detail: { code: 'account_deactivated' } }],
+      ['a plain-string detail (current backend)', 403, { detail: 'Account is deactivated' }],
+      ['a non-JSON body', 502, null],
+    ])('does not surface %s', async (_name, status, body) => {
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValue(
+            body === null
+              ? new Response('<html>bad gateway</html>', { status })
+              : refusal(status, body)
+          )
+      );
+      const config = mocks.nextAuth.mock.calls[0]![0];
+      const sharedAccount = account();
+
+      await expect(config.callbacks.signIn({ account: sharedAccount })).resolves.toBe(true);
+      // jwt fails exactly as before, with no backend text, reusing the same attempt.
+      await expect(config.callbacks.jwt({ token: {}, account: sharedAccount })).rejects.toThrow(
+        'Unable to establish backend session'
+      );
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('exchanges only once when signIn and jwt see the same account', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(backendExchangeResponse()));
+      const config = mocks.nextAuth.mock.calls[0]![0];
+      const sharedAccount = account();
+
+      await expect(config.callbacks.signIn({ account: sharedAccount })).resolves.toBe(true);
+      const token = await config.callbacks.jwt({ token: {}, account: sharedAccount });
+
+      expect(token).toMatchObject({ backendToken: 'backend-token', id: 'user-1' });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets non-OAuth accounts through without calling the backend', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const config = mocks.nextAuth.mock.calls[0]![0];
+
+      await expect(
+        config.callbacks.signIn({ account: { type: 'credentials', provider: 'credentials' } })
+      ).resolves.toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });

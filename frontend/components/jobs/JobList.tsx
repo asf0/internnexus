@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { markApplied } from '@/app/actions/user';
 import Pagination from '@/components/ui/Pagination';
 import { Alert, Button, Toast } from '@/components/ui';
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants';
@@ -143,7 +142,6 @@ export default function JobList({
     setSaveAuthModalOpen,
     setPendingSaveJobId,
     setPendingSaveState,
-    setAppliedJobIds,
     setPendingAppliedConfirmJobId,
     setActionToast,
     handleLoadMore,
@@ -151,6 +149,7 @@ export default function JobList({
     handleClose,
     handleToggleSave,
     handleToggleApplied,
+    confirmApplied,
     handleApply,
     buildPageUrl,
   } = useJobList({
@@ -273,28 +272,8 @@ export default function JobList({
             <Button
               type="button"
               size="sm"
-              onClick={async () => {
-                const jobId = pendingAppliedConfirmJobId;
-                if (!jobId) {
-                  setPendingAppliedConfirmJobId(null);
-                  return;
-                }
-                const result = await markApplied(jobId);
-                if (result.success) {
-                  setAppliedJobIds((prev) => {
-                    const next = new Set(prev);
-                    next.add(jobId);
-                    return next;
-                  });
-                  setActionToast({ type: 'success', message: 'Job marked as applied.' });
-                } else {
-                  setActionToast({
-                    type: 'error',
-                    message: result.error || 'Unable to update this application. Please try again.',
-                  });
-                }
-                setPendingAppliedConfirmJobId(null);
-              }}
+              disabled={pendingAppliedJobIds.has(pendingAppliedConfirmJobId)}
+              onClick={() => confirmApplied(pendingAppliedConfirmJobId)}
             >
               Yes, I applied
             </Button>

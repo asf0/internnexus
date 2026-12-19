@@ -179,6 +179,25 @@ describe('isUuid', () => {
   });
 });
 
+describe('isIsoDate', () => {
+  it('accepts real YYYY-MM-DD dates only', async () => {
+    const { isIsoDate } = await import('@/lib/utils');
+    expect(isIsoDate('2024-02-29')).toBe(true);
+    expect(isIsoDate('2023-02-29')).toBe(false);
+    expect(isIsoDate('2024-13-01')).toBe(false);
+    expect(isIsoDate('2024-1-1')).toBe(false);
+    expect(isIsoDate('../users')).toBe(false);
+    expect(isIsoDate('2024-01-01/../x')).toBe(false);
+    expect(isIsoDate(undefined)).toBe(false);
+  });
+
+  it('admin-utils shares the single isUuid implementation', async () => {
+    const admin = await import('@/lib/admin-utils');
+    const utils = await import('@/lib/utils');
+    expect(admin.isUuid).toBe(utils.isUuid);
+  });
+});
+
 describe('formatRelativeDate', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
   const ago = (ms: number) => new Date(now - ms).toISOString();

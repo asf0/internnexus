@@ -7,7 +7,7 @@ const now = '2026-07-14T18:00:00.000Z';
 
 const jobs = [
   {
-    id: 'job-frontend-1',
+    id: '11111111-1111-4111-8111-111111111111',
     source: 'greenhouse',
     title: 'Frontend Engineering Intern',
     company: 'Northstar Labs',
@@ -25,7 +25,7 @@ const jobs = [
     is_active: true,
   },
   {
-    id: 'job-data-2',
+    id: '22222222-2222-4222-8222-222222222222',
     source: 'lever',
     title: 'Data Science Intern',
     company: 'Cedar Analytics',

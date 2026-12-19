@@ -171,9 +171,4 @@ export function formatDuration(startedAt: string, completedAt: string | null): s
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Job, user and audit target ids are UUIDs; anything else never reaches a backend path. */
-export function isUuid(value: string): boolean {
-  return UUID_PATTERN.test(value);
-}
+export { isUuid } from './utils';

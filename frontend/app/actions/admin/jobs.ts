@@ -8,6 +8,7 @@ import {
   PaginatedResponseSchema,
 } from '@/lib/schemas';
 import { fetchAdminEndpoint } from '@/lib/admin-api';
+import { isUuid } from '@/lib/utils';
 import type { AdminJob, CreateJobRequest, JobsListParams, PaginatedResponse } from './types';
 
 function buildJobsQueryParams(params: JobsListParams): URLSearchParams {
@@ -40,6 +41,7 @@ export async function fetchJobs(params: JobsListParams = {}) {
 }
 
 export async function fetchJob(jobId: string) {
+  if (!isUuid(jobId)) return { error: 'Job not found' };
   return fetchAdminEndpoint<AdminJob>(
     `/admin/jobs/${jobId}`,
     { cache: 'no-store' },
@@ -52,6 +54,7 @@ export async function updateJob(
   jobId: string,
   data: Record<string, unknown>
 ): Promise<{ data?: AdminJob; error?: string }> {
+  if (!isUuid(jobId)) return { error: 'Job not found' };
   return fetchAdminEndpoint<AdminJob>(
     `/admin/jobs/${jobId}`,
     {
@@ -65,6 +68,7 @@ export async function updateJob(
 }
 
 export async function deactivateJob(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/jobs/${jobId}`,
     { method: 'DELETE' },
@@ -91,6 +95,7 @@ export async function createJob(
 }
 
 export async function hardDeleteJob(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   const result = await fetchAdminEndpoint<unknown>(
     `/admin/jobs/${jobId}/hard`,
     { method: 'DELETE' },

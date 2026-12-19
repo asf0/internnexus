@@ -123,4 +123,114 @@ describe('useJobListData', () => {
     });
     expect(clearMatches).not.toHaveBeenCalled();
   });
+
+  describe('matched + saved only', () => {
+    const matchRow = (id: string) => ({
+      job_id: id,
+      title: id,
+      company: 'c',
+      location: 'l',
+      apply_url: 'https://e.com',
+    });
+    const page = (ids: string[], total: number) => ({
+      matches: ids.map(matchRow),
+      total,
+      session_id: 's',
+      page: 1,
+      page_size: 20,
+      total_pages: Math.ceil(total / 20),
+    });
+    const matchedProps = { ...base, matched: true, sessionId: 's' };
+
+    it('asks the backend for saved matches and uses its total for pagination', async () => {
+      mocks.params = new URLSearchParams('saved_only=1');
+      mocks.fetchMatchPage.mockResolvedValue(page(['a', 'b'], 45));
+
+      const { result } = renderHook(() =>
+        useJobListData({ ...matchedProps, savedJobIds: new Set(['a', 'b', 'c']) })
+      );
+
+      await waitFor(() => expect(result.current.jobs).toHaveLength(2));
+      expect(mocks.fetchMatchPage).toHaveBeenCalledWith(
+        's',
+        1,
+        20,
+        expect.objectContaining({ saved_only: 'true' })
+      );
+      expect(result.current.total).toBe(45);
+      expect(result.current.totalPagesComputed).toBe(3);
+    });
+
+    it('does not send saved_only when the toggle is off', async () => {
+      mocks.fetchMatchPage.mockResolvedValue(page(['a'], 1));
+
+      renderHook(() => useJobListData(matchedProps));
+
+      await waitFor(() => expect(mocks.fetchMatchPage).toHaveBeenCalled());
+      expect(mocks.fetchMatchPage.mock.calls[0]![3].saved_only).toBeUndefined();
+    });
+
+    it('refetches when the toggle changes', async () => {
+      mocks.fetchMatchPage.mockResolvedValue(page(['a'], 1));
+      const saved = new Set(['a']);
+      const { rerender } = renderHook(() =>
+        useJobListData({ ...matchedProps, savedJobIds: saved })
+      );
+      await waitFor(() => expect(mocks.fetchMatchPage).toHaveBeenCalledTimes(1));
+
+      mocks.params = new URLSearchParams('saved_only=1');
+      rerender();
+
+      await waitFor(() => expect(mocks.fetchMatchPage).toHaveBeenCalledTimes(2));
+      expect(mocks.fetchMatchPage.mock.calls[1]![3].saved_only).toBe('true');
+    });
+
+    it('does not refetch the matched page when a job is saved or unsaved', async () => {
+      mocks.fetchMatchPage.mockResolvedValue(page(['a', 'b'], 2));
+      let saved = new Set(['a']);
+      const { result, rerender } = renderHook(() =>
+        useJobListData({ ...matchedProps, savedJobIds: saved })
+      );
+      await waitFor(() => expect(result.current.jobs).toHaveLength(2));
+
+      saved = new Set(['a', 'b']);
+      rerender();
+      saved = new Set<string>();
+      rerender();
+
+      expect(mocks.fetchMatchPage).toHaveBeenCalledTimes(1);
+      expect(result.current.jobs).toHaveLength(2);
+    });
+
+    it('keeps a card and the server total after an unsave in saved-only mode', async () => {
+      mocks.params = new URLSearchParams('saved_only=1');
+      mocks.fetchMatchPage.mockResolvedValue(page(['a', 'b'], 45));
+      let saved = new Set(['a', 'b']);
+      const { result, rerender } = renderHook(() =>
+        useJobListData({ ...matchedProps, savedJobIds: saved })
+      );
+      await waitFor(() => expect(result.current.jobs).toHaveLength(2));
+
+      saved = new Set(['a']);
+      rerender();
+
+      expect(mocks.fetchMatchPage).toHaveBeenCalledTimes(1);
+      expect(result.current.total).toBe(45);
+    });
+
+    it('falls back to the page-local filter when the backend ignored saved_only', async () => {
+      mocks.params = new URLSearchParams('saved_only=1');
+      mocks.fetchMatchPage.mockResolvedValue(page(['a', 'b', 'c'], 45));
+
+      const { result } = renderHook(() =>
+        useJobListData({ ...matchedProps, savedJobIds: new Set(['b']) })
+      );
+
+      await waitFor(() =>
+        expect(result.current.jobs.map((j: { id: string }) => j.id)).toEqual(['b'])
+      );
+      expect(result.current.total).toBe(1);
+      expect(result.current.totalPagesComputed).toBe(1);
+    });
+  });
 });

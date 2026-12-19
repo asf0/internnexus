@@ -23,6 +23,7 @@ import type {
   UserProfile,
   UserResume,
 } from '@/lib/types/user';
+import { isUuid } from '@/lib/utils';
 import { userProfileSchema } from '@/lib/validation';
 import { z } from 'zod';
 
@@ -183,6 +184,7 @@ export async function fetchUnreadNotificationCount(): Promise<number> {
 export async function markNotificationRead(
   notificationId: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(notificationId)) return { success: false, error: 'Notification not found' };
   try {
     await backendFetch(`/users/me/notifications/${notificationId}/read`, { method: 'PATCH' });
     revalidatePath('/profile');
@@ -208,6 +210,7 @@ export async function markAllNotificationsRead(): Promise<{ success: boolean; er
 export async function deleteNotification(
   notificationId: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(notificationId)) return { success: false, error: 'Notification not found' };
   try {
     await backendFetch(`/users/me/notifications/${notificationId}`, { method: 'DELETE' });
     revalidatePath('/profile');
@@ -269,6 +272,7 @@ export async function fetchSavedJobs(): Promise<SavedJobRecord[]> {
 }
 
 export async function saveJob(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   try {
     await backendFetch(`/users/me/saved-jobs/${jobId}`, { method: 'POST' });
     revalidatePath('/profile');
@@ -280,6 +284,7 @@ export async function saveJob(jobId: string): Promise<{ success: boolean; error?
 }
 
 export async function unsaveJob(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   try {
     await backendFetch(`/users/me/saved-jobs/${jobId}`, { method: 'DELETE' });
     revalidatePath('/profile');
@@ -291,6 +296,7 @@ export async function unsaveJob(jobId: string): Promise<{ success: boolean; erro
 }
 
 export async function markApplied(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   try {
     await backendFetch(`/users/me/applied-jobs/${jobId}`, { method: 'POST' });
     revalidatePath('/profile');
@@ -302,6 +308,7 @@ export async function markApplied(jobId: string): Promise<{ success: boolean; er
 }
 
 export async function unmarkApplied(jobId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(jobId)) return { success: false, error: 'Job not found' };
   try {
     await backendFetch(`/users/me/applied-jobs/${jobId}`, { method: 'DELETE' });
     revalidatePath('/profile');
@@ -351,6 +358,7 @@ export async function createMCPApiKey(
 export async function revokeMCPApiKey(
   keyId: string
 ): Promise<{ success: boolean; error?: string }> {
+  if (!isUuid(keyId)) return { success: false, error: 'Key not found' };
   try {
     await backendFetch(`/users/me/mcp-keys/${keyId}`, { method: 'DELETE' });
     revalidatePath('/settings');
