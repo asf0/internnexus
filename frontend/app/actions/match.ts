@@ -22,6 +22,8 @@ type MatchFilters = {
   job_type?: string;
   work_mode?: string;
   posted_within?: string;
+  /** 'true' restricts matches to the signed-in user's saved jobs, before pagination. */
+  saved_only?: string;
 };
 
 const SESSION_EXPIRED_MESSAGE = 'Your session has expired. Please sign in again.';

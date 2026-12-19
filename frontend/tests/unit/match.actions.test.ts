@@ -8,7 +8,12 @@ vi.mock('@/lib/auth.server', () => ({
 
 import { headers } from 'next/headers';
 import { getBackendToken } from '@/lib/auth.server';
-import { matchResume, matchProfileResume, fetchMatchPage } from '@/app/actions/match';
+import {
+  matchResume,
+  matchProfileResume,
+  fetchMatchPage,
+  fetchMatchFacets,
+} from '@/app/actions/match';
 
 const mockedGetBackendToken = vi.mocked(getBackendToken);
 const SESSION_ID = '75079d3a-4ffb-4ffb-9340-8f74cdfe73bf';
@@ -165,6 +170,16 @@ describe('match actions', () => {
         expect((await fetchMatchPage(id)).code).toBe('match_expired');
       }
       expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    });
+
+    it('forwards saved_only to the page and facets endpoints', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(new Response('{}', { status: 200 }));
+      await fetchMatchPage(SESSION_ID, 2, 20, { saved_only: 'true' });
+      await fetchMatchFacets(SESSION_ID, { saved_only: 'true' });
+      const urls = vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
+      expect(urls[0]).toContain('saved_only=true');
+      expect(urls[1]).toContain(`/match/${SESSION_ID}/facets?saved_only=true`);
     });
 
     it('puts a UUID session id in the backend path', async () => {
