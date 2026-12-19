@@ -9,6 +9,9 @@ from pipeline.infra.paths import ENV_FILE
 
 
 _DEFAULT_URLS: dict[str, str] = {
+    "greenhouse_api_url": "https://boards-api.greenhouse.io/v1/boards",
+    "lever_api_url": "https://api.lever.co/v0/postings",
+    "ashby_api_url": "https://api.ashbyhq.com/posting-api/job-board",
     "lever_eu_api_url": "https://api.eu.lever.co/v0/postings",
     "recruitee_api_url": "https://{slug}.recruitee.com/api/offers",
     "workable_api_url": "https://apply.workable.com/api/v1/widget/accounts",
@@ -51,11 +54,11 @@ class Settings(PostgresSettingsMixin):
     classification_local_model_path: str | None = None
     classification_local_confidence_threshold: float | None = None
 
-    greenhouse_api_url: str
-    lever_api_url: str
-    # Sources added after the original three default to their public endpoints,
-    # so deployments need no new env vars. A blank value falls back to the
-    # default (see ``_blank_url_uses_default``).
+    # Every source defaults to its public endpoint, so deployments need no env
+    # var for it. A blank value (e.g. a `${X:-}` compose passthrough) falls back
+    # to the default (see ``_blank_url_uses_default``).
+    greenhouse_api_url: str = _DEFAULT_URLS["greenhouse_api_url"]
+    lever_api_url: str = _DEFAULT_URLS["lever_api_url"]
     # Lever's EU data centre serves a disjoint set of boards (jobs.eu.lever.co).
     lever_eu_api_url: str = _DEFAULT_URLS["lever_eu_api_url"]
     # Recruitee is per-company subdomain; ``{slug}`` is substituted.
@@ -63,9 +66,12 @@ class Settings(PostgresSettingsMixin):
     workable_api_url: str = _DEFAULT_URLS["workable_api_url"]
     rippling_api_url: str = _DEFAULT_URLS["rippling_api_url"]
     smartrecruiters_api_url: str = _DEFAULT_URLS["smartrecruiters_api_url"]
-    ashby_api_url: str
-    simplify_jobs_intern_url: str
-    simplify_jobs_new_grad_url: str
+    ashby_api_url: str = _DEFAULT_URLS["ashby_api_url"]
+    # Only the health check reads these (no adapter ingests Simplify lists), and
+    # there is no documented stable endpoint to default to, so blank means
+    # "not configured" and the check skips them.
+    simplify_jobs_intern_url: str = ""
+    simplify_jobs_new_grad_url: str = ""
 
     # Private frontend endpoint used after public job-detail writes commit.
     frontend_internal_url: str = ""
@@ -86,6 +92,11 @@ class Settings(PostgresSettingsMixin):
         if info.field_name == "recruitee_api_url" and "{slug}" not in url:
             raise ValueError("recruitee_api_url must contain {slug} (Recruitee boards are per-company subdomains)")
         return url
+
+    @field_validator("simplify_jobs_intern_url", "simplify_jobs_new_grad_url")
+    @classmethod
+    def _strip_optional_url(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("classification_disable_thinking", mode="before")
     @classmethod

@@ -61,3 +61,58 @@ def test_recruitee_default_is_a_slug_template() -> None:
 def test_recruitee_url_override_must_keep_slug_placeholder() -> None:
     with pytest.raises(ValueError, match="slug"):
         _settings(recruitee_api_url="https://acme.recruitee.com/api/offers")
+
+
+def _bare_settings(**overrides: object) -> Settings:
+    """Settings with none of the source URLs given, as on a deployment that sets none."""
+    values: dict[str, object] = {
+        "postgres_db": "test_db",
+        "postgres_user": "test",
+        "postgres_password": "test",
+        "postgres_host": "localhost",
+        "postgres_port": 5432,
+        "embedding_model": "qwen3-embedding-4b",
+        "openai_base_url": "http://localhost:8080/v1",
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)  # type: ignore[arg-type, call-arg]
+
+
+@pytest.fixture
+def _no_source_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("GREENHOUSE_API_URL", "LEVER_API_URL", "ASHBY_API_URL", "SIMPLIFY_JOBS_INTERN_URL", "SIMPLIFY_JOBS_NEW_GRAD_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+_ORIGINAL_THREE = {
+    "greenhouse_api_url": "https://boards-api.greenhouse.io/v1/boards",
+    "lever_api_url": "https://api.lever.co/v0/postings",
+    "ashby_api_url": "https://api.ashbyhq.com/posting-api/job-board",
+}
+
+
+@pytest.mark.usefixtures("_no_source_url_env")
+def test_the_original_three_sources_need_no_env_vars() -> None:
+    settings = _bare_settings()
+    for field, default in _ORIGINAL_THREE.items():
+        assert getattr(settings, field) == default
+        assert field in _DEFAULT_URLS
+
+
+@pytest.mark.usefixtures("_no_source_url_env")
+@pytest.mark.parametrize("field", sorted(_ORIGINAL_THREE))
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_original_source_url_falls_back_instead_of_requesting_a_bare_slug(field: str, blank: str) -> None:
+    assert getattr(_bare_settings(**{field: blank}), field) == _ORIGINAL_THREE[field]
+
+
+@pytest.mark.usefixtures("_no_source_url_env")
+def test_original_source_url_override_is_kept_without_a_trailing_slash() -> None:
+    assert _bare_settings(greenhouse_api_url="https://gh.example/boards/").greenhouse_api_url == "https://gh.example/boards"
+
+
+@pytest.mark.usefixtures("_no_source_url_env")
+def test_simplify_urls_are_optional_and_blank_means_unset() -> None:
+    assert _bare_settings().simplify_jobs_intern_url == ""
+    assert _bare_settings(simplify_jobs_new_grad_url="  ").simplify_jobs_new_grad_url == ""
+    assert _bare_settings(simplify_jobs_intern_url=" https://x.example/i ").simplify_jobs_intern_url == "https://x.example/i"

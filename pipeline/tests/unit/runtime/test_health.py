@@ -229,3 +229,42 @@ async def test_check_embedding_service_reports_an_unusable_key_without_echoing_i
     assert result.healthy is False
     assert "EMBEDDING_API_KEY" in result.message
     assert "sk-line" not in result.message
+
+
+async def test_job_api_check_skips_unconfigured_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[str] = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, url: str, **_kwargs: object):
+            requested.append(url)
+            return SimpleNamespace(status_code=200)
+
+    settings = SimpleNamespace(
+        greenhouse_api_url="http://gh",
+        lever_api_url="http://lever",
+        ashby_api_url="http://ashby",
+        lever_eu_api_url="http://lever-eu",
+        recruitee_api_url="http://{slug}.recruitee",
+        workable_api_url="http://workable",
+        rippling_api_url="http://rippling",
+        smartrecruiters_api_url="http://smartrecruiters",
+        simplify_jobs_intern_url="",
+        simplify_jobs_new_grad_url="http://s2",
+    )
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health.httpx, "AsyncClient", lambda **_kwargs: _Client())
+
+    result = await health.check_job_apis()
+
+    assert result.healthy is True
+    assert "" not in requested and "http://s2" in requested
+    assert set(result.details) == {
+        "greenhouse", "lever", "lever_eu", "ashby", "recruitee", "workable", "rippling", "smartrecruiters",
+        "simplify_new_grad",
+    }
