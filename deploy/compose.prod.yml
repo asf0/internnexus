@@ -282,11 +282,8 @@ services:
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       DB_POOL_SIZE: ${MCP_DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${MCP_DB_MAX_OVERFLOW:-5}
-      # TODO: remove. This internet-facing service never verifies a JWT; the
-      # secret is passed only because backend settings currently require
-      # auth_secret. Drop this line once the backend makes auth_secret optional
-      # for the MCP entrypoint.
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
+      # No AUTH_SECRET here on purpose: this internet-facing service never
+      # signs or verifies a login, so it does not hold the signing secret.
       REDIS_URL: ${REDIS_URL:-}
       MCP_HOST: 0.0.0.0
       MCP_PORT: "8001"
