@@ -374,8 +374,10 @@ async def test_rejected_jobs_get_their_failure_count_incremented():
     increment_call = next(
         call for call in mock_db.execute.call_args_list if "classification_failures=(" in _sql(call.args[0])
     )
-    params = increment_call.args[0].compile().params
-    assert [1] in params.values()
+    stmt = increment_call.args[0]
+    params = stmt.compile().params
+    assert 1 in params.values()  # the rejected job's id; the accepted one (2) is not touched
+    assert 2 not in params.values()
 
 
 @pytest.mark.asyncio
@@ -698,3 +700,48 @@ async def test_ephemeral_embedder_failure_falls_back_to_llm():
         ephemeral_embedded_count=0,
     )
     assert llm_inputs_seen == [("Finance Analyst", long_desc)]
+
+
+def _hashed_rows():
+    return [
+        MagicMock(id=22, title="B", description_text="d2", posted_at=None, embedding_input_hash="hash-b"),
+        MagicMock(id=11, title="A", description_text="d1", posted_at=None, embedding_input_hash=None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_category_write_only_applies_to_the_text_version_that_was_classified():
+    mock_db = _db_returning(_hashed_rows())
+
+    await run_classify_step(
+        db=mock_db,
+        classifier=_FakeClassifier([("finance", "ok"), ("finance", "ok")]),
+        commit_batch_size=10,
+    )
+
+    update_call = next(c for c in mock_db.execute.call_args_list if "SET job_category" in _sql(c.args[0]))
+    sql = _sql(update_call.args[0])
+    assert "jobs.embedding_input_hash IS NOT DISTINCT FROM v.read_hash" in sql
+    # rows are written in id order so concurrent multi-row updates lock consistently
+    params = list(update_call.args[0].compile().params.values())
+    assert params.index(11) < params.index(22)
+    assert "hash-b" in params
+
+
+@pytest.mark.asyncio
+async def test_failure_counter_is_guarded_by_the_text_version_too():
+    mock_db = _db_returning(_hashed_rows())
+
+    await run_classify_step(
+        db=mock_db,
+        classifier=_FakeClassifier([(None, "no_mappable_token"), (None, "invalid_json_shape")]),
+        commit_batch_size=10,
+    )
+
+    call = next(c for c in mock_db.execute.call_args_list if "classification_failures=(" in _sql(c.args[0]))
+    sql = _sql(call.args[0])
+    assert "jobs.embedding_input_hash IS NOT DISTINCT FROM f.read_hash" in sql
+    assert "jobs.job_category IS NULL" in sql
+    params = list(call.args[0].compile().params.values())
+    assert params.index(11) < params.index(22)
+    assert "hash-b" in params

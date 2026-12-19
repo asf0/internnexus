@@ -298,11 +298,17 @@ class _FakeSession:
             # the VALUES construct rather than the WHERE clause.
             batch_rows = _batched_update_rows(query)
             if batch_rows is not None:
-                by_id = {job_id: category for job_id, category in batch_rows}
+                # (id, category, read_hash) for assignments; (id, read_hash) rows
+                # are the failure counter, which these fakes do not model.
+                by_id = {row[0]: row[1:] for row in batch_rows if len(row) == 3}
                 for job in self.jobs:
-                    category = by_id.get(getattr(job, "id", None))
-                    # Mirrors the IS DISTINCT FROM guard in the real statement.
-                    if category is not None and job.job_category != category:
+                    category, read_hash = by_id.get(getattr(job, "id", None), (None, None))
+                    # Mirrors the IS DISTINCT FROM and text-version guards of the real statement.
+                    if (
+                        category is not None
+                        and job.job_category != category
+                        and job.embedding_input_hash == read_hash
+                    ):
                         job.job_category = category
                 return _FakeResult()
 
@@ -373,11 +379,11 @@ class _FakeSession:
 @pytest.mark.asyncio
 async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
     jobs = [
-        SimpleNamespace(id=1, title="A", description_text="d1", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=2, title="B", description_text="d2", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=3, title="C", description_text="d3", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=4, title="D", description_text="d4", job_category=None, classification_attempts=0),
-        SimpleNamespace(id=5, title="E", description_text="d5", job_category=None, classification_attempts=0),
+        SimpleNamespace(id=1, title="A", description_text="d1", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=2, title="B", description_text="d2", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=3, title="C", description_text="d3", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=4, title="D", description_text="d4", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(id=5, title="E", description_text="d5", job_category=None, classification_attempts=0, embedding_input_hash=None),
     ]
     fake_session = _FakeSession(jobs)
 
@@ -445,8 +451,8 @@ async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
 @pytest.mark.asyncio
 async def test_step_classify_does_not_starve_new_rows_when_first_row_fails(monkeypatch):
     jobs = [
-        SimpleNamespace(id=1, title="Failing", description_text="d1", job_category=None),
-        SimpleNamespace(id=2, title="Second", description_text="d2", job_category=None),
+        SimpleNamespace(id=1, title="Failing", description_text="d1", job_category=None, embedding_input_hash=None),
+        SimpleNamespace(id=2, title="Second", description_text="d2", job_category=None, embedding_input_hash=None),
     ]
     fake_session = _FakeSession(jobs)
 

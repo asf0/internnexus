@@ -66,7 +66,9 @@ def _batch_query(
     *,
     include_embedding: bool = False,
 ):
-    columns: list[Any] = [Job.id, Job.title, Job.description_text, Job.posted_at]
+    # embedding_input_hash is the text version the batch was read at; both writes
+    # below only apply while it is unchanged (see _apply_batch_classifications).
+    columns: list[Any] = [Job.id, Job.title, Job.description_text, Job.posted_at, Job.embedding_input_hash]
     if include_embedding:
         columns.append(Job.description_embedding)
     query = (
@@ -97,48 +99,68 @@ async def _apply_batch_classifications(
     batch_success = 0
     batch_errors = 0
     failed_entries: list[tuple[object | None, str]] = []
-    assignments: list[tuple[UUID, str]] = []
-    rejected_ids: list[object] = []
+    # (id, category, hash of the text as read)
+    assignments: list[tuple[UUID, str, str | None]] = []
+    rejected: list[tuple[UUID, str | None]] = []
     for row, (category, reason) in zip(rows, categories_with_reason):
         if category:
-            assignments.append((type_cast(UUID, row.id), category))
+            assignments.append((type_cast(UUID, row.id), category, row.embedding_input_hash))
             batch_success += 1
         else:
             if row.id is not None:
                 failed_entries.append((row.id, reason))
                 if reason not in _TRANSIENT_REASONS:
-                    rejected_ids.append(row.id)
+                    rejected.append((type_cast(UUID, row.id), row.embedding_input_hash))
             batch_errors += 1
 
+    # Both writes are keyed on the stored embedding_input_hash still equalling the
+    # one read with the batch. Classification overlaps ingest, and the upsert
+    # replaces the hash (and clears the category) whenever the title or
+    # description changes, so a result computed from the old text is dropped
+    # instead of being stored against the new text; the job stays pending and is
+    # picked up again. Rows are sorted by id so the AI writes (this and the
+    # embedder) take row locks in one order among themselves; the ingest upsert
+    # locks in board order, so a deadlock with it is still possible and is
+    # retried on the ingest side (see reconcile_board).
     if assignments:
         # One multi-row UPDATE instead of one round trip per job (202,654 in the
         # last measured window). The IS DISTINCT FROM guard matters more than the
         # batching: re-running classification previously rewrote every row even
         # when the category was unchanged, costing a row version and an
         # idx_jobs_category update for nothing.
+        assignments.sort(key=lambda item: str(item[0]))
         batch = values(
             column("id", PG_UUID(as_uuid=True)),
             column("category", String),
+            column("read_hash", String),
             name="v",
         ).data(assignments)
         await db.execute(
             update(Job)
             .where(Job.id == batch.c.id)
             .where(Job.job_category.is_distinct_from(batch.c.category))
+            .where(Job.embedding_input_hash.is_not_distinct_from(batch.c.read_hash))
             .values(job_category=cast(batch.c.category, String))
             .execution_options(synchronize_session=False)
         )
 
-    if rejected_ids:
+    if rejected:
+        rejected.sort(key=lambda item: str(item[0]))
+        failed = values(
+            column("id", PG_UUID(as_uuid=True)),
+            column("read_hash", String),
+            name="f",
+        ).data(rejected)
         await db.execute(
             update(Job)
-            .where(Job.id.in_(rejected_ids))
+            .where(Job.id == failed.c.id)
             .where(Job.job_category.is_(None))
+            .where(Job.embedding_input_hash.is_not_distinct_from(failed.c.read_hash))
             .values(classification_failures=Job.classification_failures + 1)
             .execution_options(synchronize_session=False)
         )
 
-    return batch_success, batch_errors, failed_entries, [job_id for job_id, _ in assignments]
+    return batch_success, batch_errors, failed_entries, [job_id for job_id, _, _ in assignments]
 
 
 def _log_batch_failures(failed_entries: list[tuple[object | None, str]]) -> None:
