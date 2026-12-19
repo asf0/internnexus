@@ -186,8 +186,8 @@ async def test_hard_deleting_a_user_keeps_their_click_analytics(client, db_sessi
 def test_txt_resume_over_cap_is_rejected() -> None:
     import asyncio
 
-    from app.services.users import resume as resume_service
+    from app.services.users import pdf_extract, resume as resume_service
 
-    too_long = ("a" * (resume_service._MAX_EXTRACTED_TEXT_LENGTH + 1)).encode()
+    too_long = ("a" * (pdf_extract.MAX_EXTRACTED_TEXT_LENGTH + 1)).encode()
     with pytest.raises(resume_service.ResumeProcessingError):
         asyncio.run(resume_service.extract_resume_text("cv.txt", too_long))

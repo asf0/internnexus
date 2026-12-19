@@ -258,3 +258,90 @@ async def test_pdf_parse_timeout_is_client_safe(monkeypatch: pytest.MonkeyPatch)
         await extract_resume_text("resume.pdf", b"%PDF fake content")
 
     assert resume_processing_client_message(exc_info.value) == "PDF parsing timed out"
+
+
+@pytest.fixture
+def fresh_pdf_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The semaphore binds to the first event loop that waits on it.
+    monkeypatch.setattr(resume_service, "_pdf_slots", None)
+
+
+@pytest.mark.asyncio
+async def test_pdf_parses_run_one_at_a_time(monkeypatch: pytest.MonkeyPatch, fresh_pdf_slots: None) -> None:
+    import asyncio
+
+    running = 0
+    peak = 0
+
+    async def _fake_worker(_content: bytes) -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return "text"
+
+    monkeypatch.setattr(resume_service, "_run_pdf_worker", _fake_worker)
+
+    results = await asyncio.gather(*(extract_resume_text("cv.pdf", b"%PDF x") for _ in range(6)))
+
+    assert results == ["text"] * 6
+    assert peak == 1
+
+
+@pytest.mark.asyncio
+async def test_pdf_parse_reports_busy_instead_of_queueing_forever(
+    monkeypatch: pytest.MonkeyPatch, fresh_pdf_slots: None
+) -> None:
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def _stuck_worker(_content: bytes) -> str:
+        await release.wait()
+        return "text"
+
+    monkeypatch.setattr(resume_service, "_run_pdf_worker", _stuck_worker)
+    monkeypatch.setattr(resume_service, "_PDF_SLOT_WAIT_SECONDS", 0.05)
+
+    first = asyncio.create_task(extract_resume_text("cv.pdf", b"%PDF x"))
+    await asyncio.sleep(0)
+    with pytest.raises(ResumeProcessingError) as exc_info:
+        await extract_resume_text("cv.pdf", b"%PDF x")
+    assert "busy" in resume_processing_client_message(exc_info.value)
+
+    release.set()
+    assert await first == "text"
+    # The slot was released: the next upload goes straight through.
+    assert await extract_resume_text("cv.pdf", b"%PDF x") == "text"
+
+
+def test_pdf_parser_child_imports_no_web_or_database_stack() -> None:
+    """The child is spawned per upload; importing the app stack cost ~120 MB each."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import app.services.users.pdf_extract as m; "
+        "heavy = [n for n in ('fastapi', 'sqlalchemy', 'pydantic', 'app.infra.config') if n in sys.modules]; "
+        "print(heavy); assert m.pdf_parse_worker.__module__ == 'app.services.users.pdf_extract'"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert result.stdout.strip() == "[]"
+    assert resume_service._pdf_parse_worker.__module__ == "app.services.users.pdf_extract"
+
+
+def test_pdf_parser_child_caps_its_address_space() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import resource; from app.services.users import pdf_extract as m; m._limit_worker_memory(); "
+        "print(resource.getrlimit(resource.RLIMIT_AS)[0] == m.PDF_WORKER_ADDRESS_SPACE_BYTES)\n"
+        "try:\n    bytearray(2 * m.PDF_WORKER_ADDRESS_SPACE_BYTES)\n    print('allocated')\n"
+        "except MemoryError:\n    print('refused')"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert result.stdout.split() == ["True", "refused"]
