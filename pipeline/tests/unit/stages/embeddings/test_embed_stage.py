@@ -253,7 +253,7 @@ def test_parallelism_is_capped_by_the_db_pool(monkeypatch, caplog):
         assert embed_stage._bounded_parallelism(8) == 8
     assert "exceeds the DB pool" not in caplog.text
     with caplog.at_level("WARNING"):
-        assert embed_stage._bounded_parallelism(20) == 9
+        assert embed_stage._bounded_parallelism(20) == 8  # pool 10 - cursor - run lock
     assert "exceeds the DB pool" in caplog.text
     assert embed_stage._bounded_parallelism(0) == 1
 

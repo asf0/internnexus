@@ -22,9 +22,12 @@ from pipeline.runtime.orchestrator.summary import SummaryMixin
 from pipeline.runtime.orchestrator.sync_safety import SyncSafetyMixin
 from pipeline.runtime.services import cleanup_step_resources
 from pipeline.runtime.step_order import PIPELINE_STEPS, get_resume_step
-from pipeline.runtime.sync_lock import job_sync_lock, null_sync_lock
+from pipeline.runtime.sync_lock import job_sync_lock, null_sync_lock, pipeline_run_lock
 
 logger = logging.getLogger(__name__)
+
+#: ``results["skipped_reason"]`` when the run lock was held by another process.
+ANOTHER_RUN_ACTIVE = "another pipeline run is active"
 
 
 def _empty_results() -> dict[str, Any]:
@@ -109,6 +112,24 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self._bg_classify_errors = 0
 
     async def run(self) -> dict:
+        """Run the pipeline unless another live process is already running it.
+
+        The run lock is taken before the incomplete-run lookup: while we hold
+        it, any ``running`` row belongs to a crashed process and is safe to
+        resume. A dry run writes nothing and does not take it. When the lock
+        is busy this returns with ``skipped_reason`` set; that is not an error.
+        """
+        if self.dry_run:
+            return await self._run()
+        async with pipeline_run_lock() as held:
+            if not held:
+                self._reset_run_state()
+                self.results["skipped_reason"] = ANOTHER_RUN_ACTIVE
+                logger.warning("Another pipeline run is active; exiting without running")
+                return self.results
+            return await self._run()
+
+    async def _run(self) -> dict:
         start = time.time()
         self._reset_run_state()
 

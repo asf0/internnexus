@@ -1119,7 +1119,8 @@
       "from_module": "pipeline.runtime.sync_lock",
       "imported_names": [
         "job_sync_lock",
-        "null_sync_lock"
+        "null_sync_lock",
+        "pipeline_run_lock"
       ],
       "kind": "top-level"
     },
@@ -1501,6 +1502,22 @@
     },
     {
       "source_file": "runtime/services.py",
+      "from_module": "collections.abc",
+      "imported_names": [
+        "AsyncIterator"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/services.py",
+      "from_module": "contextlib",
+      "imported_names": [
+        "asynccontextmanager"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/services.py",
       "from_module": "ctypes",
       "imported_names": [
         "ctypes"
@@ -1555,7 +1572,9 @@
       "source_file": "runtime/services.py",
       "from_module": "pipeline.runtime.sync_lock",
       "imported_names": [
-        "job_sync_lock"
+        "AnotherRunActiveError",
+        "job_sync_lock",
+        "pipeline_run_lock"
       ],
       "kind": "top-level"
     },
@@ -1709,6 +1728,14 @@
     },
     {
       "source_file": "runtime/sync_lock.py",
+      "from_module": "contextvars",
+      "imported_names": [
+        "ContextVar"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/sync_lock.py",
       "from_module": "logging",
       "imported_names": [
         "logging"
@@ -1727,7 +1754,8 @@
       "source_file": "runtime/sync_lock.py",
       "from_module": "pipeline.repositories.sync_ops",
       "imported_names": [
-        "JOB_SYNC_LOCK_KEY"
+        "JOB_SYNC_LOCK_KEY",
+        "PIPELINE_RUN_LOCK_KEY"
       ],
       "kind": "top-level"
     },

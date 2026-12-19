@@ -104,8 +104,8 @@ class StepsMixin(_Base):
 
             settings = get_settings()
             pool_capacity = settings.db_pool_size + settings.db_max_overflow
-            # Reserve connections for ingest, sync lock, state manager, and embed's cursor session.
-            bg_parallel_batches = max(1, min(self.config.embeddings.parallel_batches, pool_capacity - 4))
+            # Reserve connections for ingest, sync lock, run lock, state manager, and embed's cursor session.
+            bg_parallel_batches = max(1, min(self.config.embeddings.parallel_batches, pool_capacity - 5))
             threshold = _local_confidence_threshold(self.config.classify.local_confidence_threshold)
             ephemeral_embedder = (
                 _create_ephemeral_embedder() if (local_classifier is not None and embed_reachable) else None

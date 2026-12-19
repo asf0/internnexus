@@ -1269,3 +1269,84 @@ async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch):
 
     result = await runner.step_ingest(None)
     assert result.total_fetched == 3
+
+
+@pytest.mark.asyncio
+async def test_run_does_not_adopt_a_run_while_another_process_holds_the_run_lock(busy_run_lock):
+    looked_up = []
+
+    async def _incomplete():
+        looked_up.append(1)
+        return SimpleNamespace(id="live-run", step_completed=None, started_at="now")
+
+    started = []
+    runner = PipelineRunner(
+        state_manager_class=lambda run_id=None: started.append(run_id),
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+
+    results = await runner.run()
+
+    assert looked_up == []
+    assert started == []
+    assert results["skipped_reason"] == "another pipeline run is active"
+    assert len(busy_run_lock) == 1 and busy_run_lock[0].closed
+
+
+@pytest.mark.asyncio
+async def test_run_resumes_a_stale_running_row_once_the_lock_is_free():
+    """A crashed process leaves a `running` row but no lock; the next run resumes it."""
+    resumed = []
+
+    async def _incomplete():
+        return SimpleNamespace(id="stale-run", step_completed="cleanup", started_at="now")
+
+    _FakeState = make_fake_state(default_run_id="stale-run", on_init=resumed.append, resume_walker=True)
+
+    async def _ok(*_a, **_k):
+        return 0
+
+    async def _ok_pair(*_a, **_k):
+        return 0, 0
+
+    runner = PipelineRunner(
+        state_manager_class=_FakeState,
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+    runner.step_cleanup = _ok
+    runner.step_embed = _ok_pair
+    runner.step_classify = _ok_pair
+
+    await runner.run()
+
+    assert resumed == ["stale-run"]
+
+
+@pytest.mark.asyncio
+async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
+    async def _none():
+        return None
+
+    runner = PipelineRunner(dry_run=True, get_incomplete_run_func=_none, sync_lock_factory=_no_sync_lock)
+
+    async def _ok(*_a, **_k):
+        return 0
+
+    async def _ok_pair(*_a, **_k):
+        return 0, 0
+
+    async def _ingest(*_a, **_k):
+        return _ingest_result()
+
+    runner.step_ingest = _ingest
+    runner.finalize_sync = _ok
+    runner.step_cleanup = _ok
+    runner.step_embed = _ok_pair
+    runner.step_classify = _ok_pair
+
+    results = await runner.run()
+
+    assert busy_run_lock == []
+    assert "skipped_reason" not in results

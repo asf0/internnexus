@@ -159,17 +159,17 @@ async def _run_embedding_pipeline(
 
 
 def _bounded_parallelism(parallel_batches: int) -> int:
-    """Cap in-flight batches so each, plus the cursor session, gets a DB connection.
+    """Cap in-flight batches so each, plus the cursor session and the run lock's connection, gets a DB connection.
 
     Every batch holds a pooled connection while its embeddings are computed;
     asking for more batches than the pool allows would leave them waiting on
     the pool (and time out) instead of on the embedding server.
     """
     settings = get_settings()
-    pool_limit = max(1, settings.db_pool_size + settings.db_max_overflow - 1)
+    pool_limit = max(1, settings.db_pool_size + settings.db_max_overflow - 2)
     if parallel_batches > pool_limit:
         logger.warning(
-            "embeddings.parallel_batches=%d exceeds the DB pool (DB_POOL_SIZE + DB_MAX_OVERFLOW - 1 = %d); using %d",
+            "embeddings.parallel_batches=%d exceeds the DB pool (DB_POOL_SIZE + DB_MAX_OVERFLOW - 2 = %d); using %d",
             parallel_batches,
             pool_limit,
             pool_limit,

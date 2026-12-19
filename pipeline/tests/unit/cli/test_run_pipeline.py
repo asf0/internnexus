@@ -424,3 +424,37 @@ async def test_explicit_flags_never_claim_commands(monkeypatch) -> None:
     await run_pipeline._run_once(_plain_args(check=False, skip_check=True, dry_run=True))
 
     claim.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_plain_run_exits_cleanly_without_touching_runs_while_another_is_live(monkeypatch, busy_run_lock) -> None:
+    resolve = AsyncMock(side_effect=AssertionError("must not look up runs"))
+    clear = AsyncMock(side_effect=AssertionError("must not clear runs"))
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", resolve)
+    monkeypatch.setattr(run_pipeline, "clear_incomplete_runs", clear)
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: pytest.fail("must not build a runner"))
+
+    await run_pipeline._run_once(_plain_args(check=False, skip_check=True, fresh=True))
+
+    resolve.assert_not_called()
+    clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ingest_step_exits_cleanly_while_another_run_is_live(monkeypatch, busy_run_lock) -> None:
+    runner = SimpleNamespace(dry_run=False, step_ingest=AsyncMock(side_effect=AssertionError("must not ingest")))
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: runner)
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", AsyncMock(return_value=None))
+
+    await run_pipeline._run_once(_plain_args(check=False, skip_check=True, step="ingest"))
+
+
+@pytest.mark.asyncio
+async def test_dry_run_with_fresh_still_needs_the_run_lock(monkeypatch, busy_run_lock) -> None:
+    clear = AsyncMock(side_effect=AssertionError("must not clear runs while another run is live"))
+    monkeypatch.setattr(run_pipeline, "clear_incomplete_runs", clear)
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: pytest.fail("must not build a runner"))
+
+    await run_pipeline._run_once(_plain_args(check=False, skip_check=True, dry_run=True, fresh=True))
+
+    clear.assert_not_called()

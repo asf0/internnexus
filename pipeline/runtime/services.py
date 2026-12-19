@@ -4,6 +4,8 @@ import asyncio
 import gc
 import logging
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from pipeline.stages.classification import reset_classifier_async, reset_local_classifier
@@ -17,7 +19,7 @@ from pipeline.runtime.commands import (
     mark_command_failed,
     release_command,
 )
-from pipeline.runtime.sync_lock import job_sync_lock
+from pipeline.runtime.sync_lock import AnotherRunActiveError, job_sync_lock, pipeline_run_lock
 
 logger = logging.getLogger(__name__)
 
@@ -124,9 +126,21 @@ def _forget_skip(runner, step: str) -> None:
         results["ai_steps_skipped"].remove(step)
 
 
+@asynccontextmanager
+async def _run_lock_unless_dry(runner) -> AsyncIterator[None]:
+    """Hold the run lock for a step that writes; raise if another run is live."""
+    if getattr(runner, "dry_run", False):
+        yield
+        return
+    async with pipeline_run_lock() as held:
+        if not held:
+            raise AnotherRunActiveError("another pipeline run is active")
+        yield
+
+
 async def run_selected_step(runner, args) -> None:
     if args.step in _SYNC_STEPS:
-        async with job_sync_lock():
+        async with _run_lock_unless_dry(runner), job_sync_lock():
             if args.step == "ingest":
                 ingest = await runner.step_ingest(None)
                 if args.delete_inactive:
@@ -160,6 +174,20 @@ async def run_selected_step(runner, args) -> None:
 
 
 async def run_pipeline_command(runner, command, logger) -> None:
+    if not _ingests(command):
+        await _execute_pipeline_command(runner, command, logger)
+        return
+    # A command that ingests must not run beside another live run. Hand it
+    # back to pending (not failed, not completed) so the next invocation takes it.
+    async with pipeline_run_lock() as held:
+        if not held:
+            logger.warning("Pipeline command %s left pending: another pipeline run is active", command.id)
+            await release_command(command.id, getattr(command, "started_at", None))
+            return
+        await _execute_pipeline_command(runner, command, logger)
+
+
+async def _execute_pipeline_command(runner, command, logger) -> None:
     logger.info("Claimed pipeline command %s (step=%s)", command.id, command.step or "full")
     # The command's options apply to this command only: the runner is shared
     # with later scheduled runs in continuous mode, so they are restored.
@@ -220,8 +248,17 @@ async def run_pending_commands(runner, logger) -> tuple[int, bool, int]:
     to pending and processing stops, leaving it for the next invocation.
     ``ingested`` is true once one started (succeeded or failed), so the caller
     does not ingest again on top of it. A failed command is recorded as failed
-    and does not stop the others.
+    and does not stop the others. If another live process holds the run lock,
+    nothing is claimed and ``(0, False, 0)`` is returned.
     """
+    async with pipeline_run_lock() as held:
+        if not held:
+            logger.warning("Another pipeline run is active; not claiming pending commands")
+            return 0, False, 0
+        return await _drain_pending_commands(runner, logger)
+
+
+async def _drain_pending_commands(runner, logger) -> tuple[int, bool, int]:
     ran = failed = 0
     ingested_by_full_run: bool | None = None  # None: nothing ingested yet
     ingest_run_id = None

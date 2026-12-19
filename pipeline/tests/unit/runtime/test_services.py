@@ -201,3 +201,53 @@ async def test_continuous_loop_stops_resuming_a_run_that_keeps_failing(monkeypat
     assert resumes[0] is None
     assert resumes[1 : 1 + services.MAX_CONSECUTIVE_RESUMES] == [stuck.id] * services.MAX_CONSECUTIVE_RESUMES
     assert resumes[1 + services.MAX_CONSECUTIVE_RESUMES] is None
+
+
+@pytest.mark.asyncio
+async def test_pending_commands_are_not_claimed_while_another_run_is_live(monkeypatch, busy_run_lock) -> None:
+    claim = AsyncMock(side_effect=AssertionError("must not claim"))
+    monkeypatch.setattr(services, "claim_next_pending_command", claim)
+
+    assert await services.run_pending_commands(SimpleNamespace(), _LOG) == (0, False, 0)
+    claim.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ingesting_command_is_released_not_run_while_another_run_is_live(monkeypatch, busy_run_lock) -> None:
+    command = _command(started_at="claim")
+    released = AsyncMock()
+    completed = AsyncMock(side_effect=AssertionError("must not complete"))
+    monkeypatch.setattr(services, "release_command", released)
+    monkeypatch.setattr(services, "mark_command_completed", completed)
+    runner = SimpleNamespace(run=AsyncMock(side_effect=AssertionError("must not run")))
+
+    await services.run_pipeline_command(runner, command, _LOG)
+
+    released.assert_awaited_once_with(command.id, "claim")
+
+
+@pytest.mark.asyncio
+async def test_non_ingesting_command_runs_without_the_run_lock(monkeypatch, busy_run_lock) -> None:
+    ran = []
+
+    async def _step(runner, args):
+        ran.append(args.step)
+
+    monkeypatch.setattr(services, "run_selected_step", _step)
+    monkeypatch.setattr(services, "mark_command_completed", AsyncMock())
+    runner = SimpleNamespace(dry_run=False, run_id=None)
+
+    await services.run_pipeline_command(runner, _command(step="embed"), _LOG)
+
+    assert ran == ["embed"]
+    assert busy_run_lock == []
+
+
+@pytest.mark.asyncio
+async def test_ingest_step_refuses_while_another_run_is_live(busy_run_lock) -> None:
+    from pipeline.runtime.sync_lock import AnotherRunActiveError
+
+    runner = SimpleNamespace(dry_run=False, step_ingest=AsyncMock(side_effect=AssertionError("must not ingest")))
+
+    with pytest.raises(AnotherRunActiveError):
+        await services.run_selected_step(runner, SimpleNamespace(step="ingest", delete_inactive=False))
