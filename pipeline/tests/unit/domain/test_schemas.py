@@ -129,3 +129,47 @@ def test_valid_surrogate_pair_is_kept() -> None:
     )
 
     assert job.title == "Engineer \U0001f600"
+
+
+def _job_with_url(url: str) -> JobSchema:
+    return JobSchema(
+        source="greenhouse",
+        title="Software Engineer",
+        company="Acme",
+        location="Remote",
+        apply_url=url,
+        description_text="desc",
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "JavaScript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "vbscript:msgbox(1)",
+        "ftp://example.com/job",
+        "//example.com/job",
+        "example.com/job",
+        "/jobs/123",
+        " javascript:alert(1) ",
+    ],
+)
+def test_apply_url_must_be_http_or_https(url: str) -> None:
+    with pytest.raises(ValidationError):
+        _job_with_url(url)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://boards.greenhouse.io/acme/jobs/1", "https://boards.greenhouse.io/acme/jobs/1"),
+        ("http://example.com/job", "http://example.com/job"),
+        ("HTTPS://Example.com/Job", "HTTPS://Example.com/Job"),
+        ("  https://example.com/job  ", "https://example.com/job"),
+    ],
+)
+def test_apply_url_accepts_http_and_https_case_insensitively(url: str, expected: str) -> None:
+    assert _job_with_url(url).apply_url == expected

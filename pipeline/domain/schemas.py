@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from urllib.parse import urlsplit
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -11,6 +12,8 @@ JobSource = Literal["greenhouse", "lever", "ashby", "recruitee", "workable", "ri
 JobType = Literal["internship", "full_time", "part_time"]
 WorkMode = Literal["remote", "hybrid", "on_site"]
 
+
+_APPLY_URL_SCHEMES = frozenset({"http", "https"})
 
 _LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
 
@@ -58,4 +61,8 @@ class JobSchema(BaseModel):
         normalized = value.strip()
         if not normalized:
             raise ValueError("apply_url must not be empty")
+        # The frontend renders this as a link: a javascript:, data: or file: URL
+        # from a hostile or compromised board would run in a visitor's browser.
+        if urlsplit(normalized).scheme.lower() not in _APPLY_URL_SCHEMES:
+            raise ValueError("apply_url must be an http(s) URL")
         return normalized
