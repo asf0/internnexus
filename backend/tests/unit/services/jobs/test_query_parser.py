@@ -415,3 +415,52 @@ def test_split_pipe_values_caps_count_and_length() -> None:
     assert all(len(value) == MAX_FILTER_VALUE_LENGTH for value in values)
     assert split_pipe_values("a| b |", drop_empty=True) == ["a", "b"]
     assert split_pipe_values("a||b", drop_empty=False) == ["a", "", "b"]
+
+
+def _leaves(node) -> list[tuple[str, str | None]]:
+    """(value, field) of every term under a node, in order."""
+    if hasattr(node, "value"):
+        return [(node.value, node.field)]
+    return [leaf for term in node.terms for leaf in _leaves(term)]
+
+
+class TestFieldGroups:
+    """`field:(a OR b)` was searched as the literal text "(a OR b)" and matched nothing."""
+
+    def test_group_scopes_each_term_to_the_field(self):
+        parsed = parse_search_query("company:(google OR meta)")
+
+        assert parsed.is_boolean
+        assert parsed.expression.operator == "OR"
+        assert _leaves(parsed.expression) == [("google", "company"), ("meta", "company")]
+
+    def test_group_combines_with_other_terms(self):
+        parsed = parse_search_query("intern title:(python OR java) NOT senior")
+
+        assert parsed.is_boolean
+        assert parsed.expression.operator == "AND"
+        intern, group, negated = parsed.expression.terms
+        assert _leaves(intern) == [("intern", None)]
+        assert group.operator == "OR"
+        assert _leaves(group) == [("python", "title"), ("java", "title")]
+        assert negated.operator == "NOT"
+        assert _leaves(negated) == [("senior", None)]
+
+    def test_single_term_group_and_implicit_and(self):
+        assert _leaves(parse_search_query("company:(stripe)").expression) == [("stripe", "company")]
+
+        both = parse_search_query("title:(data engineer)").expression
+        assert both.operator == "AND"
+        assert _leaves(both) == [("data", "title"), ("engineer", "title")]
+
+    def test_quoted_field_value_is_an_exact_phrase_without_the_quotes(self):
+        (term,) = parse_search_query('title:"software engineer"').expression.terms
+
+        assert (term.value, term.field, term.is_exact) == ("software engineer", "title", True)
+
+    def test_unknown_field_group_falls_back_to_unscoped_terms(self):
+        assert _leaves(parse_search_query("nosuchfield:(a OR b)").expression) == [("a", None), ("b", None)]
+
+    def test_no_term_is_left_holding_the_raw_group_text(self):
+        for query in ("company:(google OR meta)", "x title:(a b) y", "location:(remote)"):
+            assert all("(" not in value for value, _ in _leaves(parse_search_query(query).expression))

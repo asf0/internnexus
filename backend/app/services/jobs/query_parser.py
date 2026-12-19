@@ -199,7 +199,16 @@ class SearchParser:
             field_name = token.field.lower() if token.field else ""
             if field_name not in self.VALID_FIELDS:
                 field_name = None
-            return SearchTerm(token.value, field=field_name)
+            value = token.value
+            if len(value) >= 2 and value[0] == "(" and value[-1] == ")":
+                # field:(a OR b) scopes every term of the group to the field.
+                # It used to be searched as the literal text "(a OR b)".
+                group = SearchParser(SearchLexer(value[1:-1]).tokens).parse()
+                _apply_field(group, field_name)
+                return group
+            if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                return SearchTerm(value[1:-1], field=field_name, is_exact=True)
+            return SearchTerm(value, field=field_name)
 
         if token.type == TokenType.QUOTE:
             self.consume()
@@ -210,6 +219,16 @@ class SearchParser:
             return SearchTerm(token.value)
 
         raise ValueError(f"Unexpected token: {token.type}")
+
+
+def _apply_field(node: BooleanExpr | SearchTerm, field_name: str | None) -> None:
+    """Scope every term under ``node`` that has no field of its own to ``field_name``."""
+    if isinstance(node, SearchTerm):
+        if node.field is None:
+            node.field = field_name
+        return
+    for term in node.terms:
+        _apply_field(term, field_name)
 
 
 def parse_search_query(query: str) -> ParsedSearch:
