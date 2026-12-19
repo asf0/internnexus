@@ -145,3 +145,21 @@ def test_rippling_all_fetched_details_fail_preserves_unchanged_entries(fake_http
     assert list(jobs) == []
     assert unchanged_posting_ids(jobs) == frozenset({"u1"})
     assert failed_posting_ids(jobs) == frozenset({"u2"})
+
+
+def test_rippling_quotes_listing_ids_in_detail_urls(fake_http) -> None:
+    hostile = "u1/../../other?x=1#f"
+    requested: list[str] = []
+
+    def router(url, params):
+        requested.append(url)
+        if url == BASE:
+            return 200, [{**_listing()[0], "uuid": hostile}]
+        return 200, _detail()
+
+    fake_http(router)
+    with RipplingClient() as client:
+        client.fetch_jobs("acme")
+
+    [detail_url] = [url for url in requested if url != BASE]
+    assert detail_url == f"{BASE}/u1%2F..%2F..%2Fother%3Fx%3D1%23f"

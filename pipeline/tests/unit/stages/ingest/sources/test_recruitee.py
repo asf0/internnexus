@@ -136,3 +136,10 @@ def test_recruitee_redirect_loop_is_reported_as_404() -> None:
     with _client_with(handler) as client, pytest.raises(httpx.HTTPStatusError) as excinfo:
         client.fetch_jobs("old")
     assert excinfo.value.response.status_code == 404
+
+
+@pytest.mark.parametrize("slug", ["evil.example", "a/b", "a b", "a@b", "under_score", ""])
+def test_recruitee_refuses_slugs_that_would_change_the_host(slug: str) -> None:
+    with RecruiteeClient() as client:
+        with pytest.raises(ValueError, match="invalid recruitee slug"):
+            client._jobs_url(slug)

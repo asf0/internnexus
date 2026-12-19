@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from typing import Any
+
 from pipeline.infra.paths import PACKAGE_DATA_DIR, company_roster_dir
 
 logger = logging.getLogger(__name__)
@@ -18,6 +21,54 @@ ROSTER_FILE = company_roster_dir() / "discovered_companies.json"
 COMMON_COMPANIES_FILE = PACKAGE_DATA_DIR / "companies.json"
 
 
+#: Characters a board slug may contain. Slugs are interpolated into request URLs,
+#: so anything else (``/``, ``?``, ``#``, ``@``, whitespace, ...) could redirect a
+#: request to another path or host.
+SLUG_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
+#: Recruitee puts the slug in the hostname (``{slug}.recruitee.com``), where a dot
+#: would address a different host and an underscore is not valid.
+HOST_LABEL_SLUG_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
+_HOST_LABEL_SOURCES = frozenset({"recruitee"})
+_MAX_LOGGED_REJECTS = 5
+
+
+def is_valid_slug(slug: object, *, host_label: bool = False) -> bool:
+    """Whether ``slug`` is safe to put in a request URL (see :data:`SLUG_PATTERN`)."""
+    if not isinstance(slug, str):
+        return False
+    pattern = HOST_LABEL_SLUG_PATTERN if host_label else SLUG_PATTERN
+    # Only dots would be a path segment that climbs out of the board path ("..").
+    return pattern.fullmatch(slug) is not None and bool(slug.strip("."))
+
+
+_logged_rejects: set[tuple[str, tuple[str, ...]]] = set()
+
+
+def _valid_slugs(roster_key: str, values: list[Any]) -> list[Any]:
+    """Strip, then drop (and log once) entries that are not safe slugs; the rest keep their order."""
+    host_label = roster_key in _HOST_LABEL_SOURCES
+    stripped = [value.strip() if isinstance(value, str) else value for value in values]
+    kept = [value for value in stripped if is_valid_slug(value, host_label=host_label)]
+    if len(kept) != len(stripped):
+        rejected = [value for value in stripped if not is_valid_slug(value, host_label=host_label)]
+        samples = tuple(repr(value)[:60] for value in rejected[:_MAX_LOGGED_REJECTS])
+        # The roster is loaded several times per run; say it once.
+        if (roster_key, samples) not in _logged_rejects:
+            _logged_rejects.add((roster_key, samples))
+            logger.warning(
+                "Skipping %d invalid slug(s) in roster %r (allowed: letters, digits, '.', '_', '-'): %s%s",
+                len(rejected),
+                roster_key,
+                ", ".join(samples),
+                ", ..." if len(rejected) > _MAX_LOGGED_REJECTS else "",
+            )
+    return kept
+
+
+def _sanitized(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: _valid_slugs(key, value) if isinstance(value, list) else value for key, value in data.items()}
+
+
 def load_roster() -> dict[str, list[str]]:
     """Load the curated per-ATS company slug roster.
 
@@ -29,7 +80,7 @@ def load_roster() -> dict[str, list[str]]:
             with open(ROSTER_FILE) as f:
                 data = json.load(f)
                 if isinstance(data, dict):
-                    return data
+                    return _sanitized(data)
         except (OSError, json.JSONDecodeError, AttributeError) as e:
             logger.warning(f"Could not load company roster: {e}")
     return {"greenhouse": [], "lever": [], "ashby": []}
@@ -41,7 +92,8 @@ def load_common_companies() -> list[str]:
         try:
             with open(COMMON_COMPANIES_FILE) as f:
                 data = json.load(f)
-                return data.get("common_slugs", [])
+                common = data.get("common_slugs", [])
+                return _valid_slugs("common_slugs", common) if isinstance(common, list) else []
         except (OSError, json.JSONDecodeError, AttributeError) as e:
             logger.warning(f"Could not load common companies: {e}")
     return []
