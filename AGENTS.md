@@ -271,7 +271,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO internnexus_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO internnexus_app;
-ALTER ROLE internnexus_app SET statement_timeout = '15s';
+REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM internnexus_app;
+-- 60s, not lower: the location facet and filtered count queries have reached
+-- 25-43 s in production (pg_stat_statements, Dec 2026) and would start failing.
+ALTER ROLE internnexus_app SET statement_timeout = '60s';
 ```
 
 Then add to `/srv/internnexus/.env` and redeploy (or run
@@ -285,7 +288,7 @@ APP_DB_PASSWORD=<password>
 Check right away: `/health` does not touch the database, so a wrong role or password
 still passes the deploy's `--wait`. Run
 `docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
-(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 15 s `statement_timeout` also applies to the
+(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 60 s `statement_timeout` also applies to the
 one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
 owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 
