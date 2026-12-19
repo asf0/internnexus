@@ -255,7 +255,8 @@ locks. Migrations and the pipeline stay on the owner role. One-off CLIs
 (`app.maintenance`, `app.prune_analytics`, `app.rotate_resumes`) run through the
 `backend` service and therefore as the app role.
 
-One-time setup, as the owner on the VPS (`docker compose exec db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"`);
+One-time setup, as the owner on the VPS, from `/srv/internnexus`
+(`docker compose --env-file .env --env-file .deploy.env exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`);
 `<owner>` is the value of `POSTGRES_USER`, `<db>` of `POSTGRES_DB`, and pick a long random
 password (use hex or base64 characters so it needs no quoting in a `.env` file):
 
@@ -273,14 +274,18 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
 ALTER ROLE internnexus_app SET statement_timeout = '15s';
 ```
 
-Then add to `/srv/internnexus/.env` and redeploy (or `up -d backend mcp pgbouncer`):
+Then add to `/srv/internnexus/.env` and redeploy (or run
+`docker compose --env-file .env --env-file .deploy.env up -d backend mcp pgbouncer`):
 
 ```
 APP_DB_USER=internnexus_app
 APP_DB_PASSWORD=<password>
 ```
 
-Rollback is removing those two lines. The 15 s `statement_timeout` also applies to the
+Check right away: `/health` does not touch the database, so a wrong role or password
+still passes the deploy's `--wait`. Run
+`docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
+(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 15 s `statement_timeout` also applies to the
 one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
 owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 
