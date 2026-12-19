@@ -185,13 +185,20 @@ services:
     image: ghcr.io/asf0/internnexus-backend:${TAG:?TAG is required}
     restart: "no"
     networks: [data]
+    # On rollback the previous image runs here against a schema that is
+    # already newer than its own head; Alembic then fails with "Can't locate
+    # revision". With MIGRATE_ALLOW_NEWER_SCHEMA=1 (the default, today's
+    # behavior) exactly that is treated as success (migrations are
+    # expand/contract, so older code runs on the newer schema) and a loud
+    # WARNING is printed; any other failure still fails. The same message also
+    # appears on a forward deploy whose migration files are missing from the
+    # image, where nothing was migrated, so the deploy script should pass
+    # MIGRATE_ALLOW_NEWER_SCHEMA=1 only when rolling back and the default here
+    # should then become 0. See "Migrate step" in AGENTS.md.
     environment:
       <<: [*db-env, *ai-env]
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required}
-    # On rollback the previous image runs here against a schema that is
-    # already newer than its own head; Alembic then fails with "Can't locate
-    # revision". Treat exactly that as success (migrations are expand/contract,
-    # so older code runs on the newer schema); any other failure still fails.
+      MIGRATE_ALLOW_NEWER_SCHEMA: ${MIGRATE_ALLOW_NEWER_SCHEMA:-1}
     command:
       - sh
       - -c
@@ -202,8 +209,11 @@ services:
           status=$$?
           printf '%s\n' "$$out" >&2
           if printf '%s' "$$out" | grep -q "Can't locate revision"; then
-            echo "Database schema is newer than this image (rollback); leaving it as is." >&2
-            exit 0
+            if [ "$${MIGRATE_ALLOW_NEWER_SCHEMA:-1}" = "1" ]; then
+              echo "!!!!!!!! WARNING: NO MIGRATION WAS APPLIED. The database schema is newer than this image or its migration files are missing (Alembic: Can't locate revision). Tolerated because MIGRATE_ALLOW_NEWER_SCHEMA=1; this is only correct when rolling back. !!!!!!!!" >&2
+              exit 0
+            fi
+            echo "ERROR: Alembic cannot locate the database's current revision and MIGRATE_ALLOW_NEWER_SCHEMA=0; failing." >&2
           fi
           exit "$$status"
         fi

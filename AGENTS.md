@@ -213,6 +213,18 @@ cd frontend && pnpm run lint && pnpm test
   (no `--step`/`--resume`/`--fresh`/`--dry-run`/... flags) or by the continuous loop.
 - Keep secret usage in workflow files via `${{ secrets.* }}` and `${{ vars.* }}` only.
 
+### Migrate step and `MIGRATE_ALLOW_NEWER_SCHEMA`
+
+The `migrate` one-shot in `deploy/compose.prod.yml` exits 0 when Alembic fails with
+"Can't locate revision" (needed on rollback: the old image meets a newer schema). The
+same message on a forward deploy means no migration ran. `MIGRATE_ALLOW_NEWER_SCHEMA`
+controls it: `1` (default, current behavior) tolerates it and prints a
+`WARNING: NO MIGRATION WAS APPLIED` line to the migrate logs; `0` makes it fail the
+deploy. The root-owned deploy script is not in this repo, so the default stays `1`.
+Follow-up: change that script to pass `MIGRATE_ALLOW_NEWER_SCHEMA=1` (as a process
+environment variable, which wins over `--env-file`) only on the rollback path, then flip the
+default in the compose file to `0`.
+
 ## Environment and Security
 
 Primary runtime configuration is from repo root `.env` and service-specific env loading in code.
