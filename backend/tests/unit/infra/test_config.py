@@ -119,3 +119,15 @@ def test_embedding_query_prefix_reads_literal_backslash_n_as_newline() -> None:
 
 def test_embedding_query_prefix_can_be_disabled() -> None:
     assert Settings(**_settings_kwargs(embedding_query_prefix="")).embedding_query_prefix == ""
+
+
+def test_proxy_trust_requires_a_valid_allowlist() -> None:
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_IPS is empty"):
+        Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips=""))
+    with pytest.raises(ValidationError, match="invalid entry"):
+        Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12,nope"))
+
+    settings = Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12"))
+    assert settings.trusted_proxy_ips == "172.16.0.0/12"
+    # Without trust the allowlist is irrelevant and may stay empty.
+    assert Settings(**_settings_kwargs(trust_proxy_headers=False, trusted_proxy_ips="")).trust_proxy_headers is False

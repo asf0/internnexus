@@ -359,7 +359,7 @@ async def get_job(
 
 
 @router.get("/jobs/{job_id}/related", responses={404: {"description": "Not found"}})
-@limiter.limit(RATE_LIMITS["filters"])
+@limiter.limit(RATE_LIMITS["jobs_related"])
 async def get_related_jobs(
     request: Request,
     job_id: UUID,

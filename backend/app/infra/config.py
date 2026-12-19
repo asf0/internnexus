@@ -7,6 +7,7 @@ from pydantic_settings import SettingsConfigDict
 from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
 
 from app.infra.paths import ENV_FILE
+from app.infra.trusted_networks import parse_trusted_networks
 
 
 class Settings(PostgresSettingsMixin):
@@ -151,6 +152,27 @@ class Settings(PostgresSettingsMixin):
                 "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
             ) from exc
         return v
+
+    @model_validator(mode="after")
+    def validate_trusted_proxies(self) -> "Settings":
+        """Refuse proxy trust without a usable allowlist.
+
+        Trusting forwarded headers from every source lets any caller pick its
+        own rate-limit key and logged address, so a typo in TRUSTED_PROXY_IPS
+        must stop the process instead of silently trusting everyone.
+        """
+        if not self.trust_proxy_headers:
+            return self
+        try:
+            networks = parse_trusted_networks(self.trusted_proxy_ips)
+        except ValueError as exc:
+            raise ValueError(f"TRUSTED_PROXY_IPS contains an invalid entry: {exc}") from exc
+        if not networks:
+            raise ValueError(
+                "TRUST_PROXY_HEADERS is enabled but TRUSTED_PROXY_IPS is empty; "
+                "list the proxy addresses or CIDRs to trust (for example 172.16.0.0/12)"
+            )
+        return self
 
     @property
     def resolved_ip_hash_secret(self) -> str:
