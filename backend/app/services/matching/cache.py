@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from typing import Any
@@ -36,6 +37,20 @@ def _scoring_fingerprint() -> str:
         ]
     )
     return hashlib.sha256(payload.encode()).hexdigest()[:12]
+
+
+_index_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _index_lock() -> asyncio.Lock:
+    """The session-index lock for the running event loop (a lock belongs to one loop)."""
+    loop = asyncio.get_running_loop()
+    lock = _index_locks.get(loop)
+    if lock is None:
+        for stale in [known for known in _index_locks if known.is_closed()]:
+            del _index_locks[stale]
+        lock = _index_locks[loop] = asyncio.Lock()
+    return lock
 
 
 class MatchCacheService:
@@ -77,12 +92,17 @@ class MatchCacheService:
         """
         redis = self._get_cache()
         index_key = self._make_index_key(user_id)
-        existing = await redis.get(index_key)
-        session_ids = [sid for sid in existing if isinstance(sid, str)] if isinstance(existing, list) else []
-        session_ids = [sid for sid in session_ids if sid != session_id] + [session_id]
-        for stale_id in session_ids[:-MAX_SESSIONS_PER_USER]:
-            await redis.delete(self._make_key(user_id, stale_id))
-        await redis.set(index_key, session_ids[-MAX_SESSIONS_PER_USER:], ttl=ttl)
+        # Read-modify-write: two matches for one user finishing together would
+        # otherwise both start from the same list and one session would drop
+        # out of the index, escaping the cap. (One process serves the API; with
+        # several, a lost update is still bounded by the session TTL.)
+        async with _index_lock():
+            existing = await redis.get(index_key)
+            session_ids = [sid for sid in existing if isinstance(sid, str)] if isinstance(existing, list) else []
+            session_ids = [sid for sid in session_ids if sid != session_id] + [session_id]
+            for stale_id in session_ids[:-MAX_SESSIONS_PER_USER]:
+                await redis.delete(self._make_key(user_id, stale_id))
+            await redis.set(index_key, session_ids[-MAX_SESSIONS_PER_USER:], ttl=ttl)
 
     def _make_resume_hash_key(self, user_id: UUID, resume_hash: str, min_score: float) -> str:
         """Generate key mapping a resume hash to the latest match session."""

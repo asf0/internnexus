@@ -150,6 +150,10 @@ class _RateLimitExceeded(RuntimeError):
         super().__init__("MCP rate limit exceeded; retry in one minute")
 
 
+def _maintenance_tool_error(exc: MaintenanceModeError) -> ToolError:
+    return ToolError(f"InternNexus is under maintenance and tools are paused. {exc} Do not retry right away.")
+
+
 def _client_error(exc: BaseException) -> ToolError | None:
     """The error an agent should see for an anticipated failure, else None.
 
@@ -159,7 +163,7 @@ def _client_error(exc: BaseException) -> ToolError | None:
     stay opaque on purpose: their text can carry internals.
     """
     if isinstance(exc, MaintenanceModeError):
-        return ToolError(f"InternNexus is under maintenance and tools are paused. {exc} Do not retry right away.")
+        return _maintenance_tool_error(exc)
     if isinstance(exc, PermissionError):
         return ToolError("Authentication failed: the InternNexus MCP API key is missing, expired or revoked.")
     if isinstance(exc, (_RateLimitExceeded, _ClientVisibleError)):
@@ -361,7 +365,7 @@ def tracked_tool(tool_name: str):
             maintenance = await get_cached_status()
             if maintenance.enabled:
                 maintenance_error = MaintenanceModeError(maintenance.message)
-                raise _client_error(maintenance_error) from maintenance_error
+                raise _maintenance_tool_error(maintenance_error) from maintenance_error
             started = time.perf_counter()
             context: MCPAuthContext | None = None
             token = None

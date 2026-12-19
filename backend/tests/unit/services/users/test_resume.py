@@ -404,3 +404,16 @@ def test_no_legacy_key_is_derived_from_an_empty_auth_secret(monkeypatch: pytest.
     settings.resume_encryption_key = ""
     with pytest.raises(ResumeProcessingError):
         decrypt_resume_text(forged)
+
+
+def test_busy_parser_is_a_retryable_503_not_a_bad_file() -> None:
+    from app.services.users.resume import ResumeParserBusyError, resume_rejection
+
+    busy = resume_rejection(ResumeParserBusyError())
+    assert busy.status_code == 503
+    assert busy.headers == {"Retry-After": "20"}
+    assert "busy" in busy.detail
+
+    bad_file = resume_rejection(ResumeProcessingError("Could not extract text from PDF. pypdf parser failed"))
+    assert bad_file.status_code == 400
+    assert "pypdf" not in bad_file.detail

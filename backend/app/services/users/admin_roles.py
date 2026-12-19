@@ -21,16 +21,19 @@ async def ensure_another_super_admin_remains(session: AsyncSession, user_id: UUI
     Only super admins can grant or revoke admin roles, so losing the last one
     leaves nothing short of SQL on the server able to manage admins.
 
-    The super admin rows are locked for the rest of the transaction: two
-    super admins removing each other at the same moment would otherwise each
-    see the other still present and both succeed.
+    The super admins' admin AND user rows are locked for the rest of the
+    transaction: two super admins removing each other at the same moment
+    would otherwise each see the other still present and both succeed. The
+    user rows matter because deactivation only changes ``users.is_deleted``;
+    with just the admin rows locked, a waiting transaction did not re-check
+    that column and still counted the deactivated user.
     """
     rows = (
         await session.execute(
             select(Admin.user_id)
             .join(User, User.id == Admin.user_id)
             .where(Admin.role == AdminRole.super_admin, User.is_deleted.is_(False))
-            .with_for_update(of=Admin)
+            .with_for_update(of=(Admin, User))
         )
     ).scalars().all()
     if user_id in rows and len(rows) <= 1:

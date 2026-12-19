@@ -176,3 +176,36 @@ async def test_resume_session_key_buckets_min_score_to_two_decimals() -> None:
 
     assert service._make_resume_hash_key(user_id, "h", 0.501) == service._make_resume_hash_key(user_id, "h", 0.5)
     assert service._make_resume_hash_key(user_id, "h", 0.51) != service._make_resume_hash_key(user_id, "h", 0.5)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_session_registration_keeps_every_session_in_the_index() -> None:
+    """Two matches finishing together used to overwrite each other's index entry."""
+    import asyncio
+    from uuid import uuid4
+
+    from app.services.matching import cache as cache_module
+
+    class SlowStore:
+        def __init__(self) -> None:
+            self.data: dict[str, object] = {}
+
+        async def get(self, key: str) -> object:
+            value = self.data.get(key)
+            await asyncio.sleep(0.01)  # another registration runs in this gap without the lock
+            return value
+
+        async def set(self, key: str, value: object, ttl: int | None = None) -> None:
+            self.data[key] = value
+
+        async def delete(self, key: str) -> None:
+            self.data.pop(key, None)
+
+    store = SlowStore()
+    service = cache_module.MatchCacheService.__new__(cache_module.MatchCacheService)
+    service._get_cache = lambda: store  # type: ignore[method-assign]
+    user_id = uuid4()
+
+    await asyncio.gather(*(service._register_session(user_id, f"s{i}", 60) for i in range(3)))
+
+    assert sorted(store.data[service._make_index_key(user_id)]) == ["s0", "s1", "s2"]

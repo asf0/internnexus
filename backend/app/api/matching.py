@@ -41,7 +41,7 @@ from app.services.users.resume import (
     map_resume_schema_commit_error,
     normalize_resume_text,
     read_resume_upload,
-    resume_processing_client_message,
+    resume_rejection,
 )
 
 router = APIRouter()
@@ -136,7 +136,7 @@ async def match_resume(
         extracted_text = await extract_resume_text(file.filename, file_content)
     except ResumeProcessingError as exc:
         logger.info("Resume match upload rejected for user %s: %s", user_id, exc)
-        raise HTTPException(status_code=400, detail=resume_processing_client_message(exc)) from exc
+        raise resume_rejection(exc) from exc
 
     resume_text = normalize_resume_text(extracted_text)
     if not resume_text:
@@ -241,7 +241,8 @@ async def _reembed_profile_resume(db: AsyncSession, user_resume: UserResume, use
     except Exception as exc:  # noqa: BLE001  # embedding provider failures are surfaced as 503 to the client
         logger.exception("Failed to generate embedding for stored resume")
         failed_resume = await db.get(UserResume, resume_id)
-        if failed_resume is not None:
+        # Only the resume that was being embedded: one uploaded meanwhile is fine.
+        if failed_resume is not None and failed_resume.encrypted_resume_text == encrypted_text:
             await _record_resume_failure(
                 db, failed_resume, "record resume embedding failure", "Embedding service unavailable"
             )

@@ -84,6 +84,20 @@ async def read_resume_upload(file: UploadFile) -> bytes:
     return content
 
 
+class ResumeParserBusyError(ResumeProcessingError):
+    """No parser slot came free in time: the server's condition, not the file's."""
+
+    def __init__(self) -> None:
+        super().__init__(_PDF_PARSER_BUSY)
+
+
+def resume_rejection(error: ResumeProcessingError) -> HTTPException:
+    """The HTTP error for a resume that could not be processed, with a user-safe message."""
+    if isinstance(error, ResumeParserBusyError):
+        return HTTPException(status_code=503, detail=_PDF_PARSER_BUSY, headers={"Retry-After": "20"})
+    return HTTPException(status_code=400, detail=resume_processing_client_message(error))
+
+
 def resume_processing_client_message(error: ResumeProcessingError) -> str:
     """Return a user-safe message for a resume processing failure."""
     message = str(error)
@@ -192,7 +206,7 @@ async def _extract_text_from_pdf_with_budget(file_content: bytes) -> str:
     try:
         await asyncio.wait_for(slots.acquire(), timeout=_PDF_SLOT_WAIT_SECONDS)
     except TimeoutError as exc:
-        raise ResumeProcessingError(_PDF_PARSER_BUSY) from exc
+        raise ResumeParserBusyError from exc
     try:
         return await _run_pdf_worker(file_content)
     finally:

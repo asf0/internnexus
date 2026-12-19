@@ -228,3 +228,57 @@ async def test_admin_job_create_losing_the_duplicate_race_is_a_400(client, db_se
     monkeypatch.undo()
     # The session is still usable afterwards.
     assert (await client.get("/admin/me", headers=headers)).status_code == 200
+
+
+async def test_two_super_admins_deactivating_each_other_cannot_both_succeed(engine) -> None:
+    """Real concurrent transactions: the second must see the first one's deactivation.
+
+    Deactivation only changes users.is_deleted. With just the admins rows
+    locked, the waiting transaction kept its old view of that column and both
+    removals went through, leaving no active super admin.
+    """
+    import asyncio
+
+    from sqlalchemy import delete, update
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.services.users.admin_roles import LastSuperAdminError, ensure_another_super_admin_remains
+
+    sessions = async_sessionmaker(bind=engine, expire_on_commit=False)
+    x_id, y_id = uuid4(), uuid4()
+    async with sessions() as setup:
+        setup.add_all(
+            [
+                User(id=x_id, email=f"x_{x_id.hex[:8]}@example.com"),
+                User(id=y_id, email=f"y_{y_id.hex[:8]}@example.com"),
+            ]
+        )
+        await setup.flush()
+        setup.add_all(
+            [
+                Admin(id=uuid4(), user_id=x_id, role=AdminRole.super_admin),
+                Admin(id=uuid4(), user_id=y_id, role=AdminRole.super_admin),
+            ]
+        )
+        await setup.commit()
+
+    try:
+        async with sessions() as first, sessions() as second:
+            # X deactivates Y: guard passes, change made, transaction still open.
+            await ensure_another_super_admin_remains(first, y_id)
+            await first.execute(update(User).where(User.id == y_id).values(is_deleted=True))
+
+            # Y deactivates X at the same moment: waits on the first one's locks.
+            waiting = asyncio.create_task(ensure_another_super_admin_remains(second, x_id))
+            await asyncio.sleep(0.3)
+            assert not waiting.done()
+
+            await first.commit()
+            with pytest.raises(LastSuperAdminError):
+                await asyncio.wait_for(waiting, timeout=10)
+            await second.rollback()
+    finally:
+        async with sessions() as cleanup:
+            await cleanup.execute(delete(Admin).where(Admin.user_id.in_([x_id, y_id])))
+            await cleanup.execute(delete(User).where(User.id.in_([x_id, y_id])))
+            await cleanup.commit()
