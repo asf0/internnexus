@@ -227,6 +227,51 @@ Minimum security expectations:
 - OAuth provider credentials and resume encryption keys must never be logged or committed.
 - Avoid exposing backend tokens to client-side code paths.
 
+### Application database role
+
+In production `backend` and `mcp` (through `pgbouncer`) connect as `APP_DB_USER` /
+`APP_DB_PASSWORD`; `db`, `migrate` and `pipeline` keep the owner role
+(`POSTGRES_USER`). Both variables fall back to `POSTGRES_USER` / `POSTGRES_PASSWORD`
+when unset, so until the role below exists and the `.env` lines are added,
+nothing changes. Set both or neither.
+
+What the backend needs at runtime (checked by grepping `backend/app` and
+`packages/internnexus-core`): DML only (including `DELETE`, `SELECT ... FOR UPDATE`),
+`pg_advisory_xact_lock`, and `set_config('hnsw.*', ..., true)` (a user-settable
+pgvector GUC). No DDL, `CREATE EXTENSION`, `TRUNCATE`, `VACUUM` or session advisory
+locks. Migrations and the pipeline stay on the owner role. One-off CLIs
+(`app.maintenance`, `app.prune_analytics`, `app.rotate_resumes`) run through the
+`backend` service and therefore as the app role.
+
+One-time setup, as the owner on the VPS (`docker compose exec db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"`);
+`<owner>` is the value of `POSTGRES_USER`, `<db>` of `POSTGRES_DB`, and pick a long random
+password (use hex or base64 characters so it needs no quoting in a `.env` file):
+
+```sql
+CREATE ROLE internnexus_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '<password>';
+GRANT CONNECT ON DATABASE <db> TO internnexus_app;
+GRANT USAGE ON SCHEMA public TO internnexus_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO internnexus_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO internnexus_app;
+-- Tables and sequences created by future migrations (run by <owner>):
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO internnexus_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO internnexus_app;
+ALTER ROLE internnexus_app SET statement_timeout = '15s';
+```
+
+Then add to `/srv/internnexus/.env` and redeploy (or `up -d backend mcp pgbouncer`):
+
+```
+APP_DB_USER=internnexus_app
+APP_DB_PASSWORD=<password>
+```
+
+Rollback is removing those two lines. The 15 s `statement_timeout` also applies to the
+one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
+owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
+
 ### Maintenance Mode
 
 - Admin panel → **Maintenance** (`/admin/maintenance`) toggles a single-row DB flag
