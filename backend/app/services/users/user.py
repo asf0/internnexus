@@ -8,14 +8,17 @@ from datetime import datetime, timezone
 from typing import TypedDict
 
 from fastapi import Depends
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.db import get_db
 from app.models import (
     Account,
+    Admin,
     AppliedJob,
+    JobClick,
     MCPApiKey,
+    MCPInvocation,
     PasswordHistory,
     Session,
     SavedJob,
@@ -25,6 +28,7 @@ from app.models import (
 )
 from app.repositories.account import AccountRepository
 from app.repositories.user import UserRepository
+from app.services.users.admin_roles import ensure_another_super_admin_remains
 
 
 class UserProfileData(TypedDict):
@@ -135,7 +139,12 @@ class UserService:
         return user
 
     async def delete_account(self, user: User) -> None:
-        """Soft delete user account (GDPR compliant)."""
+        """Soft delete a user account, scrubbing personal data and unlinking history.
+
+        Raises LastSuperAdminError if the user is the only active super admin.
+        """
+        await ensure_another_super_admin_remains(self.session, user.id)
+
         user.is_deleted = True
         user.deleted_at = datetime.now(timezone.utc)
 
@@ -155,9 +164,16 @@ class UserService:
         user.password_changed_at = None
         user.skills = None
         user.preferred_locations = None
+        user.notes = None
+
+        # The user row survives (soft delete), so ON DELETE SET NULL never
+        # fires: unlink the analytics rows here or they stay tied to this id.
+        for model in (JobClick, MCPInvocation):
+            await self.session.execute(update(model).where(model.user_id == user.id).values(user_id=None))
 
         # Remove every user-owned row; only the scrubbed user row is kept.
         for model in (
+            Admin,
             Account,
             Session,
             UserResume,

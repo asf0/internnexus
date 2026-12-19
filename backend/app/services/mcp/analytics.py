@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
+
 from app.infra import db as db_runtime
 from app.models import MCPInvocation
 
@@ -79,21 +81,31 @@ async def record_mcp_invocation(
 ) -> None:
     """Write one event in an independent session without affecting the tool result."""
     category = error_category if error_category and _SAFE_CATEGORY.fullmatch(error_category) else None
-    try:
-        async with db_runtime.AsyncSessionLocal() as session:
-            session.add(
-                MCPInvocation(
-                    user_id=user_id,
-                    mcp_api_key_id=key_id,
-                    tool_name=tool_name[:80],
-                    success=success,
-                    duration_ms=max(0, min(int(duration_ms), 2_147_483_647)),
-                    job_id=job_id,
-                    result_count=None if result_count is None else max(0, int(result_count)),
-                    error_category=category,
-                    metadata_=sanitize_mcp_metadata(metadata),
+    # A job id that does not exist (a guessed or stale id is the usual cause of
+    # a failed call) violates the foreign key and used to lose the whole
+    # event; such an event is stored without the id instead.
+    for event_job_id in dict.fromkeys((job_id, None)):
+        try:
+            async with db_runtime.AsyncSessionLocal() as session:
+                session.add(
+                    MCPInvocation(
+                        user_id=user_id,
+                        mcp_api_key_id=key_id,
+                        tool_name=tool_name[:80],
+                        success=success,
+                        duration_ms=max(0, min(int(duration_ms), 2_147_483_647)),
+                        job_id=event_job_id,
+                        result_count=None if result_count is None else max(0, int(result_count)),
+                        error_category=category,
+                        metadata_=sanitize_mcp_metadata(metadata),
+                    )
                 )
-            )
-            await session.commit()
-    except Exception:
-        logger.exception("Failed to record MCP invocation analytics", extra={"tool_name": tool_name[:80]})
+                await session.commit()
+            return
+        except IntegrityError:
+            if event_job_id is None:
+                logger.exception("Failed to record MCP invocation analytics", extra={"tool_name": tool_name[:80]})
+                return
+        except Exception:
+            logger.exception("Failed to record MCP invocation analytics", extra={"tool_name": tool_name[:80]})
+            return

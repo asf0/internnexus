@@ -17,6 +17,8 @@ from internnexus_core.text import clean_text_for_embedding
 logger = logging.getLogger(__name__)
 
 OPENAI_COMPATIBLE_PROVIDER = "openai-compatible"
+# Longest provider-requested retry delay (Retry-After) that is honoured.
+MAX_RETRY_AFTER_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -273,7 +275,12 @@ class QueryEmbeddingService:
                 if attempt >= 3 or not _is_retryable_exception(exc):
                     raise
                 exponential = min(10.0, float(2 ** (attempt - 1)))
-                provider_delay = max(0.0, float(getattr(exc, "retry_after", None) or 0.0))
+                # A provider-chosen delay is honoured only up to a ceiling: the
+                # caller is a web request (or a pipeline batch) waiting on it.
+                provider_delay = min(
+                    MAX_RETRY_AFTER_SECONDS,
+                    max(0.0, float(getattr(exc, "retry_after", None) or 0.0)),
+                )
                 delay = max(exponential, provider_delay) + self._random_value() * 0.5
                 logger.warning("Retrying embedding request after attempt %d in %.1fs: %s", attempt, delay, exc)
                 await self._sleep(delay)

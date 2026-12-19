@@ -43,9 +43,17 @@ def create_access_token(
 
     to_encode.update({"exp": expire})
 
-    encoded_jwt = jwt.encode(to_encode, settings.auth_secret, algorithm=settings.jwt_algorithm)
+    encoded_jwt = jwt.encode(to_encode, _signing_secret(settings), algorithm=settings.jwt_algorithm)
 
     return encoded_jwt
+
+
+def _signing_secret(settings: Any) -> str:
+    """Never sign or verify with an empty key: such tokens could be forged by anyone."""
+    secret = settings.auth_secret
+    if not secret:
+        raise RuntimeError("AUTH_SECRET is required to sign and verify logins")
+    return secret
 
 
 def decode_access_token(token: str) -> dict[str, Any] | None:
@@ -61,7 +69,7 @@ def decode_access_token(token: str) -> dict[str, Any] | None:
         settings = get_settings()
         payload = jwt.decode(
             token,
-            settings.auth_secret,
+            _signing_secret(settings),
             algorithms=[settings.jwt_algorithm],
             options={"require": ["sub", "jti", "iat", "exp"]},
         )

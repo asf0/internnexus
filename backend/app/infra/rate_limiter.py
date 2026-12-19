@@ -7,6 +7,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from app.infra.config import get_settings
+from app.infra.trusted_networks import parse_trusted_networks
 
 
 def _parse_ip(value: str | None) -> str | None:
@@ -22,31 +23,12 @@ def _parse_ip(value: str | None) -> str | None:
         return None
 
 
-def _parse_networks(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for entry in raw.split(","):
-        token = entry.strip()
-        if not token:
-            continue
-        try:
-            if "/" in token:
-                networks.append(ipaddress.ip_network(token, strict=False))
-            else:
-                # Interpret a single address as a /32 or /128 network.
-                ip = ipaddress.ip_address(token)
-                suffix = "/32" if ip.version == 4 else "/128"
-                networks.append(ipaddress.ip_network(f"{ip}{suffix}", strict=False))
-        except ValueError:
-            continue
-    return networks
-
-
 @lru_cache
 def _get_trusted_proxy_networks() -> (
     list[ipaddress.IPv4Network | ipaddress.IPv6Network]
 ):
     settings = get_settings()
-    return _parse_networks(settings.trusted_proxy_ips)
+    return parse_trusted_networks(settings.trusted_proxy_ips)
 
 
 def _request_source_ip(request) -> str:
@@ -54,16 +36,17 @@ def _request_source_ip(request) -> str:
 
 
 def _should_trust_proxy_headers(request) -> bool:
-    """Only trust forwarded headers if explicitly enabled.
+    """Trust forwarded headers only when enabled and only from allowlisted sources.
 
-    If TRUSTED_PROXY_IPS is set, only direct source IPs in that allowlist are trusted.
+    Settings validation refuses TRUST_PROXY_HEADERS without a valid
+    TRUSTED_PROXY_IPS, so an empty allowlist here means "trust nobody".
     """
     settings = get_settings()
     if not settings.trust_proxy_headers:
         return False
     networks = _get_trusted_proxy_networks()
     if not networks:
-        return True
+        return False
     source_ip = ipaddress.ip_address(_request_source_ip(request))
     return any(source_ip in network for network in networks)
 
@@ -97,11 +80,37 @@ def get_real_client_ip(request):
     return source_ip
 
 
+def rate_limit_key(request) -> str:
+    """Bucket key for one caller.
+
+    Buckets are per caller and per endpoint function (``key_style="endpoint"``),
+    not per URL: with per-URL buckets every ``/jobs/{id}`` path got a fresh
+    allowance, so cycling ids made the limits meaningless.
+
+    The one caller that must not share a single bucket is our own frontend
+    rendering pages server-side: those requests arrive from a trusted proxy
+    address with no visitor address attached, and one bucket for all of them
+    would 429 page renders as soon as a crawler walked the job pages. They
+    keep a bucket per path instead.
+    """
+    client_ip = get_real_client_ip(request)
+    if client_ip == _request_source_ip(request) and _should_trust_proxy_headers(request):
+        return f"internal:{request.url.path}"
+    return client_ip
+
+
 def _build_limiter() -> Limiter:
     settings = get_settings()
     if settings.redis_url:
-        return Limiter(key_func=get_real_client_ip, storage_uri=settings.redis_url)
-    return Limiter(key_func=get_real_client_ip)
+        return Limiter(
+            key_func=rate_limit_key,
+            key_style="endpoint",
+            storage_uri=settings.redis_url,
+            # A Redis outage must degrade to per-process limits, not turn
+            # every rate-limited route into a 500.
+            in_memory_fallback_enabled=True,
+        )
+    return Limiter(key_func=rate_limit_key, key_style="endpoint")
 
 
 _PER_MINUTE_60 = "60/minute"
@@ -114,6 +123,10 @@ RATE_LIMITS = {
     "jobs_list": _PER_MINUTE_60,
     "jobs_detail": _PER_MINUTE_60,
     "filters": _PER_MINUTE_30,
+    # Related jobs are fetched server-side on every job page render, so all
+    # visitors of one job share a bucket; 30/minute emptied the module on a
+    # busy posting.
+    "jobs_related": "120/minute",
     # A daily revalidation generates one chunk per 50k jobs (about 15 for the
     # current catalogue) in a burst; 10/minute rejected the later chunks with
     # 429s, leaving the sitemap partially generated. The limit still stops a

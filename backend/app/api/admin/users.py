@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,11 +27,12 @@ from app.schemas.admin import (
 from app.schemas.mappers import user_to_admin_response
 from app.auth.dependencies import AdminDep, SuperAdminDep
 from app.infra.db import get_db
-from app.models import Admin, AdminRole, Job, JobClick, User
+from app.models import Admin, AdminRole, Job, JobClick, MCPApiKey, Session, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
 from .shared import _add_admin_audit_log, paginate, paginate_job_clicks
-from app.infra.commit import commit_or_500
+from app.infra.commit import commit_or_500, conflict_on_integrity_error
+from app.services.users.admin_roles import LastSuperAdminError, ensure_another_super_admin_remains
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -48,6 +49,14 @@ def _base_user_query():
         )
         .order_by(User.created_at.desc())
     )
+
+
+async def _require_another_super_admin(db: AsyncSession, user_id: UUID) -> None:
+    """409 if the pending change would remove the last active super admin."""
+    try:
+        await ensure_another_super_admin_remains(db, user_id)
+    except LastSuperAdminError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 async def _get_user_or_404(db: AsyncSession, user_id: UUID, *, stmt=None) -> User:
@@ -237,6 +246,19 @@ async def export_users_csv(
             }
         )
 
+    # The export holds every user's email, name and admin notes; record who
+    # took it. Done after the rows are written: the commit expires the loaded
+    # user objects.
+    await _add_admin_audit_log(
+        db,
+        actor_user_id=admin.user_id,
+        action="user.export",
+        target_type="user",
+        target_id=None,
+        metadata={"rows": len(users)},
+    )
+    await commit_or_500(db, operation="record user export", detail="Database operation failed")
+
     # Reset buffer position
     output.seek(0)
 
@@ -321,6 +343,8 @@ async def grant_admin(
     existing_admin = admin_result.scalar_one_or_none()
 
     if existing_admin:
+        if existing_admin.role == AdminRole.super_admin and role != AdminRole.super_admin:
+            await _require_another_super_admin(db, user_id)
         # Update existing admin record
         existing_admin.role = role
         existing_admin.granted_by = super_admin.user_id
@@ -345,7 +369,13 @@ async def grant_admin(
         target_id=user_id,
         metadata={"role": role.value},
     )
-    await commit_or_500(db, operation="grant admin", detail="Database operation failed")
+    await commit_or_500(
+        db,
+        operation="grant admin",
+        detail="Database operation failed",
+        # Two grants for the same new admin race on the unique user_id.
+        error_mapper=conflict_on_integrity_error("Admin access for this user was changed concurrently. Try again."),
+    )
 
     return {"message": "Admin access granted", "role": role.value}
 
@@ -382,6 +412,9 @@ async def revoke_admin(
     # Prevent self-revocation
     if admin.user_id == super_admin.user_id:
         raise HTTPException(status_code=400, detail="Cannot revoke your own admin access")
+
+    if admin.role == AdminRole.super_admin:
+        await _require_another_super_admin(db, user_id)
 
     await _add_admin_audit_log(
         db,
@@ -425,9 +458,20 @@ async def deactivate_user(
     if user.id == super_admin.user_id:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
 
+    await _require_another_super_admin(db, user_id)
+
     # Deactivate user
     user.is_deleted = True
     user.deleted_at = datetime.now(timezone.utc)
+
+    # End every way in, not just new requests: without this, reactivating the
+    # user later silently revived their unexpired logins and API keys.
+    await db.execute(delete(Session).where(Session.user_id == user_id))
+    await db.execute(
+        update(MCPApiKey)
+        .where(MCPApiKey.user_id == user_id, MCPApiKey.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
 
     await _add_admin_audit_log(
         db,
@@ -512,15 +556,16 @@ async def hard_delete_user(
 
     # Ensure the user exists before proceeding.
     user = await _get_user_or_404(db, user_id)
+    await _require_another_super_admin(db, user_id)
 
-    # Hard delete user
+    # Hard delete user. The audit row outlives the user, so it records the id
+    # only: keeping the address would defeat the deletion.
     await _add_admin_audit_log(
         db,
         actor_user_id=super_admin.user_id,
         action="user.hard_delete",
         target_type="user",
         target_id=user_id,
-        metadata={"email": user.email},
     )
     await db.delete(user)
     await commit_or_500(db, operation="hard delete user", detail="Database operation failed")

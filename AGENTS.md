@@ -135,6 +135,10 @@ cd frontend && pnpm run lint && pnpm test
 
 ## Project Reality Notes (Keep Accurate)
 
+- The backend has no published ports, but it is **not** private: the frontend
+  rewrites browser `/api/...` requests to it (`frontend/next.config.mjs`). Treat
+  every backend route as internet-facing; anonymous routes need their own input
+  limits and rate limits.
 - Nothing below `backend/app/api/` may import `app.api`. Response contracts live in
   `backend/app/schemas/` precisely so `services/` and `mcp_server.py` can share them.
   `TestLayering` in `backend/tests/test_import_chains.py` enforces this.
@@ -321,10 +325,17 @@ owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 
 - **`RESUME_ENCRYPTION_KEY` is required in production.** New resume ciphertexts use
   this dedicated Fernet key; without it, resume uploads fail. Legacy blobs encrypted
-  with the old `AUTH_SECRET`-derived key still decrypt (MultiFernet). It is independent
-  of `AUTH_SECRET` — rotating the JWT secret does not affect resume decryption.
-  Rotate the key by generating a new one, then re-encrypting existing rows (dry-run by
-  default): `docker compose run --rm backend python -m app.rotate_resumes --apply`.
+  with the old `AUTH_SECRET`-derived key still decrypt (MultiFernet) until they are
+  re-encrypted, so **do not rotate `AUTH_SECRET` before running the rotation below
+  once**: rows still under the legacy key would become undecryptable.
+- **Rotating the resume key.** Never just replace `RESUME_ENCRYPTION_KEY`: rows written
+  under the old key could then not be read by anything. In order:
+  1. Move the current key into `RESUME_ENCRYPTION_KEYS_PREVIOUS` (comma-separated,
+     decrypt-only) and set the new key as `RESUME_ENCRYPTION_KEY`; redeploy.
+  2. Dry run: `docker compose run --rm backend python -m app.rotate_resumes`. It must
+     report `undecryptable=0`; it exits non-zero and lists the row ids otherwise.
+  3. Apply: `docker compose run --rm backend python -m app.rotate_resumes --apply`.
+  4. Only after a clean apply, empty `RESUME_ENCRYPTION_KEYS_PREVIOUS`.
 - **`IP_HASH_SECRET`** (optional) keys the click-analytics IP pseudonym; falls back to
   `AUTH_SECRET` when unset.
 - **Analytics retention.** `mcp_invocations` is pruned by

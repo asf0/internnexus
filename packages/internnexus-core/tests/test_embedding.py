@@ -464,3 +464,26 @@ async def test_real_auth_response_through_embed_many_stops_after_one_request(mon
     await client.aclose()
 
     assert requests == ["Bearer k1"]  # no retries, no per-item fallback
+
+
+@pytest.mark.asyncio
+async def test_provider_retry_after_is_capped():
+    """An unbounded Retry-After held a web request (and its connection) open."""
+    from internnexus_core.embedding import MAX_RETRY_AFTER_SECONDS
+
+    delays: list[float] = []
+
+    async def _record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    service = QueryEmbeddingService(sleep=_record_sleep, random_value=lambda: 0.0)
+
+    async def _once(_texts):
+        raise RateLimitError("429", retry_after=86_400.0)
+
+    service._embed_openai_compatible_many_once = _once  # type: ignore[method-assign]
+
+    with pytest.raises(RateLimitError):
+        await service.embed_many(["a"], batch_size=1)
+
+    assert delays and all(delay <= MAX_RETRY_AFTER_SECONDS for delay in delays)

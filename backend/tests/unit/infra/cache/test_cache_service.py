@@ -113,3 +113,72 @@ class TestCacheFactory:
         assert first is second
         await first.set("shared:key", {"value": 42}, ttl=60)
         assert await second.get("shared:key") == {"value": 42}
+
+
+class TestInMemoryCacheBounds:
+    """Entry counts alone did not bound memory, and eviction ignored use."""
+
+    @pytest.mark.asyncio
+    async def test_total_bytes_are_bounded(self) -> None:
+        cache = InMemoryCacheService(maxsize=1000, max_bytes=10_000)
+        for index in range(50):
+            await cache.set(f"key{index}", "x" * 1_000, ttl=60)
+
+        assert cache._bytes <= 10_000
+        assert cache._bytes == sum(len(value) for value, _ in cache._cache.values())
+        assert await cache.get("key49") == "x" * 1_000
+        assert await cache.get("key0") is None
+
+    @pytest.mark.asyncio
+    async def test_value_larger_than_budget_is_refused_without_evicting_others(self) -> None:
+        cache = InMemoryCacheService(maxsize=1000, max_bytes=1_000)
+        await cache.set("small", "ok", ttl=60)
+
+        assert await cache.set("huge", "x" * 5_000, ttl=60) is False
+        assert await cache.get("huge") is None
+        assert await cache.get("small") == "ok"
+
+    @pytest.mark.asyncio
+    async def test_reads_protect_an_entry_from_eviction(self) -> None:
+        cache = InMemoryCacheService(maxsize=3)
+        await cache.set("session", "keep", ttl=60)
+        await cache.set("b", 1, ttl=60)
+        await cache.set("c", 2, ttl=60)
+
+        assert await cache.get("session") == "keep"  # now the most recently used
+        await cache.set("d", 3, ttl=60)
+        await cache.set("e", 4, ttl=60)
+
+        assert await cache.get("session") == "keep"
+        assert await cache.get("b") is None
+
+    @pytest.mark.asyncio
+    async def test_overwrite_and_delete_keep_byte_accounting_exact(self) -> None:
+        cache = InMemoryCacheService(maxsize=10, max_bytes=10_000)
+        await cache.set("a", "x" * 100, ttl=60)
+        await cache.set("a", "y" * 10, ttl=60)
+        await cache.set("b", "z" * 50, ttl=60)
+        await cache.delete("b")
+        await cache.delete_pattern("nothing*")
+
+        assert cache._bytes == len(json.dumps("y" * 10))
+
+    @pytest.mark.asyncio
+    async def test_match_sessions_use_their_own_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.infra.cache import cache_service as module
+
+        monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(redis_url=""))
+        await close_cache_service()
+        try:
+            general = module.get_cache_service()
+            match_store = module.get_match_cache_store()
+
+            assert match_store is not general
+            assert module.get_match_cache_store() is match_store
+            await match_store.set("match:u:s", [1], ttl=60)
+            for index in range(1500):
+                await general.set(f"job:{index}", index, ttl=60)
+            # Job-page traffic can no longer push a live match session out.
+            assert await match_store.get("match:u:s") == [1]
+        finally:
+            await close_cache_service()

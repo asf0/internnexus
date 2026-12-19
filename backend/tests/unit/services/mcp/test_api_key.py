@@ -45,6 +45,7 @@ async def test_authenticate_updates_last_used_for_active_key():
     record = MagicMock(spec=MCPApiKey)
     record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
     record.revoked_at = None
+    record.last_used_at = None
     user = MagicMock(spec=User)
     user.is_deleted = False
     result = MagicMock()
@@ -66,6 +67,7 @@ async def test_authenticate_principal_retains_key_id_for_analytics():
     record.id = uuid4()
     record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
     record.revoked_at = None
+    record.last_used_at = None
     user = MagicMock(spec=User)
     user.is_deleted = False
     result = MagicMock()
@@ -113,3 +115,43 @@ async def test_list_for_user_excludes_revoked_keys():
 
     statement = str(session.execute.await_args.args[0])
     assert "mcp_api_keys.revoked_at IS NULL" in statement
+
+
+def _active_key(last_used_at):
+    record = MagicMock(spec=MCPApiKey)
+    record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+    record.revoked_at = None
+    record.last_used_at = last_used_at
+    user = MagicMock(spec=User)
+    user.is_deleted = False
+    result = MagicMock()
+    result.one_or_none.return_value = (record, user)
+    return record, user, result
+
+
+@pytest.mark.asyncio
+async def test_authenticate_does_not_write_last_used_on_every_call():
+    recent = datetime.now(timezone.utc) - timedelta(seconds=20)
+    record, user, result = _active_key(recent)
+    session = mock_session()
+    session.execute.return_value = result
+
+    principal = await MCPApiKeyService(session).authenticate_principal(MCP_KEY_PREFIX + "secret")
+
+    assert principal is not None and principal.user is user
+    assert record.last_used_at == recent
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("naive", [False, True])
+async def test_authenticate_refreshes_a_stale_last_used(naive: bool):
+    stale = datetime.now(timezone.utc) - timedelta(minutes=5)
+    record, _, result = _active_key(stale.replace(tzinfo=None) if naive else stale)
+    session = mock_session()
+    session.execute.return_value = result
+
+    assert await MCPApiKeyService(session).authenticate_principal(MCP_KEY_PREFIX + "secret") is not None
+
+    assert record.last_used_at > stale
+    session.commit.assert_awaited_once()

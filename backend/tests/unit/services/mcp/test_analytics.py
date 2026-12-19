@@ -253,3 +253,49 @@ def test_mcp_analytics_migration_uses_retention_safe_foreign_keys() -> None:
     assert 'sa.Column("metadata", postgresql.JSONB' in migration
     assert "key_hash" not in migration
     assert "authorization" not in migration.lower()
+
+
+@pytest.mark.asyncio
+async def test_event_for_a_nonexistent_job_is_kept_without_the_job_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The foreign key on job_id used to drop the whole event for a guessed or stale id."""
+    from sqlalchemy.exc import IntegrityError
+
+    stored: list[MCPInvocation] = []
+
+    class Session:
+        def __init__(self) -> None:
+            self.pending: MCPInvocation | None = None
+
+        def add(self, value: MCPInvocation) -> None:
+            self.pending = value
+
+        async def commit(self) -> None:
+            assert self.pending is not None
+            if self.pending.job_id is not None:
+                raise IntegrityError("insert", {}, Exception("fk_mcp_invocations_job_id"))
+            stored.append(self.pending)
+
+    class Context:
+        async def __aenter__(self) -> Session:
+            return Session()
+
+        async def __aexit__(self, *_args) -> None:
+            return None
+
+    monkeypatch.setattr(mcp_analytics_service.db_runtime, "AsyncSessionLocal", lambda: Context())
+    user_id = uuid4()
+
+    await record_mcp_invocation(
+        user_id=user_id,
+        key_id=uuid4(),
+        tool_name="get_job",
+        success=False,
+        duration_ms=3,
+        job_id=uuid4(),
+        error_category="validation_error",
+    )
+
+    assert len(stored) == 1
+    assert stored[0].job_id is None
+    assert stored[0].user_id == user_id
+    assert stored[0].error_category == "validation_error"

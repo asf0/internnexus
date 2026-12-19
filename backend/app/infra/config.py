@@ -7,6 +7,12 @@ from pydantic_settings import SettingsConfigDict
 from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
 
 from app.infra.paths import ENV_FILE
+from app.infra.trusted_networks import parse_trusted_networks
+
+
+def split_fernet_keys(raw: str) -> list[str]:
+    """Split a comma-separated list of Fernet keys, dropping blanks."""
+    return [key.strip() for key in raw.split(",") if key.strip()]
 
 
 class Settings(PostgresSettingsMixin):
@@ -33,7 +39,7 @@ class Settings(PostgresSettingsMixin):
     )
 
     # Auth/JWT configuration
-    auth_secret: str
+    auth_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expiration_hours: int = 24
     app_name: str = "InternNexus API"
@@ -54,6 +60,16 @@ class Settings(PostgresSettingsMixin):
     # When set, new resumes are encrypted with this key while legacy blobs
     # encrypted with the AUTH_SECRET-derived key remain decryptable.
     resume_encryption_key: str = ""
+    # Earlier RESUME_ENCRYPTION_KEY values (comma-separated), used only to
+    # decrypt. Rotation: move the current key here, set a new current key,
+    # run app.rotate_resumes --apply, then empty this again.
+    resume_encryption_keys_previous: str = ""
+
+    # Serve /docs, /redoc and /openapi.json. Off by default: every backend
+    # route is reachable from the internet through the frontend's /api
+    # rewrite, and the schema lists the whole admin surface. Set
+    # ENABLE_API_DOCS=true for local development.
+    enable_api_docs: bool = False
 
     # Dedicated HMAC key for pseudonymizing client IPs in click analytics.
     # Falls back to auth_secret when unset so that rotating the JWT signing
@@ -133,7 +149,11 @@ class Settings(PostgresSettingsMixin):
     @field_validator("auth_secret")
     @classmethod
     def validate_auth_secret_strength(cls, v: str) -> str:
-        if len(v) < 32:
+        # Empty is allowed here so processes that never sign or verify logins
+        # (the MCP server) can run without holding the secret. The API refuses
+        # to start without it (app.main), and every use goes through
+        # require_auth_secret / the checks next to each use.
+        if v and len(v) < 32:
             raise ValueError("auth_secret must be at least 32 characters for security")
         return v
 
@@ -152,10 +172,57 @@ class Settings(PostgresSettingsMixin):
             ) from exc
         return v
 
+    @field_validator("resume_encryption_keys_previous")
+    @classmethod
+    def validate_previous_resume_keys(cls, v: str) -> str:
+        for position, key in enumerate(split_fernet_keys(v), start=1):
+            try:
+                Fernet(key.encode())
+            except Exception as exc:
+                raise ValueError(
+                    f"RESUME_ENCRYPTION_KEYS_PREVIOUS entry {position} is not a valid Fernet key"
+                ) from exc
+        return v
+
+    @property
+    def previous_resume_encryption_keys(self) -> list[str]:
+        return split_fernet_keys(self.resume_encryption_keys_previous)
+
+    @model_validator(mode="after")
+    def validate_trusted_proxies(self) -> "Settings":
+        """Refuse proxy trust without a usable allowlist.
+
+        Trusting forwarded headers from every source lets any caller pick its
+        own rate-limit key and logged address, so a typo in TRUSTED_PROXY_IPS
+        must stop the process instead of silently trusting everyone.
+        """
+        if not self.trust_proxy_headers:
+            return self
+        try:
+            networks = parse_trusted_networks(self.trusted_proxy_ips)
+        except ValueError as exc:
+            raise ValueError(f"TRUSTED_PROXY_IPS contains an invalid entry: {exc}") from exc
+        if not networks:
+            raise ValueError(
+                "TRUST_PROXY_HEADERS is enabled but TRUSTED_PROXY_IPS is empty; "
+                "list the proxy addresses or CIDRs to trust (for example 172.16.0.0/12)"
+            )
+        return self
+
     @property
     def resolved_ip_hash_secret(self) -> str:
         """HMAC key for IP pseudonymization; falls back to auth_secret when unset."""
-        return self.ip_hash_secret or self.auth_secret
+        secret = self.ip_hash_secret or self.auth_secret
+        if not secret:
+            # An empty HMAC key would make the pseudonyms trivially reversible.
+            raise RuntimeError("IP_HASH_SECRET or AUTH_SECRET must be set to pseudonymize client IPs")
+        return secret
+
+    def require_auth_secret(self) -> str:
+        """The login signing secret, or a startup-style error when it is not configured."""
+        if not self.auth_secret:
+            raise RuntimeError("AUTH_SECRET is required")
+        return self.auth_secret
 
     @model_validator(mode="after")
     def validate_match_weights_sum(self) -> "Settings":

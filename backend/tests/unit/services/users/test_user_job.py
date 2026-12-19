@@ -148,3 +148,27 @@ async def test_apply_from_mcp_reads_url_before_commit_expires_job():
         "https://employer.example/apply?utm_campaign=ai-agent&utm_medium=mcp&utm_source=internnexus"
     )
     assert job.expired is True
+
+
+@pytest.mark.parametrize(
+    "apply_url",
+    ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "//example.com/x", "https://", "", None],
+)
+def test_mcp_apply_url_only_hands_out_web_links(apply_url):
+    from types import SimpleNamespace
+
+    from app.services.users.user_job import ApplyLinkUnavailableError, UserJobService
+
+    with pytest.raises(ApplyLinkUnavailableError):
+        UserJobService.mcp_apply_url(SimpleNamespace(apply_url=apply_url))
+
+
+def test_mcp_apply_url_keeps_valid_links():
+    from types import SimpleNamespace
+
+    from app.services.users.user_job import UserJobService
+
+    url = UserJobService.mcp_apply_url(SimpleNamespace(apply_url="https://jobs.example.com/apply/1"))
+
+    assert url.startswith("https://jobs.example.com/apply/1")
+    assert "utm_medium=mcp" in url

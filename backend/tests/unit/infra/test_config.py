@@ -119,3 +119,41 @@ def test_embedding_query_prefix_reads_literal_backslash_n_as_newline() -> None:
 
 def test_embedding_query_prefix_can_be_disabled() -> None:
     assert Settings(**_settings_kwargs(embedding_query_prefix="")).embedding_query_prefix == ""
+
+
+def test_proxy_trust_requires_a_valid_allowlist() -> None:
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_IPS is empty"):
+        Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips=""))
+    with pytest.raises(ValidationError, match="invalid entry"):
+        Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12,nope"))
+
+    settings = Settings(**_settings_kwargs(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12"))
+    assert settings.trusted_proxy_ips == "172.16.0.0/12"
+    # Without trust the allowlist is irrelevant and may stay empty.
+    assert Settings(**_settings_kwargs(trust_proxy_headers=False, trusted_proxy_ips="")).trust_proxy_headers is False
+
+
+def test_previous_resume_keys_are_validated_and_split() -> None:
+    from cryptography.fernet import Fernet
+
+    first, second = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    settings = Settings(**_settings_kwargs(resume_encryption_keys_previous=f" {first} , {second},"))
+
+    assert settings.previous_resume_encryption_keys == [first, second]
+    assert Settings(**_settings_kwargs()).previous_resume_encryption_keys == []
+    with pytest.raises(ValidationError, match="entry 2 is not a valid Fernet key"):
+        Settings(**_settings_kwargs(resume_encryption_keys_previous=f"{first},not-a-key"))
+
+
+def test_auth_secret_may_be_absent_but_never_weak() -> None:
+    """The MCP server runs without it; the API checks for it at startup."""
+    settings = Settings(**_settings_kwargs(auth_secret=""))
+
+    with pytest.raises(RuntimeError, match="AUTH_SECRET is required"):
+        settings.require_auth_secret()
+    with pytest.raises(RuntimeError, match="IP_HASH_SECRET or AUTH_SECRET"):
+        _ = settings.resolved_ip_hash_secret
+    assert Settings(**_settings_kwargs(auth_secret="", ip_hash_secret="k" * 32)).resolved_ip_hash_secret == "k" * 32
+    with pytest.raises(ValidationError, match="at least 32 characters"):
+        Settings(**_settings_kwargs(auth_secret="short"))
+    assert Settings(**_settings_kwargs()).require_auth_secret() == "x" * 32

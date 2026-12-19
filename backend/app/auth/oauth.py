@@ -52,7 +52,10 @@ async def verify_google_token(access_token: str) -> VerifiedOAuthUser:
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(url, params={"access_token": access_token})
+            # In the body, never the query string: URLs are written to access
+            # and client logs, and this is a live credential for the user's
+            # Google profile.
+            response = await client.post(url, data={"access_token": access_token})
 
             if response.status_code == 400:
                 raise OAuthVerificationError("google", "Invalid or expired token")

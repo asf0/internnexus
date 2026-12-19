@@ -56,6 +56,18 @@ class ParsedSearch:
     simple_terms: list[str] = field(default_factory=list)
 
 
+# Limits for pipe-delimited filters. The UI's multi-selects stay far below these.
+MAX_FILTER_VALUES = 50
+MAX_FILTER_VALUE_LENGTH = 100
+# Longest raw filter string worth accepting at the API boundary.
+MAX_FILTER_LENGTH = MAX_FILTER_VALUES * (MAX_FILTER_VALUE_LENGTH + 1)
+
+
+def escape_like(value: str) -> str:
+    """Escape LIKE/ILIKE metacharacters so user text matches literally (use with ``escape="\\"``)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """Split a pipe-delimited filter value, stripping each token.
 
@@ -64,7 +76,10 @@ def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """
     if not value:
         return []
-    tokens = [token.strip() for token in value.split("|")]
+    # Bounded on both axes: every value becomes SQL predicates (three ILIKEs
+    # per location) or an in-memory scan, and callers are anonymous.
+    raw_tokens = value.split("|", MAX_FILTER_VALUES)[:MAX_FILTER_VALUES]
+    tokens = [token.strip()[:MAX_FILTER_VALUE_LENGTH] for token in raw_tokens]
     return [token for token in tokens if token] if drop_empty else tokens
 
 
@@ -184,7 +199,16 @@ class SearchParser:
             field_name = token.field.lower() if token.field else ""
             if field_name not in self.VALID_FIELDS:
                 field_name = None
-            return SearchTerm(token.value, field=field_name)
+            value = token.value
+            if len(value) >= 2 and value[0] == "(" and value[-1] == ")":
+                # field:(a OR b) scopes every term of the group to the field.
+                # It used to be searched as the literal text "(a OR b)".
+                group = SearchParser(SearchLexer(value[1:-1]).tokens).parse()
+                _apply_field(group, field_name)
+                return group
+            if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                return SearchTerm(value[1:-1], field=field_name, is_exact=True)
+            return SearchTerm(value, field=field_name)
 
         if token.type == TokenType.QUOTE:
             self.consume()
@@ -195,6 +219,16 @@ class SearchParser:
             return SearchTerm(token.value)
 
         raise ValueError(f"Unexpected token: {token.type}")
+
+
+def _apply_field(node: BooleanExpr | SearchTerm, field_name: str | None) -> None:
+    """Scope every term under ``node`` that has no field of its own to ``field_name``."""
+    if isinstance(node, SearchTerm):
+        if node.field is None:
+            node.field = field_name
+        return
+    for term in node.terms:
+        _apply_field(term, field_name)
 
 
 def parse_search_query(query: str) -> ParsedSearch:

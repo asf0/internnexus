@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from urllib.parse import urlparse
 from uuid import UUID
 
 from sqlalchemy import BigInteger, bindparam, func, select
@@ -13,6 +14,10 @@ from app.infra.url import add_utm_params
 
 class JobNotFoundError(LookupError):
     pass
+
+
+class ApplyLinkUnavailableError(Exception):
+    """The job's stored application URL is not a web link that can be handed out."""
 
 
 class UserJobService:
@@ -153,4 +158,10 @@ class UserJobService:
 
     @staticmethod
     def mcp_apply_url(job: Job) -> str:
+        # The URL is handed to an AI agent that may open it. Rows ingested
+        # before URL validation existed can hold any scheme (javascript:,
+        # file:, data:), so only real web links leave this service.
+        parsed = urlparse(job.apply_url or "")
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ApplyLinkUnavailableError
         return add_utm_params(job.apply_url, source="internnexus", medium="mcp", campaign="ai-agent")

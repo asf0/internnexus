@@ -25,7 +25,9 @@ else:
     # Use a sync URL for alembic migrations (asyncpg -> psycopg2)
     sync_database_url = settings.resolved_database_url.replace("+asyncpg", "+psycopg2")
 
-config.set_main_option("sqlalchemy.url", sync_database_url)
+# The option store interpolates "%": a percent-encoded password ("p%40ss")
+# would otherwise fail here with an interpolation error.
+config.set_main_option("sqlalchemy.url", sync_database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

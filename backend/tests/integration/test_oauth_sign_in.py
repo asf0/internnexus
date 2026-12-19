@@ -17,6 +17,14 @@ def _email(prefix: str = "oauth") -> str:
     return f"{prefix}_{uuid4().hex[:8]}@example.com"
 
 
+async def _provider_id(db_session, response) -> str:
+    return (
+        await db_session.execute(
+            select(Account.provider_account_id).where(Account.user_id == response.json()["user"]["id"])
+        )
+    ).scalar_one()
+
+
 async def _user_count(db: AsyncSession, email: str) -> int:
     return (
         await db.execute(select(func.count()).select_from(User).where(func.lower(User.email) == email.lower()))
@@ -60,25 +68,58 @@ class TestOAuthSignIn:
 
     @pytest.mark.asyncio
     async def test_email_case_variant_matches_existing_user(self, client, db_session):
-        email = _email("case")
-        first = await oauth_sign_in(client, email)
-        second = await oauth_sign_in(client, email.upper().replace("@EXAMPLE.COM", "@example.com"))
+        email, pid = _email("case"), uuid4().hex
+        first = await oauth_sign_in(client, email, provider_account_id=pid)
+        # The provider now reports the address in another case: same person, same user.
+        second = await oauth_sign_in(
+            client, email.upper().replace("@EXAMPLE.COM", "@example.com"), provider_account_id=pid
+        )
 
         assert second.status_code == 200, second.text
         assert second.json()["user"]["id"] == first.json()["user"]["id"]
         assert await _user_count(db_session, email) == 1
 
     @pytest.mark.asyncio
-    async def test_second_provider_links_to_same_user_by_email(self, client, db_session):
+    async def test_other_identity_with_case_variant_email_is_not_a_new_user(self, client, db_session):
+        email = _email("casedup")
+        await oauth_sign_in(client, email)
+        second = await oauth_sign_in(client, email.upper().replace("@EXAMPLE.COM", "@example.com"))
+
+        assert second.status_code == 409, second.text
+        assert await _user_count(db_session, email) == 1
+
+    @pytest.mark.asyncio
+    async def test_second_provider_is_not_linked_by_email_alone(self, client, db_session):
+        """Matching email used to link the new provider and sign the caller in as that user."""
         email = _email("multi")
         gh = await oauth_sign_in(client, email, provider="github")
         google = await oauth_sign_in(client, email, provider="google")
 
-        assert gh.json()["user"]["id"] == google.json()["user"]["id"]
+        assert google.status_code == 409, google.text
+        assert google.json()["detail"]["code"] == "account_exists_other_provider"
+        assert "access_token" not in google.text
         providers = (
             await db_session.execute(select(Account.provider).where(Account.user_id == gh.json()["user"]["id"]))
         ).scalars().all()
-        assert sorted(providers) == ["github", "google"]
+        assert providers == ["github"]
+        # The original provider still works.
+        again = await oauth_sign_in(
+            client, email, provider="github", provider_account_id=await _provider_id(db_session, gh)
+        )
+        assert again.status_code == 200, again.text
+
+    @pytest.mark.asyncio
+    async def test_deactivated_user_cannot_sign_in(self, client, db_session):
+        email, pid = _email("off"), uuid4().hex
+        first = await oauth_sign_in(client, email, provider_account_id=pid)
+        user = await db_session.get(User, first.json()["user"]["id"])
+        user.is_deleted = True
+        await db_session.commit()
+
+        response = await oauth_sign_in(client, email, provider_account_id=pid)
+
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"]["code"] == "account_deactivated"
 
     @pytest.mark.asyncio
     async def test_unverified_password_account_is_claimed(self, client, db_session):
@@ -176,6 +217,11 @@ async def test_concurrent_link_of_same_provider_account_succeeds(db_session, mon
     # Both lookups miss the winner's account, as in the race.
     monkeypatch.setattr(service.account_repo, "get_by_provider_account_id", not_yet_linked)
     monkeypatch.setattr(service.account_repo, "get_by_provider", not_yet_linked)
+
+    async def no_providers_yet(*_args: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(service.account_repo, "get_oauth_providers", no_providers_yet)
     user, token = await service.handle_oauth_callback("github", pid, email, name="Me")
 
     assert token

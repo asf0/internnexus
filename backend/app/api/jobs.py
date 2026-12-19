@@ -29,6 +29,7 @@ from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
 from app.infra.cache.cache_service import CacheService, get_cache_service
 from app.infra.config import get_settings
+from app.infra.ip_pseudonym import pseudonymize_ip
 from app.infra.db import get_db
 from app.models import JobClick, SavedJob, User
 from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter
@@ -50,9 +51,7 @@ OptionalUserDependency = Annotated[User | None, Depends(get_optional_user)]
 
 def _hash_client_ip(client_ip: str) -> str:
     """Create a non-reversible, deployment-keyed pseudonym for click analytics."""
-    secret = get_settings().resolved_ip_hash_secret.encode("utf-8")
-    payload = f"job-click-ip:v1:{client_ip}".encode("utf-8")
-    return hmac.new(secret, payload, hashlib.sha256).hexdigest()[:16]
+    return pseudonymize_ip(client_ip, purpose="job-click-ip:v1")
 
 
 class ClickRequest(BaseModel):
@@ -244,6 +243,13 @@ async def get_locations(
         "match_ids": params.match_ids or "",
         "saved_only": params.saved_only,
         "user_id": str(user.id) if (saved_only and user) else "",
+        # The saved set itself, not just whose it is: keyed on the user alone,
+        # saved-only counts stayed stale for the 15-minute TTL after a save.
+        "saved_ids": hashlib.sha256(
+            "|".join(sorted(str(job_id) for job_id in (saved_job_ids or []))).encode()
+        ).hexdigest()
+        if saved_only
+        else "",
     }
     cache_key = (
         "filters:v2:locations_hierarchy:"
@@ -359,7 +365,7 @@ async def get_job(
 
 
 @router.get("/jobs/{job_id}/related", responses={404: {"description": "Not found"}})
-@limiter.limit(RATE_LIMITS["filters"])
+@limiter.limit(RATE_LIMITS["jobs_related"])
 async def get_related_jobs(
     request: Request,
     job_id: UUID,

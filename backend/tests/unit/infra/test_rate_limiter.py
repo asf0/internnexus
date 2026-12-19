@@ -57,7 +57,7 @@ def test_trusted_proxy_prefers_cf_connecting_ip(monkeypatch):
     monkeypatch.setattr(
         rate_limiter,
         "get_settings",
-        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips=""),
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="10.0.0.0/8"),
     )
     monkeypatch.setattr(rate_limiter, "get_remote_address", lambda request: request.client.host)
 
@@ -101,7 +101,7 @@ def _xff_ip(monkeypatch, trusted: str, xff: str, remote_ip: str = "10.0.0.5"):
 
 def test_x_forwarded_for_ignores_spoofed_leftmost_entry(monkeypatch):
     # Attacker sends "1.2.3.4"; our proxy appends the real client 198.51.100.77.
-    assert _xff_ip(monkeypatch, "", "1.2.3.4, 198.51.100.77") == "198.51.100.77"
+    assert _xff_ip(monkeypatch, "10.0.0.0/8", "1.2.3.4, 198.51.100.77") == "198.51.100.77"
 
 
 def test_x_forwarded_for_skips_trusted_proxies_from_the_right(monkeypatch):
@@ -118,7 +118,7 @@ def test_x_forwarded_for_all_trusted_falls_back_to_source(monkeypatch):
 
 
 def test_x_forwarded_for_malformed_rightmost_falls_back_to_source(monkeypatch):
-    assert _xff_ip(monkeypatch, "", "203.0.113.44, unknown") == "10.0.0.5"
+    assert _xff_ip(monkeypatch, "10.0.0.0/8", "203.0.113.44, unknown") == "10.0.0.5"
 
 
 def test_frontend_container_forwards_cf_ip_from_private_network(monkeypatch):
@@ -152,3 +152,71 @@ def test_public_source_cannot_spoof_cf_ip_even_with_trust_enabled(monkeypatch):
         headers={"CF-Connecting-IP": "198.51.100.9"},
     )
     assert rate_limiter.get_real_client_ip(request) == "203.0.113.10"
+
+
+def test_empty_allowlist_trusts_nobody(monkeypatch):
+    """Trust without an allowlist used to mean "trust every source"."""
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips=""),
+    )
+    monkeypatch.setattr(rate_limiter, "get_remote_address", lambda request: request.client.host)
+
+    request = _request(remote_ip="203.0.113.10", headers={"CF-Connecting-IP": "198.51.100.9"})
+
+    assert rate_limiter.get_real_client_ip(request) == "203.0.113.10"
+
+
+def test_invalid_allowlist_entry_is_an_error():
+    import pytest
+
+    from app.infra.trusted_networks import parse_trusted_networks
+
+    with pytest.raises(ValueError):
+        parse_trusted_networks("172.16.0.0/12,not-an-ip")
+    assert [str(net) for net in parse_trusted_networks(" 10.0.0.0/8 , 192.168.1.7 ")] == [
+        "10.0.0.0/8",
+        "192.168.1.7/32",
+    ]
+
+
+def _keyed_request(monkeypatch, *, remote_ip: str, headers: dict[str, str], path: str):
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12"),
+    )
+    monkeypatch.setattr(rate_limiter, "get_remote_address", lambda request: request.client.host)
+    request = _request(remote_ip=remote_ip, headers=headers)
+    request.url = SimpleNamespace(path=path)
+    return rate_limiter.rate_limit_key(request)
+
+
+def test_visitor_key_is_the_client_ip_whatever_the_path(monkeypatch):
+    first = _keyed_request(
+        monkeypatch, remote_ip="172.18.0.4", headers={"CF-Connecting-IP": "198.51.100.9"}, path="/jobs/a/click"
+    )
+    second = _keyed_request(
+        monkeypatch, remote_ip="172.18.0.4", headers={"CF-Connecting-IP": "198.51.100.9"}, path="/jobs/b/click"
+    )
+
+    assert first == second == "198.51.100.9"
+
+
+def test_server_side_frontend_calls_keep_a_bucket_per_path(monkeypatch):
+    first = _keyed_request(monkeypatch, remote_ip="172.18.0.4", headers={}, path="/jobs/a")
+    second = _keyed_request(monkeypatch, remote_ip="172.18.0.4", headers={}, path="/jobs/b")
+
+    assert first == "internal:/jobs/a"
+    assert second == "internal:/jobs/b"
+
+
+def test_untrusted_source_without_headers_is_keyed_by_its_own_ip(monkeypatch):
+    key = _keyed_request(monkeypatch, remote_ip="203.0.113.10", headers={}, path="/jobs/a")
+
+    assert key == "203.0.113.10"
+
+
+def test_limiter_buckets_are_per_endpoint_not_per_url():
+    assert rate_limiter.limiter._key_style == "endpoint"
