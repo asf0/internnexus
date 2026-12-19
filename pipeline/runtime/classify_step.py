@@ -340,6 +340,7 @@ async def run_classify_step(
     ephemeral_embedder: Any | None = None,
     ephemeral_embed_batch_size: int = 32,
     quiet_when_empty: bool = False,
+    stop_event: asyncio.Event | None = None,
 ) -> ClassifyStepResult:
     """Fetch uncategorized jobs, classify them in batches, and persist updates.
 
@@ -350,6 +351,10 @@ async def run_classify_step(
 
     A job the LLM has already rejected ``max_attempts`` times for its current
     title and description is skipped (see ``Job.classification_failures``).
+
+    When ``stop_event`` is set no further group is fetched: the step ends at the
+    next batch boundary, leaving the rest pending. The background overlap with
+    ingest uses this so it cannot hold the job sync lock for the whole backlog.
     """
     total_query = select(func.count()).select_from(Job).where(_pending(max_attempts))
     total_result = await db.execute(total_query)
@@ -402,7 +407,7 @@ async def run_classify_step(
     ):
         """Fetch the next group and start classifying it without waiting for the result."""
         nonlocal fetched, cursor_posted_at, cursor_id
-        if fetched >= total_jobs:
+        if fetched >= total_jobs or (stop_event is not None and stop_event.is_set()):
             return None
         batch_limit = min(commit_batch_size, total_jobs - fetched)
         batch_result = await db.execute(

@@ -1356,3 +1356,56 @@ async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
 
     assert busy_run_lock == []
     assert "skipped_reason" not in results
+
+
+@pytest.mark.asyncio
+async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(monkeypatch):
+    """The background sweeps must see the same event ingest sets when it finishes."""
+    import asyncio
+
+    from pipeline.runtime.classify_step import ClassifyStepResult
+    from pipeline.runtime.orchestrator import steps as steps_module
+
+    release_ingest = asyncio.Event()
+    events = {}
+
+    async def _fake_fetch_and_ingest(**_kwargs):
+        await asyncio.wait_for(release_ingest.wait(), timeout=5)
+        return _ingest_result(total=1)
+
+    async def _fake_generate_embeddings(**kwargs):
+        events["embed"] = kwargs["stop_event"]
+        return 0, 0
+
+    class _FakeSessionCtx:
+        async def __aenter__(self):
+            return SimpleNamespace()
+
+        async def __aexit__(self, *_a):
+            return None
+
+    async def _fake_run_classify_step(**kwargs):
+        events["classify"] = kwargs["stop_event"]
+        release_ingest.set()
+        return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
+
+    monkeypatch.setattr(steps_module, "fetch_and_ingest", _fake_fetch_and_ingest)
+    monkeypatch.setattr(steps_module, "generate_embeddings", _fake_generate_embeddings)
+    monkeypatch.setattr(steps_module, "run_classify_step", _fake_run_classify_step)
+    monkeypatch.setattr(steps_module, "AsyncSessionLocal", _FakeSessionCtx)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "get_classifier", lambda: object())
+    monkeypatch.setattr(steps_module, "_create_ephemeral_embedder", lambda: object())
+    monkeypatch.setattr(steps_module, "reset_classifier_async", _noop)
+    monkeypatch.setattr(steps_module, "reset_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "trim_process_memory", lambda: None)
+
+    runner = PipelineRunner()
+    runner.config.pipeline.overlap_ai_poll_seconds = 0.01
+    runner._overlap_ai_during_ingest = True
+
+    await runner.step_ingest(None)
+
+    assert isinstance(events["embed"], asyncio.Event)
+    assert events["embed"] is events["classify"]
+    assert events["embed"].is_set()  # set once ingest finished

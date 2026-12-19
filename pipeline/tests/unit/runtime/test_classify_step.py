@@ -745,3 +745,52 @@ async def test_failure_counter_is_guarded_by_the_text_version_too():
     params = list(call.args[0].compile().params.values())
     assert params.index(11) < params.index(22)
     assert "hash-b" in params
+
+
+@pytest.mark.asyncio
+async def test_stop_event_ends_the_sweep_at_the_next_batch_boundary():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=6)
+    groups = [MagicMock(), MagicMock(), MagicMock()]
+    groups[0].all = MagicMock(return_value=_rows(1, 2))
+    groups[1].all = MagicMock(return_value=_rows(3, 4))
+    groups[2].all = MagicMock(return_value=_rows(5, 6))
+    mock_db.execute.side_effect = [total, MagicMock(), *groups, *[MagicMock() for _ in range(4)]]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+    stop = asyncio.Event()
+
+    class _StoppingClassifier(_FakeClassifier):
+        async def classify_batch_with_reasons(self, inputs):
+            stop.set()  # ingest finished while the first group was classifying
+            return [("finance", "ok")] * len(inputs)
+
+    result = await run_classify_step(
+        db=mock_db, classifier=_StoppingClassifier([]), commit_batch_size=2, stop_event=stop
+    )
+
+    # The group already prefetched finishes; the third is never fetched.
+    assert result.processed_count == 4
+    assert mock_db.commit.call_count == 2
+    fetches = [c for c in mock_db.execute.call_args_list if "FROM jobs" in _sql(c.args[0]) and "LIMIT" in _sql(c.args[0])]
+    assert len(fetches) == 2
+
+
+@pytest.mark.asyncio
+async def test_without_a_stop_event_the_whole_backlog_is_processed():
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=4)
+    first, second = MagicMock(), MagicMock()
+    first.all = MagicMock(return_value=_rows(1, 2))
+    second.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [total, MagicMock(), first, second, MagicMock(), MagicMock()]
+    mock_db.commit = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+
+    result = await run_classify_step(
+        db=mock_db, classifier=_FakeClassifier([("finance", "ok")] * 4), commit_batch_size=2
+    )
+
+    assert result.processed_count == 4

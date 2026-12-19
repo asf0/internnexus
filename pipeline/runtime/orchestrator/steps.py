@@ -139,6 +139,7 @@ class StepsMixin(_Base):
                             parallel_batches=bg_parallel_batches,
                             log_exact_remaining=False,
                             quiet_when_empty=True,
+                            stop_event=stop_event,
                         )
                         self._bg_embed_success += s
                         self._bg_embed_errors += e
@@ -169,6 +170,7 @@ class StepsMixin(_Base):
                                 ephemeral_embedder=ephemeral_embedder,
                                 ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
                                 quiet_when_empty=True,
+                                stop_event=stop_event,
                             )
                         self._bg_classify_success += c_res.success_count
                         self._bg_classify_local += c_res.local_count
