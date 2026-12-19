@@ -32,6 +32,10 @@ RUN pnpm run build
 # Create public directory placeholder if it doesn't exist
 RUN mkdir -p /app/public
 
+# Nothing that ships may be group/world writable (the production stage copies
+# these files as root, without --chown, so the runtime user cannot edit them).
+RUN chmod -R go-w /app/.next/standalone /app/.next/static /app/public
+
 # Production stage with standalone output
 # Use Node.js slim image since standalone output requires Node.js runtime
 FROM ${NODE_IMAGE} AS production
@@ -47,10 +51,25 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy standalone output (created by next build with output: 'standalone')
-COPY --from=base --chown=node:node /app/.next/standalone ./
-COPY --from=base --chown=node:node /app/.next/static ./.next/static
-COPY --from=base --chown=node:node /app/public ./public
+# Copy standalone output (created by next build with output: 'standalone').
+# Deliberately no --chown: server.js, node_modules, manifests, chunks and the
+# static assets are root-owned and not writable by the runtime user `node`.
+COPY --from=base /app/.next/standalone ./
+COPY --from=base /app/.next/static ./.next/static
+COPY --from=base /app/public ./public
+
+# The only places Next.js writes at runtime (deploy/compose.prod.yml keeps the
+# root filesystem writable for this): the data/fetch/image cache, the route
+# handler cache, and generated ISR output (.html/.rsc/.meta) next to the
+# compiled pages in .next/server/app. Hand `node` just those directories (not
+# the files in them) so everything else stays read-only to it. Known limit: in
+# .next/server/app the compiled page modules share a directory with the ISR
+# output, so `node` could still replace those files; Next offers no separate
+# output directory for them (experimental.isrFlushToDisk=false would avoid the
+# disk writes entirely, but that is a frontend/next.config change).
+RUN mkdir -p .next/cache .next/server/route-cache \
+    && chown node:node .next/cache .next/server/route-cache \
+    && find .next/server/app -type d -exec chown node:node {} +
 
 USER node
 
