@@ -56,6 +56,7 @@ export function useJobList({
     setPendingAppliedConfirmJobId,
     handleToggleSave,
     handleToggleApplied,
+    confirmApplied,
     handleApply,
   } = useJobActions({ isAuthenticated, initialSavedJobIds, initialAppliedJobIds });
 
@@ -120,6 +121,7 @@ export function useJobList({
     handleClose,
     handleToggleSave,
     handleToggleApplied,
+    confirmApplied,
     handleApply,
     buildPageUrl,
   };

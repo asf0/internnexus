@@ -245,4 +245,88 @@ describe('useJobActions', () => {
       expect(hook.result.current.isSignInPromptOpen).toBe(false);
     });
   });
+
+  describe('confirmApplied', () => {
+    const setup = () =>
+      renderHook(() =>
+        useJobActions({
+          isAuthenticated: true,
+          initialSavedJobIds: [],
+          initialAppliedJobIds: [],
+        })
+      );
+
+    it('marks the job applied, tracks it as pending meanwhile, and clears its own prompt', async () => {
+      let resolveApply: (value: { success: boolean }) => void = () => {};
+      actions.markApplied.mockReturnValue(
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        })
+      );
+      const { result } = setup();
+      act(() => result.current.setPendingAppliedConfirmJobId('job-1'));
+
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.confirmApplied('job-1');
+      });
+      expect(result.current.pendingAppliedJobIds.has('job-1')).toBe(true);
+      expect(result.current.pendingAppliedConfirmJobId).toBe('job-1');
+
+      await act(async () => {
+        resolveApply({ success: true });
+        await pending;
+      });
+
+      expect(result.current.appliedJobIds.has('job-1')).toBe(true);
+      expect(result.current.pendingAppliedJobIds.has('job-1')).toBe(false);
+      expect(result.current.pendingAppliedConfirmJobId).toBeNull();
+      expect(result.current.actionToast).toEqual({
+        type: 'success',
+        message: 'Job marked as applied.',
+      });
+    });
+
+    it('leaves a newer prompt for another job in place', async () => {
+      let resolveApply: (value: { success: boolean }) => void = () => {};
+      actions.markApplied.mockReturnValue(
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        })
+      );
+      const { result } = setup();
+      act(() => result.current.setPendingAppliedConfirmJobId('job-1'));
+
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.confirmApplied('job-1');
+      });
+      // The apply click on another card opens its prompt while job-1 is in flight.
+      act(() => result.current.setPendingAppliedConfirmJobId('job-2'));
+
+      await act(async () => {
+        resolveApply({ success: true });
+        await pending;
+      });
+
+      expect(result.current.pendingAppliedConfirmJobId).toBe('job-2');
+    });
+
+    it('clears its own prompt and reports the error when the request fails', async () => {
+      actions.markApplied.mockResolvedValue({ success: false, error: 'Service unavailable' });
+      const { result } = setup();
+      act(() => result.current.setPendingAppliedConfirmJobId('job-1'));
+
+      await act(async () => {
+        await result.current.confirmApplied('job-1');
+      });
+
+      expect(result.current.appliedJobIds.has('job-1')).toBe(false);
+      expect(result.current.pendingAppliedConfirmJobId).toBeNull();
+      expect(result.current.actionToast).toEqual({
+        type: 'error',
+        message: 'Service unavailable',
+      });
+    });
+  });
 });
