@@ -150,3 +150,14 @@ async def test_rank_matches_enables_iterative_hnsw_scan_before_the_query():
     # Transaction-local (is_local = true), so pooled connections are unaffected.
     assert "set_config('hnsw.iterative_scan', 'relaxed_order', true)" in settings_sql
     assert "set_config('hnsw.ef_search', '100', true)" in settings_sql
+
+
+def test_clamp_01_treats_non_finite_values_as_no_match() -> None:
+    from app.services.matching.scoring import clamp_01
+
+    assert clamp_01(float("nan")) == 0.0
+    assert clamp_01(float("inf")) == 0.0
+    assert clamp_01(float("-inf")) == 0.0
+    assert clamp_01(1.7) == 1.0
+    assert clamp_01(-0.2) == 0.0
+    assert clamp_01(0.42) == 0.42

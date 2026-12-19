@@ -50,3 +50,94 @@ def test_resume_with_current_signature_is_not_reembedded(monkeypatch) -> None:
     )
 
     assert matching._profile_resume_needs_reembed(cast(UserResume, current)) is False
+
+
+class _FakeDb:
+    """Records the order of rollback/commit calls relative to the embed call."""
+
+    def __init__(self, reloaded: object | None) -> None:
+        self.events: list[str] = []
+        self._reloaded = reloaded
+
+    async def rollback(self) -> None:
+        self.events.append("rollback")
+
+    async def commit(self) -> None:
+        self.events.append("commit")
+
+    async def get(self, _model: object, _key: object) -> object | None:
+        self.events.append("get")
+        return self._reloaded
+
+
+def _patch_embedder(monkeypatch, db: _FakeDb, *, fail: bool = False) -> None:
+    class _Embedder:
+        async def embed(self, _text: str) -> list[float]:
+            db.events.append("embed")
+            if fail:
+                raise RuntimeError("provider down")
+            return [0.5, 0.25]
+
+    monkeypatch.setattr(matching, "QueryEmbeddingService", _Embedder)
+    monkeypatch.setattr(matching, "decrypt_resume_text", lambda _ciphertext: "resume text")
+    monkeypatch.setattr(matching, "resume_embedding_signature", lambda: "sig")
+
+
+def _resume(encrypted: str = "cipher") -> SimpleNamespace:
+    return SimpleNamespace(id=uuid4(), user_id=uuid4(), encrypted_resume_text=encrypted, resume_embedding=None)
+
+
+@pytest.mark.asyncio
+async def test_release_connection_reads_the_id_before_ending_the_transaction() -> None:
+    db = _FakeDb(None)
+    user = SimpleNamespace(id=uuid4())
+
+    assert await matching._release_connection(db, user) == user.id  # type: ignore[arg-type]
+    assert db.events == ["rollback"]
+
+
+@pytest.mark.asyncio
+async def test_reembed_holds_no_transaction_during_the_provider_call(monkeypatch) -> None:
+    stale = _resume()
+    reloaded = _resume()
+    db = _FakeDb(reloaded)
+    _patch_embedder(monkeypatch, db)
+
+    text, embedding = await matching._reembed_profile_resume(db, cast(UserResume, stale), stale.user_id)  # type: ignore[arg-type]
+
+    assert (text, embedding) == ("resume text", [0.5, 0.25])
+    assert db.events == ["rollback", "embed", "get", "commit"]
+    # The freshly loaded row is the one updated, not the expired instance.
+    assert reloaded.resume_embedding == [0.5, 0.25]
+    assert reloaded.status == "ready"
+    assert stale.resume_embedding is None
+
+
+@pytest.mark.asyncio
+async def test_reembed_does_not_save_an_embedding_for_a_replaced_resume(monkeypatch) -> None:
+    stale = _resume("old cipher")
+    replaced = _resume("new cipher")
+    db = _FakeDb(replaced)
+    _patch_embedder(monkeypatch, db)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await matching._reembed_profile_resume(db, cast(UserResume, stale), stale.user_id)  # type: ignore[arg-type]
+
+    assert exc_info.value.status_code == 409
+    assert replaced.resume_embedding is None
+    assert "commit" not in db.events
+
+
+@pytest.mark.asyncio
+async def test_reembed_provider_failure_marks_the_reloaded_row(monkeypatch) -> None:
+    stale = _resume()
+    reloaded = _resume()
+    db = _FakeDb(reloaded)
+    _patch_embedder(monkeypatch, db, fail=True)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await matching._reembed_profile_resume(db, cast(UserResume, stale), stale.user_id)  # type: ignore[arg-type]
+
+    assert exc_info.value.status_code == 503
+    assert reloaded.status == "error"
+    assert db.events == ["rollback", "embed", "get", "commit"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -18,6 +19,7 @@ from app.infra.config import get_settings
 from app.schemas.mappers import enum_to_str, job_to_match_result
 from app.schemas.matching import MatchResponse, MatchResult, MatchSummaryResponse
 from app.services.matching.cache import MatchCacheService
+from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS
 from app.services.matching.filters import apply_default_recency_filter
 from app.services.matching.scoring import (
     clamp_01,
@@ -138,12 +140,9 @@ async def rank_matches(
         )
 
     ranked_rows.sort(key=lambda item: item[0], reverse=True)
-
-    filtered_rows = [item for item in ranked_rows if item[0] >= min_score]
-    used_fallback = False
-    if not filtered_rows and ranked_rows:
-        used_fallback = True
-        filtered_rows = ranked_rows[: min(settings.match_fallback_count, len(ranked_rows))]
+    ranked_rows, filtered_rows, used_fallback = select_ranked_rows(
+        ranked_rows, min_score, settings.match_fallback_count
+    )
 
     if ranked_rows:
         top_score = ranked_rows[0][0]
@@ -175,6 +174,26 @@ async def rank_matches(
         ],
         used_fallback,
     )
+
+
+def select_ranked_rows(
+    ranked_rows: list[tuple[float, Job, dict[str, float]]],
+    min_score: float,
+    fallback_count: int,
+) -> tuple[list[tuple[float, Job, dict[str, float]]], list[tuple[float, Job, dict[str, float]]], bool]:
+    """Apply the recency window, then the score threshold, then the fallback.
+
+    Recency comes first. Deciding the fallback before it meant that when every
+    job above the threshold was older than the window, the response was empty
+    (with or without ``fallback=True``) even though recent jobs existed.
+    Returns (recent rows, rows to return, whether the fallback was used).
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(days=DEFAULT_JOB_POSTED_WITHIN_DAYS)
+    recent = [item for item in ranked_rows if item[1].posted_at is None or item[1].posted_at >= cutoff]
+    passed = [item for item in recent if item[0] >= min_score]
+    if passed or not recent:
+        return recent, passed, False
+    return recent, recent[: min(fallback_count, len(recent))], True
 
 
 async def return_cached_first_page(

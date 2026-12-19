@@ -59,6 +59,20 @@ def _clamp_match_params(min_score: float, page_size: int) -> tuple[float, int]:
     return round(max(0.0, min(min_score, 1.0)), 2), max(1, min(page_size, 100))
 
 
+async def _release_connection(db: AsyncSession, current_user: User) -> UUID:
+    """End the transaction authentication opened and return the user's id.
+
+    PDF extraction and the embedding provider call can take minutes when the
+    provider is slow. Left open, the transaction pins a pooled connection (and
+    a pgbouncer server connection) for that whole wait, so a handful of
+    concurrent matches could starve every other request of database access.
+    The id is read first: ending the transaction expires the ORM instance.
+    """
+    user_id = current_user.id
+    await db.rollback()
+    return user_id
+
+
 async def _filtered_session_matches(
     cache_service: MatchCacheService,
     user_id: UUID,
@@ -97,6 +111,8 @@ async def match_resume(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
 
+    user_id = await _release_connection(db, current_user)
+
     try:
         file_content = await read_resume_upload(file)
     except ResumeProcessingError as exc:
@@ -105,7 +121,7 @@ async def match_resume(
     try:
         extracted_text = await extract_resume_text(file.filename, file_content)
     except ResumeProcessingError as exc:
-        logger.info("Resume match upload rejected for user %s: %s", current_user.id, exc)
+        logger.info("Resume match upload rejected for user %s: %s", user_id, exc)
         raise HTTPException(status_code=400, detail=resume_processing_client_message(exc)) from exc
 
     resume_text = normalize_resume_text(extracted_text)
@@ -117,7 +133,7 @@ async def match_resume(
     file_hash = hashlib.sha256(file_content).hexdigest()
     cached_response = await return_cached_first_page(
         cache_service=cache_service,
-        user_id=current_user.id,
+        user_id=user_id,
         cache_hash=file_hash,
         min_score=min_score,
         page_size=page_size,
@@ -138,7 +154,7 @@ async def match_resume(
     return await build_match_response(
         db=db,
         cache_service=cache_service,
-        user_id=current_user.id,
+        user_id=user_id,
         cache_hash=file_hash,
         min_score=min_score,
         page_size=page_size,
@@ -189,8 +205,9 @@ async def _reembed_profile_resume(db: AsyncSession, user_resume: UserResume, use
             status_code=400,
             detail="Stored resume cannot be re-embedded. Please upload your resume again.",
         )
+    encrypted_text = user_resume.encrypted_resume_text
     try:
-        resume_text = decrypt_resume_text(user_resume.encrypted_resume_text)
+        resume_text = decrypt_resume_text(encrypted_text)
     except ResumeProcessingError as exc:
         logger.exception("Failed to decrypt stored resume for user %s", user_id)
         await _record_resume_failure(db, user_resume, "record resume decrypt failure", "Failed to decrypt stored resume")
@@ -199,17 +216,35 @@ async def _reembed_profile_resume(db: AsyncSession, user_resume: UserResume, use
             detail="Failed to decrypt stored resume. Please upload again.",
         ) from exc
 
+    # Release the pooled connection for the provider call (see
+    # _release_connection); the row is loaded again afterwards.
+    resume_id = user_resume.id
+    await db.rollback()
+
     try:
         embedder = QueryEmbeddingService()
         resume_embedding = await embedder.embed(resume_text)
     except Exception as exc:  # noqa: BLE001  # embedding provider failures are surfaced as 503 to the client
         logger.exception("Failed to generate embedding for stored resume")
-        await _record_resume_failure(db, user_resume, "record resume embedding failure", "Embedding service unavailable")
+        failed_resume = await db.get(UserResume, resume_id)
+        if failed_resume is not None:
+            await _record_resume_failure(
+                db, failed_resume, "record resume embedding failure", "Embedding service unavailable"
+            )
         raise HTTPException(
             status_code=503,
             detail="Embedding service unavailable. Please try again later.",
         ) from exc
 
+    reloaded = await db.get(UserResume, resume_id)
+    if reloaded is None or reloaded.encrypted_resume_text != encrypted_text:
+        # Deleted or replaced while we were embedding: this embedding belongs
+        # to text that is no longer stored, so do not save it.
+        raise HTTPException(
+            status_code=409,
+            detail="Your resume changed while matching. Please try again.",
+        )
+    user_resume = reloaded
     user_resume.resume_embedding = resume_embedding
     user_resume.embedding_model = resume_embedding_signature()
     user_resume.embedding_dim = len(resume_embedding)
