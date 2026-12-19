@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import withBundleAnalyzer from '@next/bundle-analyzer';
 import { buildApiRewrites } from './api-rewrites.mjs';
+import { authRouteHeaders } from './auth-headers.mjs';
 
 const frontendRoot = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(frontendRoot, '../.env') });
@@ -36,6 +37,10 @@ const nextConfig = {
   },
   turbopack: {
     root: frontendRoot,
+  },
+
+  async headers() {
+    return authRouteHeaders;
   },
 
   async rewrites() {
