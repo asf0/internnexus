@@ -23,6 +23,10 @@ set -euo pipefail
 label="${1:?usage: audit-with-retry.sh <label> <command> [args...]}"
 shift
 
+# The findings markers below assume plain text; make sure the tools emit no color codes.
+export NO_COLOR=1
+unset FORCE_COLOR CLICOLOR_FORCE UV_COLOR
+
 max_attempts="${AUDIT_MAX_ATTEMPTS:-3}"
 attempt_timeout="${AUDIT_TIMEOUT:-180}"
 strict="${AUDIT_STRICT:-0}"
