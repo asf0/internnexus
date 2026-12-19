@@ -24,6 +24,24 @@ RATE_LIMITED_ATTEMPTS = 6
 TRANSIENT_ATTEMPTS = 3
 #: Longest single wait before retrying a 429, including a ``Retry-After`` value.
 MAX_RATE_LIMIT_WAIT_SECONDS = 60.0
+#: Largest response body accepted for one request. The biggest real boards are
+#: a few MiB; the cap only stops a hostile or broken endpoint from exhausting memory.
+DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+#: Wall-clock limit for one request, headers and body together. The client's
+#: ``timeout`` applies to each network operation, so a server trickling bytes
+#: could otherwise hold a worker thread for as long as it likes.
+DEFAULT_REQUEST_DEADLINE_SECONDS = 120.0
+#: How much of an error response's body is kept (for logging); the rest is dropped unread.
+_ERROR_BODY_LIMIT = 64 * 1024
+
+
+class ATSResponseError(httpx.HTTPError):
+    """A response was too large or too slow to read.
+
+    Not retried (it is neither a transport error nor a retryable status): a
+    second attempt would only repeat the download. Callers treat it like any
+    other failed fetch, so the board is failed, never read as empty.
+    """
 
 
 def is_retryable_ats_error(exc: BaseException) -> bool:
@@ -150,6 +168,10 @@ def _decode_json_response(response: httpx.Response) -> Any:
     return response.json()
 
 
+#: Response headers that describe the wire encoding, not the body handed back.
+_WIRE_HEADERS = frozenset({"content-length", "content-encoding", "transfer-encoding"})
+
+
 class BaseATSClient:
     """Lifecycle and retry policy shared by synchronous ATS adapters.
 
@@ -161,7 +183,18 @@ class BaseATSClient:
     surface immediately.
     """
 
-    def __init__(self, timeout_seconds: float = 20.0) -> None:
+    _max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
+    _request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS
+
+    def __init__(
+        self,
+        timeout_seconds: float = 20.0,
+        *,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+        request_deadline_seconds: float = DEFAULT_REQUEST_DEADLINE_SECONDS,
+    ) -> None:
+        self._max_response_bytes = max_response_bytes
+        self._request_deadline_seconds = request_deadline_seconds
         self._client = httpx.Client(
             timeout=timeout_seconds,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=64),
@@ -177,12 +210,47 @@ class BaseATSClient:
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
         self.close()
 
+    def _fetch(
+        self,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx.Response:
+        """GET ``url`` streaming the body, enforcing the size cap and the overall deadline.
+
+        Returns a fully read response (status, headers, ``content``). Raises
+        :class:`ATSResponseError` when the body exceeds ``max_response_bytes`` or
+        reading it outlasts ``request_deadline_seconds``.
+        """
+        deadline = time.monotonic() + self._request_deadline_seconds
+        cap = self._max_response_bytes
+        with self._client.stream("GET", url, params=params, headers=headers) as response:
+            status = response.status_code
+            # An error body is only worth a short sample; a 304 has none.
+            limit = _ERROR_BODY_LIMIT if status >= 400 else cap
+            declared = response.headers.get("content-length", "")
+            if status < 400 and declared.isdigit() and int(declared) > cap:
+                raise ATSResponseError(f"response from {url} declares {declared} bytes, over the {cap} byte limit")
+            chunks: list[bytes] = []
+            size = 0
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > limit:
+                    if status >= 400:
+                        break
+                    raise ATSResponseError(f"response from {url} exceeded the {cap} byte limit")
+                if time.monotonic() > deadline:
+                    raise ATSResponseError(f"reading {url} exceeded the {self._request_deadline_seconds:g}s deadline")
+                chunks.append(chunk)
+            headers_out = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in _WIRE_HEADERS]
+            return httpx.Response(status, headers=headers_out, content=b"".join(chunks), request=response.request)
+
     def _get_json(self, url: str, params: Mapping[str, Any] | None = None) -> Any:
         pacer = self._pacer
 
         def request_json() -> Any:
             pacer.wait_turn()
-            response = self._client.get(url, params=params)
+            response = self._fetch(url, params)
             if response.status_code == 429:
                 pacer.record_throttle(retry_after_seconds(response))
             response.raise_for_status()
@@ -226,10 +294,7 @@ class BaseATSClient:
 
         def request_conditional() -> tuple[bool, Any, str | None, str | None]:
             pacer.wait_turn()
-            if headers is not None:
-                response = self._client.get(url, params=params, headers=headers)
-            else:
-                response = self._client.get(url, params=params)
+            response = self._fetch(url, params, headers)
             if response.status_code == 304:
                 pacer.record_success()
                 return True, None, response.headers.get("etag") or etag, body_sha256

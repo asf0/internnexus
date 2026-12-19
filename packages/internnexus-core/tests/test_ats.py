@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
 from unittest.mock import MagicMock
 
 import httpx
@@ -32,25 +34,36 @@ def test_non_retryable_ats_statuses(status_code: int) -> None:
     assert is_retryable_ats_error(_response_error(status_code)) is False
 
 
+def _streams(items: list[httpx.Response | Exception]):
+    """Side effect for ``httpx.Client.stream``: hand out each response (or raise each error) in turn."""
+    remaining = list(items)
+
+    def stream(_method: str, _url: str, **_kwargs: object):
+        item = remaining.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return contextlib.nullcontext(item)
+
+    return stream
+
+
 def test_get_json_retries_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     client = object.__new__(BaseATSClient)
-    response = MagicMock()
-    response.raise_for_status.return_value = None
-    response.json.return_value = {"jobs": []}
+    response = httpx.Response(200, json={"jobs": []}, request=httpx.Request("GET", "https://example.test/jobs"))
     client._client = MagicMock()
-    client._client.get.side_effect = [httpx.ConnectError("offline"), response]
+    client._client.stream.side_effect = _streams([httpx.ConnectError("offline"), response])
     client._pacer = AdaptivePacer()
 
     monkeypatch.setattr(client, "_retry_sleep", lambda _seconds: None, raising=False)
 
     assert client._get_json("https://example.test/jobs") == {"jobs": []}
-    assert client._client.get.call_count == 2
+    assert client._client.stream.call_count == 2
 
 
 def _client_with_responses(monkeypatch: pytest.MonkeyPatch, responses: list[httpx.Response]):
     client = object.__new__(BaseATSClient)
     client._client = MagicMock()
-    client._client.get.side_effect = responses
+    client._client.stream.side_effect = _streams(list(responses))
     clock = _Clock()
     client._pacer = AdaptivePacer(clock=clock, sleep=clock.sleep)
     sleeps: list[float] = []
@@ -70,7 +83,7 @@ def test_rate_limited_request_waits_longer_and_retries_more(monkeypatch: pytest.
     )
 
     assert client._get_json("https://example.test/jobs") == {"jobs": []}
-    assert client._client.get.call_count == RATE_LIMITED_ATTEMPTS
+    assert client._client.stream.call_count == RATE_LIMITED_ATTEMPTS
     assert sleeps == [2.0, 4.0, 8.0, 16.0, 30.0]
 
 
@@ -79,7 +92,7 @@ def test_rate_limit_gives_up_after_its_attempts(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(httpx.HTTPStatusError):
         client._get_json("https://example.test/jobs")
-    assert client._client.get.call_count == RATE_LIMITED_ATTEMPTS
+    assert client._client.stream.call_count == RATE_LIMITED_ATTEMPTS
 
 
 def test_retry_after_header_sets_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,7 +117,7 @@ def test_server_errors_keep_the_short_policy(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(httpx.HTTPStatusError):
         client._get_json("https://example.test/jobs")
-    assert client._client.get.call_count == TRANSIENT_ATTEMPTS
+    assert client._client.stream.call_count == TRANSIENT_ATTEMPTS
     assert sleeps == [0.5, 1.0]
 
 
@@ -247,3 +260,119 @@ def test_get_json_conditional_handles_304_and_body_digest() -> None:
         assert payload3 == {"jobs": [1, 2]}
         assert etag3 == 'W/"fresh"'
         assert sha3 == digest
+
+
+# -- response size cap and overall deadline --
+
+
+def _transport_client(handler, **kwargs):
+    client = BaseATSClient(**kwargs)
+    client._client = httpx.Client(transport=httpx.MockTransport(handler))
+    client._retry_sleep = lambda _seconds: None  # type: ignore[method-assign]
+    return client
+
+
+def _chunked(total: int, chunk: int = 1000, pause: float = 0.0):
+    def body():
+        sent = 0
+        while sent < total:
+            if pause:
+                time.sleep(pause)
+            yield b"x" * min(chunk, total - sent)
+            sent += chunk
+
+    return body()
+
+
+def test_a_body_over_the_cap_fails_the_fetch_instead_of_buffering_it() -> None:
+    from internnexus_core.ats import ATSResponseError
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, content=_chunked(10_000))  # no Content-Length: chunked
+
+    with _transport_client(handler, max_response_bytes=4_000) as client:
+        with pytest.raises(ATSResponseError, match="exceeded"):
+            client._get_json("https://example.test/jobs")
+    assert calls == [1]  # not retried: a second download would be just as large
+
+
+def test_a_declared_length_over_the_cap_is_rejected_before_reading() -> None:
+    from internnexus_core.ats import ATSResponseError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Length": "999999"}, content=b"{}")
+
+    with _transport_client(handler, max_response_bytes=1_000) as client:
+        with pytest.raises(ATSResponseError, match="declares"):
+            client._get_json_conditional("https://example.test/jobs")
+
+
+def test_a_slow_body_hits_the_overall_deadline() -> None:
+    from internnexus_core.ats import ATSResponseError
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=_chunked(1_000, chunk=10, pause=0.02))
+
+    with _transport_client(handler, request_deadline_seconds=0.1) as client:
+        with pytest.raises(ATSResponseError, match="deadline"):
+            client._get_json("https://example.test/jobs")
+
+
+def test_a_normal_body_under_the_limits_still_decodes_and_hashes() -> None:
+    import hashlib
+
+    import pydantic_core
+
+    body = pydantic_core.to_json({"jobs": list(range(50))})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"ETag": '"v1"'})
+
+    with _transport_client(handler, max_response_bytes=len(body)) as client:
+        assert client._get_json("https://example.test/jobs") == {"jobs": list(range(50))}
+        not_mod, payload, etag, sha = client._get_json_conditional("https://example.test/jobs")
+    assert (not_mod, etag, sha) == (False, '"v1"', hashlib.sha256(body).hexdigest())
+    assert payload == {"jobs": list(range(50))}
+
+
+def test_a_gzip_body_is_capped_after_decompression() -> None:
+    import gzip
+
+    from internnexus_core.ats import ATSResponseError
+
+    bomb = gzip.compress(b"[" + b"0," * 100_000 + b"0]")  # tiny on the wire, ~200 KB decoded
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=bomb, headers={"Content-Encoding": "gzip"})
+
+    assert len(bomb) < 10_000
+    with _transport_client(handler, max_response_bytes=10_000) as client:
+        with pytest.raises(ATSResponseError):
+            client._get_json("https://example.test/jobs")
+
+
+def test_an_oversized_error_body_is_truncated_and_still_a_status_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=_chunked(1_000_000, chunk=100_000))
+
+    with _transport_client(handler, max_response_bytes=1_000) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            client._get_json("https://example.test/jobs")
+
+
+def test_limits_are_not_retryable_and_default_generously() -> None:
+    from internnexus_core.ats import (
+        DEFAULT_MAX_RESPONSE_BYTES,
+        DEFAULT_REQUEST_DEADLINE_SECONDS,
+        ATSResponseError,
+    )
+
+    assert is_retryable_ats_error(ATSResponseError("too big")) is False
+    assert DEFAULT_MAX_RESPONSE_BYTES == 64 * 1024 * 1024
+    assert DEFAULT_REQUEST_DEADLINE_SECONDS == 120.0
+    with BaseATSClient() as client:
+        assert client._max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES
+        assert client._request_deadline_seconds == DEFAULT_REQUEST_DEADLINE_SECONDS

@@ -12,6 +12,7 @@ import importlib
 import sys
 from pathlib import Path
 from typing import Any
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -148,10 +149,13 @@ def test_source_client_contract(
     with patch("internnexus_core.ats.httpx.Client") as mock_client_class:
         mock_http_client = MagicMock()
         mock_client_class.return_value = mock_http_client
-        mock_http_client.get.return_value = httpx.Response(
-            status_code=200,
-            json=payload,
-            request=httpx.Request("GET", "https://example.com/jobs"),
+        # Requests are streamed (size cap, deadline), so the response comes from ``stream``.
+        mock_http_client.stream.return_value = nullcontext(
+            httpx.Response(
+                status_code=200,
+                json=payload,
+                request=httpx.Request("GET", "https://example.com/jobs"),
+            )
         )
 
         client = client_class(timeout_seconds=20.0)

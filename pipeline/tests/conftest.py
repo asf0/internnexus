@@ -1,5 +1,6 @@
 import importlib.util
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -59,7 +60,12 @@ def fake_http() -> Iterator[Callable[[Router], MagicMock]]:
                 status, payload = router(url, params)
                 return httpx.Response(status_code=status, json=payload, request=httpx.Request("GET", url))
 
+            def stream(method: str, url: str, params: dict[str, Any] | None = None, **_kwargs: Any):
+                # The ATS client streams its GETs (size cap, deadline); same routing as ``get``.
+                return nullcontext(get(url, params))
+
             http.get.side_effect = get
+            http.stream.side_effect = stream
             return http
 
         yield install
