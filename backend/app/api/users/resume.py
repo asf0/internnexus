@@ -115,7 +115,16 @@ async def upload_resume_metadata(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resume text is empty")
 
     content_hash = compute_hash(normalized_text)
-    encrypted_text = encrypt_resume_text(normalized_text)
+    try:
+        encrypted_text = encrypt_resume_text(normalized_text)
+    except ResumeProcessingError as exc:
+        # Only a missing RESUME_ENCRYPTION_KEY gets here: a deployment fault,
+        # not something the uploader can fix.
+        logger.error("Resume upload failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Resume storage is temporarily unavailable. Please try again later.",
+        ) from exc
 
     try:
         embedder = QueryEmbeddingService()

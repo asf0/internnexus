@@ -111,7 +111,21 @@ def _legacy_fernet() -> Fernet:
 
 
 def _decryption_fernet() -> MultiFernet:
-    return MultiFernet([_dedicated_fernet(), _legacy_fernet()])
+    """Every key a stored resume may be encrypted under, newest first.
+
+    Previous dedicated keys are included so that replacing
+    RESUME_ENCRYPTION_KEY does not orphan existing rows: without them a key
+    change made every stored resume undecryptable, with nothing left in the
+    configuration that could read it. The current key is optional here so a
+    deployment that has lost it can still read (and re-encrypt) older blobs.
+    """
+    settings = get_settings()
+    fernets: list[Fernet] = []
+    if settings.resume_encryption_key:
+        fernets.append(Fernet(settings.resume_encryption_key.encode()))
+    fernets.extend(Fernet(key.encode()) for key in settings.previous_resume_encryption_keys)
+    fernets.append(_legacy_fernet())
+    return MultiFernet(fernets)
 
 
 def encrypt_resume_text(plaintext: str) -> str:

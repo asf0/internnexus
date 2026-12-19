@@ -10,6 +10,11 @@ from app.infra.paths import ENV_FILE
 from app.infra.trusted_networks import parse_trusted_networks
 
 
+def split_fernet_keys(raw: str) -> list[str]:
+    """Split a comma-separated list of Fernet keys, dropping blanks."""
+    return [key.strip() for key in raw.split(",") if key.strip()]
+
+
 class Settings(PostgresSettingsMixin):
     db_pool_size: int = 5
     db_max_overflow: int = 5
@@ -55,6 +60,10 @@ class Settings(PostgresSettingsMixin):
     # When set, new resumes are encrypted with this key while legacy blobs
     # encrypted with the AUTH_SECRET-derived key remain decryptable.
     resume_encryption_key: str = ""
+    # Earlier RESUME_ENCRYPTION_KEY values (comma-separated), used only to
+    # decrypt. Rotation: move the current key here, set a new current key,
+    # run app.rotate_resumes --apply, then empty this again.
+    resume_encryption_keys_previous: str = ""
 
     # Dedicated HMAC key for pseudonymizing client IPs in click analytics.
     # Falls back to auth_secret when unset so that rotating the JWT signing
@@ -152,6 +161,22 @@ class Settings(PostgresSettingsMixin):
                 "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
             ) from exc
         return v
+
+    @field_validator("resume_encryption_keys_previous")
+    @classmethod
+    def validate_previous_resume_keys(cls, v: str) -> str:
+        for position, key in enumerate(split_fernet_keys(v), start=1):
+            try:
+                Fernet(key.encode())
+            except Exception as exc:
+                raise ValueError(
+                    f"RESUME_ENCRYPTION_KEYS_PREVIOUS entry {position} is not a valid Fernet key"
+                ) from exc
+        return v
+
+    @property
+    def previous_resume_encryption_keys(self) -> list[str]:
+        return split_fernet_keys(self.resume_encryption_keys_previous)
 
     @model_validator(mode="after")
     def validate_trusted_proxies(self) -> "Settings":

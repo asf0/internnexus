@@ -27,7 +27,7 @@ from app.services.users.resume import (
 
 def test_resume_encryption_writes_with_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
     key = Fernet.generate_key()
-    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret="legacy-secret")
+    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret="legacy-secret", previous_resume_encryption_keys=[])
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
 
     ciphertext = encrypt_resume_text("resume text")
@@ -39,7 +39,9 @@ def test_resume_encryption_writes_with_dedicated_key(monkeypatch: pytest.MonkeyP
 def test_resume_decryption_retains_legacy_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     key = Fernet.generate_key()
     auth_secret = "legacy-secret"
-    settings = SimpleNamespace(resume_encryption_key=key.decode(), auth_secret=auth_secret)
+    settings = SimpleNamespace(
+        resume_encryption_key=key.decode(), auth_secret=auth_secret, previous_resume_encryption_keys=[]
+    )
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
     legacy_key = base64.urlsafe_b64encode(hashlib.sha256(auth_secret.encode()).digest())
     ciphertext = Fernet(legacy_key).encrypt(b"legacy resume").decode()
@@ -50,7 +52,7 @@ def test_resume_decryption_retains_legacy_fallback(monkeypatch: pytest.MonkeyPat
 
 
 def test_resume_encryption_requires_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = SimpleNamespace(resume_encryption_key="", auth_secret="legacy-secret")
+    settings = SimpleNamespace(resume_encryption_key="", auth_secret="legacy-secret", previous_resume_encryption_keys=[])
     monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
 
     with pytest.raises(ResumeProcessingError, match="RESUME_ENCRYPTION_KEY"):
@@ -345,3 +347,33 @@ def test_pdf_parser_child_caps_its_address_space() -> None:
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
     assert result.stdout.split() == ["True", "refused"]
+
+
+def test_resume_survives_a_key_change_when_the_old_key_is_listed_as_previous(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_key, new_key = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    settings = SimpleNamespace(
+        resume_encryption_key=old_key, auth_secret="legacy-secret", previous_resume_encryption_keys=[]
+    )
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+    ciphertext = encrypt_resume_text("resume text")
+
+    # The key is replaced without keeping the old one: the documented procedure used to do this.
+    settings.resume_encryption_key = new_key
+    with pytest.raises(ResumeProcessingError):
+        decrypt_resume_text(ciphertext)
+
+    settings.previous_resume_encryption_keys = [old_key]
+    assert decrypt_resume_text(ciphertext) == "resume text"
+    rotated = encrypt_resume_text(decrypt_resume_text(ciphertext))
+    assert decrypt_resume_text_dedicated(rotated) == "resume text"
+
+
+def test_legacy_blobs_decrypt_without_a_dedicated_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth_secret = "legacy-secret"
+    settings = SimpleNamespace(resume_encryption_key="", auth_secret=auth_secret, previous_resume_encryption_keys=[])
+    monkeypatch.setattr(resume_service, "get_settings", lambda: settings)
+    legacy_key = base64.urlsafe_b64encode(hashlib.sha256(auth_secret.encode()).digest())
+
+    assert decrypt_resume_text(Fernet(legacy_key).encrypt(b"legacy resume").decode()) == "legacy resume"

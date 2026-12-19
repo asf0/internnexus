@@ -131,3 +131,15 @@ def test_proxy_trust_requires_a_valid_allowlist() -> None:
     assert settings.trusted_proxy_ips == "172.16.0.0/12"
     # Without trust the allowlist is irrelevant and may stay empty.
     assert Settings(**_settings_kwargs(trust_proxy_headers=False, trusted_proxy_ips="")).trust_proxy_headers is False
+
+
+def test_previous_resume_keys_are_validated_and_split() -> None:
+    from cryptography.fernet import Fernet
+
+    first, second = Fernet.generate_key().decode(), Fernet.generate_key().decode()
+    settings = Settings(**_settings_kwargs(resume_encryption_keys_previous=f" {first} , {second},"))
+
+    assert settings.previous_resume_encryption_keys == [first, second]
+    assert Settings(**_settings_kwargs()).previous_resume_encryption_keys == []
+    with pytest.raises(ValidationError, match="entry 2 is not a valid Fernet key"):
+        Settings(**_settings_kwargs(resume_encryption_keys_previous=f"{first},not-a-key"))
