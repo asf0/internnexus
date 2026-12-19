@@ -2,21 +2,17 @@ import dotenv from 'dotenv';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import withBundleAnalyzer from '@next/bundle-analyzer';
+import { buildApiRewrites } from './api-rewrites.mjs';
 
 const frontendRoot = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(frontendRoot, '../.env') });
 
-/** @type {import('next').NextConfig} */
-const configuredBackendUrl = process.env.BACKEND_URL;
-const backendDestination =
-  typeof configuredBackendUrl === 'string' && configuredBackendUrl.length > 0
-    ? configuredBackendUrl.concat('/:path*')
-    : 'http://localhost:8000/:path*';
 const allowedDevOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
 
+/** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
@@ -43,22 +39,7 @@ const nextConfig = {
   },
 
   async rewrites() {
-    return [
-      // Next.js matches rewrites in order and stops at the first hit. This
-      // identity rewrite makes /api/auth/* match here first so NextAuth's
-      // own route handler (app/api/auth/[...nextauth]/route.ts) keeps
-      // serving it, instead of falling through to the generic /api/:path*
-      // rule below and getting proxied to the backend (which has no
-      // matching routes and 404s).
-      {
-        source: '/api/auth/:path*',
-        destination: '/api/auth/:path*',
-      },
-      {
-        source: '/api/:path*',
-        destination: backendDestination,
-      },
-    ];
+    return buildApiRewrites(process.env.BACKEND_URL);
   },
 };
 
