@@ -26,9 +26,10 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 INDEX_NAME = "idx_jobs_active_location_facet"
-# Must stay implied by the WHERE clause built in
-# backend/app/services/jobs/location.py (active jobs with a country), or the
-# planner cannot use the index.
+# Must stay implied by the facet query's WHERE clause, or the planner cannot
+# use the index: "is_active IS true" comes from _apply_filters in
+# backend/app/services/jobs/search.py, "country IS NOT NULL" from
+# backend/app/services/jobs/location.py.
 FACET_PREDICATE = "is_active IS TRUE AND country IS NOT NULL"
 
 
