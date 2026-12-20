@@ -126,7 +126,10 @@ class StepsMixin(_Base):
                 poll_seconds,
             )
 
-            # Wait briefly before the first sweep so initial boards can commit.
+            # Wait briefly before the first sweep so initial boards can commit;
+            # back off up to 60s when consecutive sweeps find no work so slow
+            # rate-limited sources do not trigger repeated empty DB scans.
+            max_idle_wait = max(poll_seconds * 4.0, 60.0)
             wait_seconds = min(10.0, poll_seconds)
             while not stop_event.is_set():
                 try:
@@ -134,7 +137,8 @@ class StepsMixin(_Base):
                     break
                 except TimeoutError:
                     pass
-                wait_seconds = poll_seconds
+
+                sweep_work = 0
 
                 if embed_enabled and not stop_event.is_set():
                     try:
@@ -147,6 +151,7 @@ class StepsMixin(_Base):
                         )
                         self._bg_embed_success += s
                         self._bg_embed_errors += e
+                        sweep_work += s + e
                     except EmbeddingAuthError as exc:
                         logger.warning(
                             "Background embedding stopped due to auth error (final embed step will handle it): %s", exc
@@ -179,6 +184,7 @@ class StepsMixin(_Base):
                         self._bg_classify_success += c_res.success_count
                         self._bg_classify_local += c_res.local_count
                         self._bg_classify_errors += c_res.error_count
+                        sweep_work += c_res.processed_count
                     except EmbeddingAuthError as exc:
                         logger.warning("Background ephemeral embedding hit auth error; disabling it: %s", exc)
                         ephemeral_embedder = None
@@ -192,6 +198,7 @@ class StepsMixin(_Base):
 
                 if not embed_enabled and not classify_enabled:
                     break
+                wait_seconds = poll_seconds if sweep_work > 0 else min(max(wait_seconds * 2.0, poll_seconds), max_idle_wait)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001  # setup errors in background overlap must never fail ingest

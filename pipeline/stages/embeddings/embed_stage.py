@@ -57,6 +57,8 @@ async def generate_embeddings(
     embedder = _initialize_embedder()
     if embedder is None:
         return 0, 0
+    if not quiet_when_empty and hasattr(embedder, "_model"):
+        logger.info("Using OpenAI-compatible embedding API, model: %s", embedder._model)
 
     extra: dict[str, Any] = {}
     if not log_exact_remaining:
@@ -77,7 +79,6 @@ def _initialize_embedder() -> EmbeddingService | None:
     """Initialize the embedding service."""
     try:
         embedder = EmbeddingService()
-        logger.info("Using OpenAI-compatible embedding API, model: %s", embedder._model)
         return embedder
     except EmbeddingAuthError:
         # An unusable EMBEDDING_API_KEY is a configuration error: fail the
@@ -109,7 +110,10 @@ async def _run_embedding_pipeline(
             logger.info("Found up to 0 candidate jobs without embeddings (estimate)")
             logger.info("No jobs need embeddings")
         return 0, 0
-    logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
+    if quiet_when_empty:
+        logger.debug("Found up to %d candidate jobs without embeddings (estimate)", initial_count)
+    else:
+        logger.info(f"Found up to {initial_count} candidate jobs without embeddings (estimate)")
 
     effective_parallel_batches = _bounded_parallelism(parallel_batches)
     semaphore = asyncio.Semaphore(effective_parallel_batches)
@@ -119,7 +123,11 @@ async def _run_embedding_pipeline(
     completed = False
     try:
         # Forwarded only when given, so callers and test doubles that predate it keep working.
-        batch_extra = {"stop_event": stop_event} if stop_event is not None else {}
+        batch_extra: dict[str, Any] = {}
+        if stop_event is not None:
+            batch_extra["stop_event"] = stop_event
+        if quiet_when_empty:
+            batch_extra["quiet_when_empty"] = True
         result = await _process_batches(
             db,
             semaphore,
@@ -233,6 +241,7 @@ async def _process_batches(
     parallel_batches: int,
     pending_estimate: int | None = None,
     stop_event: asyncio.Event | None = None,
+    quiet_when_empty: bool = False,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]], bool]:
     """Process all batches of jobs in a rolling window.
 
@@ -266,7 +275,10 @@ async def _process_batches(
                 # candidates are exhausted for this run.
                 job_ids = await _fetch_job_ids_batch(db, batch_size, after_id=cursor_id)
                 if not job_ids:
-                    logger.info("No more jobs to process")
+                    if quiet_when_empty and batch_num == 0:
+                        logger.debug("No more jobs to process")
+                    else:
+                        logger.info("No more jobs to process")
                     stopping = True
                     break
                 cursor_id = job_ids[-1]

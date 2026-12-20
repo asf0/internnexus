@@ -359,6 +359,12 @@ async def run_classify_step(
     total_query = select(func.count()).select_from(Job).where(_pending(max_attempts))
     total_result = await db.execute(total_query)
     total_available = int(total_result.scalar() or 0)
+    total_jobs = min(limit, total_available) if limit else total_available
+
+    if quiet_when_empty and total_jobs == 0:
+        logger.debug("No jobs to classify")
+        return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
+
     parked = (
         await db.execute(
             select(func.count())
@@ -366,20 +372,16 @@ async def run_classify_step(
             .where(Job.job_category.is_(None), Job.classification_failures >= max_attempts)
         )
     ).scalar()
-    if isinstance(parked, int) and parked:
+    if isinstance(parked, int) and parked and not quiet_when_empty:
         logger.warning(
             "Skipping %d uncategorized job(s) the LLM rejected %d times; they retry when their "
             "title or description changes, or after a reset (see pipeline/README.md)",
             parked,
             max_attempts,
         )
-    total_jobs = min(limit, total_available) if limit else total_available
 
     if total_jobs == 0:
-        if quiet_when_empty:
-            logger.debug("No jobs to classify")
-        else:
-            logger.info("No jobs to classify")
+        logger.info("No jobs to classify")
         return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
 
     if local_classifier is not None:
