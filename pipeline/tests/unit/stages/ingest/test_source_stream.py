@@ -398,3 +398,53 @@ async def test_settled_empty_boards_not_skipped_when_disabled(refresh_days: int)
     ]
     assert sorted(fetched) == ["empty-a", "empty-b"]
     assert all(board.unchanged_board_hash is None for board in boards)
+
+
+@pytest.mark.asyncio
+async def test_settled_dormant_boards_skip_and_preserve_job_counts_across_rotation():
+    from datetime import date, timedelta
+
+    from pipeline.domain.sync_result import SourceFetchStats
+
+    slugs = [f"dormant-{i}" for i in range(30)] + ["recent-1"]
+    dormant = {f"dormant-{i}": (f"hash-{i}", i + 1) for i in range(30)}
+    fetched_by_day: list[set[str]] = []
+    start = date(2026, 12, 20)
+
+    for offset in range(10):
+        fetched: set[str] = set()
+        stats = SourceFetchStats(source="workable", configured_slugs=len(slugs))
+
+        def fetch(slug: str) -> list:
+            fetched.add(slug)
+            return []
+
+        boards = [
+            board
+            async for board in source_stream.fetch_source_jobs_streamed(
+                "Workable",
+                slugs,
+                fetch,
+                chunk_size=10,
+                api_fetch_concurrency=2,
+                not_found_cooldown_hours=1,
+                stats=stats,
+                settled_dormant_boards=dormant,
+                dormant_board_refresh_days=10,
+                today=start + timedelta(days=offset),
+            )
+        ]
+        assert {board.slug for board in boards} == set(slugs)
+        assert "recent-1" in fetched
+        skipped = [board for board in boards if board.unchanged_board_hash is not None]
+        assert skipped
+        expected_skipped_jobs = sum(dormant[board.slug][1] for board in skipped)
+        assert stats.jobs_fetched == expected_skipped_jobs
+        for board in skipped:
+            assert (board.unchanged_board_hash, board.unchanged_job_count) == dormant[board.slug]
+            assert board.slug not in fetched
+        fetched_by_day.append(fetched)
+
+    refreshed_over_window = set().union(*fetched_by_day)
+    assert set(dormant).issubset(refreshed_over_window)
+    assert all(len(day) < len(slugs) for day in fetched_by_day)
