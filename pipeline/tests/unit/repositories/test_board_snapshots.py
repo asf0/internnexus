@@ -640,3 +640,26 @@ async def _none():
 
 async def _empty():
     return {}
+
+
+@pytest.mark.asyncio
+async def test_load_settled_dormant_boards_filters_nonempty_settled_and_old_changed_at() -> None:
+    from pipeline.infra.models import JobSource
+
+    captured = []
+
+    class _QuerySession:
+        async def execute(self, statement):
+            captured.append(statement)
+            return SimpleNamespace(all=lambda: [(JobSource.workable, "quiet-co", "hash-q", 12)])
+
+    result = await board_snapshots.load_settled_dormant_boards(
+        _QuerySession(), ["workable"], active_window_days=2  # type: ignore[arg-type]
+    )
+
+    assert result == {("workable", "quiet-co"): ("hash-q", 12)}
+    sql = _sql(captured[0])
+    assert "job_board_snapshots.job_count > %(job_count_1)s" in sql
+    assert "job_board_snapshots.changed_at < %(changed_at_1)s" in sql
+    assert "NOT (EXISTS" in sql
+    assert "job_board_memberships" in sql

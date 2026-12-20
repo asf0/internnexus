@@ -22,6 +22,7 @@ from pipeline.repositories.board_snapshots import (
     is_bootstrap_complete,
     iter_settled_member_jobs,
     load_settled_board_hashes,
+    load_settled_dormant_boards,
     load_settled_empty_boards,
 )
 from pipeline.repositories.sync_ops import (
@@ -220,6 +221,36 @@ async def _load_settled_empty_boards_by_source(
     return grouped
 
 
+async def _load_settled_dormant_boards_by_source(
+    db: AsyncSession,
+    refresh_days_by_source: dict[str, int],
+    *,
+    active_window_days: int,
+) -> dict[str, dict[str, tuple[str, int]]]:
+    """Load settled dormant non-empty boards for sources configured with a multi-day refresh cadence."""
+    target_sources = tuple(source for source, days in refresh_days_by_source.items() if days > 1)
+    if not target_sources:
+        return {}
+    try:
+        rows = await load_settled_dormant_boards(db, target_sources, active_window_days=active_window_days)
+        await db.commit()
+    except Exception:  # noqa: BLE001  # optimization must never fail ingest
+        logger.exception("Could not load settled dormant boards; fetching all non-empty boards")
+        if hasattr(db, "rollback"):
+            await db.rollback()
+        return {}
+    grouped: dict[str, dict[str, tuple[str, int]]] = {}
+    for (source_key, slug), info in rows.items():
+        grouped.setdefault(source_key, {})[slug] = info
+    logger.info(
+        "Loaded %d settled dormant board(s) across %s (active window=%dd)",
+        len(rows),
+        ", ".join(f"{src}:{refresh_days_by_source[src]}d" for src in target_sources),
+        active_window_days,
+    )
+    return grouped
+
+
 async def fetch_and_ingest_streamed(
     db: AsyncSession,
     *,
@@ -291,6 +322,7 @@ async def fetch_and_ingest_streamed(
     source_timings: dict[str, float] = {}
     response_cache: ResponseCache | None = None
     settled_empty_by_source: dict[str, dict[str, str]] = {}
+    settled_dormant_by_source: dict[str, dict[str, tuple[str, int]]] = {}
     single_request_clients: dict[str, JobSourceClient] = {
         "greenhouse": greenhouse,
         "lever": lever,
@@ -317,12 +349,25 @@ async def fetch_and_ingest_streamed(
             settled_empty_by_source = await _load_settled_empty_boards_by_source(
                 db, active_sources, refresh_days=ingest_config.empty_board_refresh_days
             )
+            dormant_config = {
+                src: int(days)
+                for src, days in ingest_config.source_board_refresh_days.items()
+                if src.lower() in active_sources and int(days) > 1
+            }
+            settled_dormant_by_source = await _load_settled_dormant_boards_by_source(
+                db,
+                {src.lower(): days for src, days in dormant_config.items()},
+                active_window_days=ingest_config.source_board_active_window_days,
+            )
         ingest_start = time.monotonic()
         for source_name, slugs, client in sources:
             source_key = source_name.lower()
             source_stats[source_key] = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
             source_totals[source_name] = 0
             board_counts[source_name] = 0
+            source_refresh_days = (
+                0 if bootstrap else int(ingest_config.source_board_refresh_days.get(source_key, 0))
+            )
             stream = fetch_source_jobs_streamed(
                 source_name=source_name,
                 slugs=slugs,
@@ -334,6 +379,8 @@ async def fetch_and_ingest_streamed(
                 stats=source_stats[source_key],
                 settled_empty_boards=settled_empty_by_source.get(source_key),
                 empty_board_refresh_days=0 if bootstrap else ingest_config.empty_board_refresh_days,
+                settled_dormant_boards=settled_dormant_by_source.get(source_key),
+                dormant_board_refresh_days=source_refresh_days,
             )
             pumps.append(asyncio.create_task(_pump(source_name, stream, queue), name=f"ingest-{source_key}"))
 

@@ -63,6 +63,13 @@ class IngestConfig(BaseModel):
     # Skipped empty boards still verify their snapshot hash so they stay fresh
     # for orphan sweep. 1 (or 0) fetches every empty board on every run.
     empty_board_refresh_days: int = Field(default=7, ge=0)
+    # Per-source refresh cadence for settled non-empty boards whose snapshot has
+    # not changed within source_board_active_window_days (e.g. {"workable": 10}
+    # to stay within Cloudflare's ~500 req/hr IP cap). Recently changed boards
+    # are always fetched on every run; skipped boards still verify their
+    # snapshot hash so job counts and orphan-sweep freshness stay intact.
+    source_board_refresh_days: dict[str, int] = Field(default_factory=dict)
+    source_board_active_window_days: int = Field(default=1, ge=0)
 
 
 class SyncConfig(BaseModel):

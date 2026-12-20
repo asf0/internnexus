@@ -182,6 +182,8 @@ async def fetch_source_jobs_streamed(
     not_found_source_min_slugs: int | None = None,
     settled_empty_boards: Mapping[str, str] | None = None,
     empty_board_refresh_days: int = 0,
+    settled_dormant_boards: Mapping[str, tuple[str, int]] | None = None,
+    dormant_board_refresh_days: int = 0,
     today: date | None = None,
 ) -> AsyncGenerator[BoardFetchResult, None]:
     """Fetch one source concurrently while preserving company-board boundaries.
@@ -212,9 +214,9 @@ async def fetch_source_jobs_streamed(
     for slug in retired_slugs:
         yield retired_board_result(source_name, slug, run_id)
 
+    refresh_day = today or datetime.now(timezone.utc).date()
     skipped_empty_slugs: list[str] = []
     if settled_empty_boards and empty_board_refresh_days > 1:
-        refresh_day = today or datetime.now(timezone.utc).date()
         to_fetch: list[str] = []
         for slug in active_slugs:
             if slug in settled_empty_boards and not _due_for_empty_refresh(
@@ -237,6 +239,35 @@ async def fetch_source_jobs_streamed(
                     jobs=[],
                     unchanged_board_hash=settled_empty_boards[slug],
                     unchanged_job_count=0,
+                )
+        active_slugs = to_fetch
+
+    skipped_dormant_slugs: list[str] = []
+    if settled_dormant_boards and dormant_board_refresh_days > 1:
+        to_fetch = []
+        for slug in active_slugs:
+            if slug in settled_dormant_boards and not _due_for_empty_refresh(
+                source_name, slug, dormant_board_refresh_days, refresh_day
+            ):
+                skipped_dormant_slugs.append(slug)
+            else:
+                to_fetch.append(slug)
+        if skipped_dormant_slugs:
+            logger.info(
+                "%s: skipping %d settled dormant board(s) (refreshed every %d days)",
+                source_name,
+                len(skipped_dormant_slugs),
+                dormant_board_refresh_days,
+            )
+            for slug in skipped_dormant_slugs:
+                board_hash, job_count = settled_dormant_boards[slug]
+                stats.jobs_fetched += job_count
+                yield BoardFetchResult(
+                    source=source_name.lower(),
+                    slug=slug,
+                    jobs=[],
+                    unchanged_board_hash=board_hash,
+                    unchanged_job_count=job_count,
                 )
         active_slugs = to_fetch
 
@@ -408,8 +439,8 @@ async def fetch_source_jobs_streamed(
 
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs
-    # already confirmed retired or skipped as settled-empty are excluded from the base.
-    considered = len(slugs) - len(retired_slugs) - len(skipped_empty_slugs)
+    # already confirmed retired or skipped as settled-empty/dormant are excluded from the base.
+    considered = len(slugs) - len(retired_slugs) - len(skipped_empty_slugs) - len(skipped_dormant_slugs)
     not_found_total = fresh_404_count + transient_suppressed_count
     source_wide_404 = considered >= not_found_source_min_slugs and not_found_total > considered * not_found_source_ratio
     if source_wide_404 and deferred_confirmed:

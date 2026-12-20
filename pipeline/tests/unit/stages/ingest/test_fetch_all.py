@@ -324,3 +324,35 @@ async def test_load_settled_empty_boards_falls_back_on_error(monkeypatch) -> Non
     )
     assert grouped == {}
     assert session.calls == ["rollback"]
+
+
+@pytest.mark.asyncio
+async def test_load_settled_dormant_boards_groups_and_commits(monkeypatch) -> None:
+    async def _load(_db, sources, *, active_window_days):
+        assert sources == ("workable",)
+        assert active_window_days == 1
+        return {("workable", "quiet-co"): ("hash-q", 7)}
+
+    monkeypatch.setattr(fetch_all, "load_settled_dormant_boards", _load)
+    session = _Session()
+
+    grouped = await fetch_all._load_settled_dormant_boards_by_source(
+        session, {"workable": 10, "greenhouse": 1}, active_window_days=1  # type: ignore[arg-type]
+    )
+    assert grouped == {"workable": {"quiet-co": ("hash-q", 7)}}
+    assert session.calls == ["commit"]
+
+
+@pytest.mark.asyncio
+async def test_load_settled_dormant_boards_falls_back_on_error(monkeypatch) -> None:
+    async def _boom(_db, _sources, *, active_window_days):
+        raise RuntimeError("db unavailable")
+
+    monkeypatch.setattr(fetch_all, "load_settled_dormant_boards", _boom)
+    session = _Session()
+
+    grouped = await fetch_all._load_settled_dormant_boards_by_source(
+        session, {"workable": 10}, active_window_days=1  # type: ignore[arg-type]
+    )
+    assert grouped == {}
+    assert session.calls == ["rollback"]

@@ -18,7 +18,10 @@ ingest:
     suspicious_drop_min_count: 20
     smartrecruiters_refresh_days: 21
     rippling_refresh_days: 21
-    empty_board_refresh_days: 7
+    empty_board_refresh_days: 14
+    source_board_active_window_days: 1
+    source_board_refresh_days:
+        workable: 10
 
 sync:
     min_total_sighting_ratio: 0.5
