@@ -794,3 +794,23 @@ async def test_without_a_stop_event_the_whole_backlog_is_processed():
     )
 
     assert result.processed_count == 4
+
+
+@pytest.mark.asyncio
+async def test_quiet_when_empty_skips_parked_warning_and_query(caplog):
+    mock_db = AsyncMock()
+    total = MagicMock()
+    total.scalar = MagicMock(return_value=0)
+    mock_db.execute.return_value = total
+
+    with caplog.at_level("WARNING"):
+        result = await run_classify_step(
+            db=mock_db,
+            classifier=_FakeClassifier([]),
+            commit_batch_size=10,
+            quiet_when_empty=True,
+        )
+
+    assert result == ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
+    assert mock_db.execute.call_count == 1
+    assert "Skipping" not in caplog.text
