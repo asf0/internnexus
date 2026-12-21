@@ -15,7 +15,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
@@ -58,6 +58,10 @@ class BoardFetchResult:
     unchanged_job_count: int = 0
     response_etag: str | None = None
     response_body_sha256: str | None = None
+    # False when no request was made for this board this run: a settled board
+    # not due for a refresh, or a slug inside its confirmed-404 cooldown. Such
+    # a result says nothing about the board, so it must not verify it.
+    requested: bool = True
 
 
 #: Above this share of a source's boards failing transiently, the provider is
@@ -65,12 +69,21 @@ class BoardFetchResult:
 SECOND_PASS_MAX_FAILED_RATIO = 0.5
 
 
-def _due_for_empty_refresh(source_name: str, slug: str, refresh_days: int, today: date) -> bool:
-    """Return whether a settled empty board is due for a fresh HTTP check today."""
-    if refresh_days <= 1:
+def _due_for_refresh(
+    source_name: str, slug: str, last_verified_at: datetime | None, refresh_days: int, now: datetime
+) -> bool:
+    """Return whether a settled board is due for a fresh HTTP check.
+
+    Based on the board's age, not the calendar, so it holds for any run
+    schedule: the first run ``refresh_days`` after the last verification always
+    fetches the board. Up to half the interval is taken off by a stable
+    per-slug amount, which spreads out boards verified at the same time.
+    """
+    if last_verified_at is None:
         return True
-    bucket = zlib.crc32(f"{source_name.lower()}:{slug}".encode())
-    return (bucket + today.toordinal()) % refresh_days == 0
+    interval = timedelta(days=refresh_days)
+    jitter = interval / 2 * (zlib.crc32(f"{source_name.lower()}:{slug}".encode()) / 2**32)
+    return now - last_verified_at >= interval - jitter
 
 
 def _skipped_retry_error(source_name: str, slug: str, run_id: str | None) -> SlugFetchError:
@@ -131,6 +144,7 @@ def retired_board_result(source_name: str, slug: str, run_id: str | None) -> Boa
             "error_type": "http_404_confirmed",
             "status_code": 404,
         },
+        requested=False,
     )
 
 
@@ -180,17 +194,21 @@ async def fetch_source_jobs_streamed(
     stats: SourceFetchStats | None = None,
     not_found_source_ratio: float | None = None,
     not_found_source_min_slugs: int | None = None,
-    settled_empty_boards: Mapping[str, str] | None = None,
+    settled_empty_boards: Mapping[str, datetime | None] | None = None,
     empty_board_refresh_days: int = 0,
-    settled_dormant_boards: Mapping[str, tuple[str, int]] | None = None,
+    settled_dormant_boards: Mapping[str, tuple[int, datetime | None]] | None = None,
     dormant_board_refresh_days: int = 0,
-    today: date | None = None,
+    now: datetime | None = None,
 ) -> AsyncGenerator[BoardFetchResult, None]:
     """Fetch one source concurrently while preserving company-board boundaries.
 
     Each yielded result is authoritative only for its own slug. This lets the
     snapshot reconciler retain an old board on transient failure without forcing
     writes for every other board in the source.
+
+    ``settled_empty_boards`` maps a slug to its last verification time and
+    ``settled_dormant_boards`` to its job count and last verification time.
+    Those not yet due for a refresh are yielded with ``requested=False``.
 
     Newly confirmed 404 retirements are held back until the whole source has
     been fetched. If more than ``not_found_source_ratio`` of the source's slugs
@@ -214,13 +232,13 @@ async def fetch_source_jobs_streamed(
     for slug in retired_slugs:
         yield retired_board_result(source_name, slug, run_id)
 
-    refresh_day = today or datetime.now(timezone.utc).date()
+    now = now or datetime.now(timezone.utc)
     skipped_empty_slugs: list[str] = []
     if settled_empty_boards and empty_board_refresh_days > 1:
         to_fetch: list[str] = []
         for slug in active_slugs:
-            if slug in settled_empty_boards and not _due_for_empty_refresh(
-                source_name, slug, empty_board_refresh_days, refresh_day
+            if slug in settled_empty_boards and not _due_for_refresh(
+                source_name, slug, settled_empty_boards[slug], empty_board_refresh_days, now
             ):
                 skipped_empty_slugs.append(slug)
             else:
@@ -233,21 +251,15 @@ async def fetch_source_jobs_streamed(
                 empty_board_refresh_days,
             )
             for slug in skipped_empty_slugs:
-                yield BoardFetchResult(
-                    source=source_name.lower(),
-                    slug=slug,
-                    jobs=[],
-                    unchanged_board_hash=settled_empty_boards[slug],
-                    unchanged_job_count=0,
-                )
+                yield BoardFetchResult(source=source_name.lower(), slug=slug, jobs=[], requested=False)
         active_slugs = to_fetch
 
     skipped_dormant_slugs: list[str] = []
     if settled_dormant_boards and dormant_board_refresh_days > 1:
         to_fetch = []
         for slug in active_slugs:
-            if slug in settled_dormant_boards and not _due_for_empty_refresh(
-                source_name, slug, dormant_board_refresh_days, refresh_day
+            if slug in settled_dormant_boards and not _due_for_refresh(
+                source_name, slug, settled_dormant_boards[slug][1], dormant_board_refresh_days, now
             ):
                 skipped_dormant_slugs.append(slug)
             else:
@@ -260,14 +272,14 @@ async def fetch_source_jobs_streamed(
                 dormant_board_refresh_days,
             )
             for slug in skipped_dormant_slugs:
-                board_hash, job_count = settled_dormant_boards[slug]
+                job_count = settled_dormant_boards[slug][0]
                 stats.jobs_fetched += job_count
                 yield BoardFetchResult(
                     source=source_name.lower(),
                     slug=slug,
                     jobs=[],
-                    unchanged_board_hash=board_hash,
                     unchanged_job_count=job_count,
+                    requested=False,
                 )
         active_slugs = to_fetch
 

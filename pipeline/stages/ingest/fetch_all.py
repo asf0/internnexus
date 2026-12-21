@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -198,7 +199,7 @@ async def _load_settled_empty_boards_by_source(
     sources: tuple[str, ...],
     *,
     refresh_days: int,
-) -> dict[str, dict[str, str]]:
+) -> dict[str, dict[str, datetime | None]]:
     """Load settled empty boards grouped by source for periodic refresh skipping."""
     if refresh_days <= 1 or not sources:
         return {}
@@ -210,9 +211,9 @@ async def _load_settled_empty_boards_by_source(
         if hasattr(db, "rollback"):
             await db.rollback()
         return {}
-    grouped: dict[str, dict[str, str]] = {}
-    for (source_key, slug), board_hash in rows.items():
-        grouped.setdefault(source_key, {})[slug] = board_hash
+    grouped: dict[str, dict[str, datetime | None]] = {}
+    for (source_key, slug), last_verified_at in rows.items():
+        grouped.setdefault(source_key, {})[slug] = last_verified_at
     logger.info(
         "Loaded %d settled-empty board(s) for %d-day refresh cadence",
         len(rows),
@@ -226,7 +227,7 @@ async def _load_settled_dormant_boards_by_source(
     refresh_days_by_source: dict[str, int],
     *,
     active_window_days: int,
-) -> dict[str, dict[str, tuple[str, int]]]:
+) -> dict[str, dict[str, tuple[int, datetime | None]]]:
     """Load settled dormant non-empty boards for sources configured with a multi-day refresh cadence."""
     target_sources = tuple(source for source, days in refresh_days_by_source.items() if days > 1)
     if not target_sources:
@@ -239,7 +240,7 @@ async def _load_settled_dormant_boards_by_source(
         if hasattr(db, "rollback"):
             await db.rollback()
         return {}
-    grouped: dict[str, dict[str, tuple[str, int]]] = {}
+    grouped: dict[str, dict[str, tuple[int, datetime | None]]] = {}
     for (source_key, slug), info in rows.items():
         grouped.setdefault(source_key, {})[slug] = info
     logger.info(
@@ -262,6 +263,7 @@ async def fetch_and_ingest_streamed(
 ) -> IngestResult:
     """Fetch and reconcile company boards with zero writes when unchanged."""
     ingest_config = get_config().ingest
+    board_refresh_days = ingest_config.board_refresh_days_by_source
     gh_slugs = get_greenhouse_slugs()
     lever_eu_slugs = get_lever_eu_slugs()
     # EU boards share the "lever" source; the client routes them to the EU API.
@@ -321,8 +323,8 @@ async def fetch_and_ingest_streamed(
     board_counts: dict[str, int] = {}
     source_timings: dict[str, float] = {}
     response_cache: ResponseCache | None = None
-    settled_empty_by_source: dict[str, dict[str, str]] = {}
-    settled_dormant_by_source: dict[str, dict[str, tuple[str, int]]] = {}
+    settled_empty_by_source: dict[str, dict[str, datetime | None]] = {}
+    settled_dormant_by_source: dict[str, dict[str, tuple[int, datetime | None]]] = {}
     single_request_clients: dict[str, JobSourceClient] = {
         "greenhouse": greenhouse,
         "lever": lever,
@@ -349,14 +351,9 @@ async def fetch_and_ingest_streamed(
             settled_empty_by_source = await _load_settled_empty_boards_by_source(
                 db, active_sources, refresh_days=ingest_config.empty_board_refresh_days
             )
-            dormant_config = {
-                src: int(days)
-                for src, days in ingest_config.source_board_refresh_days.items()
-                if src.lower() in active_sources and int(days) > 1
-            }
             settled_dormant_by_source = await _load_settled_dormant_boards_by_source(
                 db,
-                {src.lower(): days for src, days in dormant_config.items()},
+                {source: days for source, days in board_refresh_days.items() if source in active_sources},
                 active_window_days=ingest_config.source_board_active_window_days,
             )
         ingest_start = time.monotonic()
@@ -365,9 +362,7 @@ async def fetch_and_ingest_streamed(
             source_stats[source_key] = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
             source_totals[source_name] = 0
             board_counts[source_name] = 0
-            source_refresh_days = (
-                0 if bootstrap else int(ingest_config.source_board_refresh_days.get(source_key, 0))
-            )
+            source_refresh_days = 0 if bootstrap else board_refresh_days.get(source_key, 0)
             stream = fetch_source_jobs_streamed(
                 source_name=source_name,
                 slugs=slugs,
@@ -485,6 +480,7 @@ async def fetch_and_ingest_streamed(
         boards_unchanged=totals.boards_unchanged,
         boards_incomplete=totals.boards_incomplete,
         boards_failed=len(failed_boards),
+        boards_not_requested=totals.boards_not_requested,
         change_reasons=dict(totals.change_reasons),
         configured_sources=tuple(source for source, stats in source_stats.items() if stats.configured_slugs > 0),
         source_timings=source_timings,

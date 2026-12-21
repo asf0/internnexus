@@ -44,11 +44,15 @@ How a job stops being active:
    when it has not been verified for `sync.board_stale_days` (default 14)
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
-   alone is not enough.
+   alone is not enough. For a source with a refresh cadence (Workable, see
+   below) both limits start only once the board was due: its boards retire after
+   24 days instead of 14, so the time they were skipped on purpose never counts
+   as time they were failing. With daily runs, a dead board on any other source
+   retires on day 14.
    An ingest in which at least `sync.max_failed_board_ratio` (90%) of the boards it
-   attempted failed or came back incomplete is recorded as a *failed* run (an
+   requested failed or came back incomplete is recorded as a *failed* run (an
    outage, not a run), so it never counts as one of those completed runs.
-   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
+   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (60) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
    and trusted, so not a confirmed 404 and not a preserved suspicious drop.
@@ -122,6 +126,21 @@ posting), so even a long outage of the detail endpoint deactivates nothing that
 is still listed. When every detail request fails beside skipped postings, the
 board is not failed either (which would stop it verifying over one broken
 posting).
+
+Settled boards that rarely change are not requested on every run: empty boards
+(`ingest.empty_board_refresh_days`, 10) and, for the sources listed in
+`ingest.source_board_refresh_days` (Workable, 10), boards unchanged for
+`ingest.source_board_active_window_days`. Such a board is requested on the
+first run at which it was last verified that long ago, minus a fixed per-slug
+amount of up to half the interval, which spreads out boards verified together.
+This depends on the board's age only, so it works for any run schedule. A
+skipped board keeps its jobs but is **not** verified: only an answer from the
+provider (including a 304 or an identical body) refreshes `last_verified_at`.
+So a board that was emptied is requested on every run once due, is never
+verified again, and is retired by the sweep. Empty boards of other sources get no extra
+time in the sweep: they hold no jobs, and one that answers again is simply stored anew. Both
+cadences must be below `sync.board_stale_days`; the config is rejected otherwise.
+The admin panel flags boards unverified for 11 days, just above the longest cadence.
 
 Rippling and SmartRecruiters fetch one detail request per posting. A failed
 detail request (other than 404/410, which mean closed) skips that posting and
@@ -247,11 +266,31 @@ unembedded jobs, which stay queued.
 
 A job the LLM answers with something unmappable has `jobs.classification_failures`
 incremented; after `classify.max_attempts` (3) such runs it is parked and no
-longer sent, and each classify run logs how many are parked. Transport errors and
+longer sent, and each classify run logs how many are parked. A run counts at most
+once per job, however many background sweeps it makes during ingest (a `--resume` in
+a new process may count once more). A job whose own request the endpoint refuses
+(400/403/413/422) also counts, unless the endpoint never answered anything. After
+five refusals in a row a harmless check job is sent first: if that is refused too, the
+problem is not the job and nothing is counted. Transport errors and
 jobs the model left out of a batch reply do not count. The count resets when the
 title or description changes. After fixing a mapping or model problem, re-queue
 every parked job with
 `UPDATE jobs SET classification_failures = 0 WHERE job_category IS NULL AND classification_failures > 0;`
+
+A batch the LLM answers unparseably is retried job by job. If it refuses a batch
+(400/403/413/422) or the batch times out, one of its jobs is tried alone, and the
+others follow if that gets an answer. After any other failure (its own retries included; `Retry-After` is
+honoured up to 60 s) the whole batch stays pending. After 5 failed requests in a
+row, requests wait behind one probe every 10 s, so a restart of the model server
+costs only a few batches. Once the endpoint has looked down for 180 s, or after one
+401 (or a 403 to the check job), no more requests are sent: during ingest, the background
+sweeps go on with the local classifier only, and the `classify` step tries the
+LLM again. In the `classify` step itself, the local classifier finishes the
+backlog (without embedding more jobs if embeddings come from the same server), jobs that need the LLM stay pending, and the step and the run are then
+recorded as **failed**, as with a rejected embedding key. Failed runs do not
+count towards `sync.board_stale_runs`, so while a bad key fails every run no
+board is retired. Resume it with `--resume`, or let the next run pick up
+the pending jobs.
 
 The `cleanup` step only parses jobs that have no city, state or country yet, so a
 changed location rule does not reach jobs parsed before it. After deploying one,

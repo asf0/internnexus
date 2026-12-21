@@ -17,6 +17,12 @@ T = TypeVar("T")
 
 VALID_PIPELINE_STEPS = {"ingest", "cleanup", "classify", "embed"}
 
+# A board not verified for this long is overdue. The pipeline requests settled
+# boards only every 10 days (``ingest.empty_board_refresh_days`` and
+# ``ingest.source_board_refresh_days`` in pipeline/pipeline.yaml), so a healthy
+# one can be that old: keep this just above the longest cadence.
+BOARD_OVERDUE_DAYS = 11
+
 
 async def paginate(
     db: AsyncSession,

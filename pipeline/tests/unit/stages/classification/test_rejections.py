@@ -41,6 +41,11 @@ async def test_rejected_outputs_write_unmapped_candidates(tmp_path, monkeypatch)
     monkeypatch.setattr(JobClassifier, "_classify_job_with_reason", _fake_classify)
 
     classifier = JobClassifier(model="dummy", base_url="http://localhost:8080/v1")
+
+    async def _unparseable_batch(jobs):
+        return [(None, "invalid_json", "")] * len(jobs)
+
+    monkeypatch.setattr(classifier._client, "classify_prompt_batch_with_reasons", _unparseable_batch)
     results = await classifier.classify_batch_with_reasons([("Role A", "Desc"), ("Role B", "Desc")])
 
     assert results == [(None, "no_mappable_token"), (None, "no_mappable_token")]

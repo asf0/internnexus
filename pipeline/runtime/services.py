@@ -159,6 +159,9 @@ async def run_selected_step(runner, args) -> None:
         await runner.step_cleanup(None, test_mode=args.test, limit=args.limit)
     elif args.step == "classify":
         _forget_skip(runner, "classify")
+        # Asked for explicitly: jobs an earlier run in this process rejected are tried again.
+        runner._classify_rejected_ids = set()
+        runner._rejected_ids_run_id = None
         try:
             await runner.step_classify(None, limit=args.limit)
         finally:

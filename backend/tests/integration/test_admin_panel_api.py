@@ -100,14 +100,15 @@ class TestOverview:
 
         db_session.add(_job(posted_at=NOW, last_seen=NOW))
         db_session.add(_job(is_active=False))
-        db_session.add(
-            JobBoardSnapshot(
-                source=JobSource.lever,
-                company_slug=f"ov-{uuid4().hex[:8]}",
-                board_hash="h",
-                last_verified_at=NOW - timedelta(days=20),
+        for days in (10, 20):
+            db_session.add(
+                JobBoardSnapshot(
+                    source=JobSource.lever,
+                    company_slug=f"ov-{uuid4().hex[:8]}",
+                    board_hash="h",
+                    last_verified_at=NOW - timedelta(days=days),
+                )
             )
-        )
         db_session.add(
             MCPInvocation(user_id=user_id, tool_name="t", success=True, duration_ms=1, invoked_at=NOW)
         )
@@ -126,9 +127,10 @@ class TestOverview:
         assert body["jobs"]["total"] == before["jobs"]["total"] + 2
         assert body["jobs"]["active"] == before["jobs"]["active"] + 1
         assert body["jobs"]["newest_seen_at"] is not None
-        assert body["boards"]["total"] == before["boards"]["total"] + 1
+        assert body["boards"]["total"] == before["boards"]["total"] + 2
         assert body["boards"]["unverified_14d"] == before["boards"]["unverified_14d"] + 1
-        assert body["boards"]["unverified_3d"] == before["boards"]["unverified_3d"] + 1
+        # The 10-day-old board is not overdue: the pipeline refreshes some only every 10 days.
+        assert body["boards"]["unverified_11d"] == before["boards"]["unverified_11d"] + 1
         assert body["users"]["new_7d"] >= 1
         assert body["mcp"]["calls_7d"] == before["mcp"]["calls_7d"] + 2
         assert body["mcp"]["success_rate_7d"] is not None
@@ -171,12 +173,15 @@ class TestBoards:
     @pytest.mark.asyncio
     async def test_stats_includes_manual_source_without_boards(self, client, db_session, admin):
         db_session.add(_job(source=JobSource.manual))
-        db_session.add(
-            JobBoardSnapshot(
-                source=JobSource.ashby, company_slug=f"st-{uuid4().hex[:8]}", board_hash="h",
-                job_count=7, last_verified_at=NOW - timedelta(days=5),
+        before = (await client.get("/admin/boards/stats", headers=admin[0])).json()
+        overdue_before = {s["source"]: s["unverified_11d"] for s in before["sources"]}.get("ashby", 0)
+        for days in (10, 12):  # only the second is past the longest refresh cadence
+            db_session.add(
+                JobBoardSnapshot(
+                    source=JobSource.ashby, company_slug=f"st-{uuid4().hex[:8]}", board_hash="h",
+                    job_count=7, last_verified_at=NOW - timedelta(days=days),
+                )
             )
-        )
         await db_session.commit()
         response = await client.get("/admin/boards/stats", headers=admin[0])
         assert response.status_code == 200, response.text
@@ -185,7 +190,7 @@ class TestBoards:
         assert by_source["manual"]["active_jobs"] >= 1
         assert by_source["ashby"]["boards"] >= 1
         assert by_source["ashby"]["jobs_listed"] >= 7
-        assert by_source["ashby"]["unverified_3d"] >= 1
+        assert by_source["ashby"]["unverified_11d"] == overdue_before + 1
         assert by_source["ashby"]["last_verified_at"] is not None
         assert body["total_boards"] == sum(s["boards"] for s in body["sources"])
         actives = [s["active_jobs"] for s in body["sources"]]

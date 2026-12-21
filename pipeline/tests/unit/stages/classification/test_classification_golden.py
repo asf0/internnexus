@@ -16,6 +16,7 @@ from pipeline.stages.classification.llm_client import (
     ClassificationClient,
     ClassificationError,
     RateLimitError,
+    RequestRejectedError,
 )
 from pipeline.stages.classification.mapping import get_canonical_category
 from pipeline.stages.classification.classifier import JobClassifier
@@ -61,8 +62,8 @@ class _GoldenClient:
         self.batch_calls.append(jobs)
         if self.batch_behavior == "invalid_json":
             return [(None, "invalid_json", "not json")] * len(jobs)
-        if self.batch_behavior == "permanent_error":
-            raise ClassificationError("permanent", retryable=False)
+        if self.batch_behavior == "request_rejected":
+            raise RequestRejectedError("400")
         if self.batch_behavior == "all_none":
             return [(None, "no_mappable_token", "unknown")] * len(jobs)
         return [
@@ -102,8 +103,9 @@ async def test_classification_batch_golden(
     if len(jobs) == 1:
         assert individual_calls == jobs
         assert client.batch_calls == []
-    if case.get("batch_behavior") in {"invalid_json", "permanent_error"}:
-        assert individual_calls == jobs
+    if case.get("batch_behavior") in {"invalid_json", "request_rejected"}:
+        # In any order: after a refused batch the job tried first is random.
+        assert sorted(individual_calls) == sorted(jobs)
     if case["name"] == "long_descriptions":
         assert all(len(description) > 500 for _title, description in client.batch_calls[0])
 
