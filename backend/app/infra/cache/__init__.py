@@ -8,6 +8,7 @@ from app.infra.cache.cache_service import (
     get_cache_service,
     get_redis,
 )
+from app.infra.cache.single_flight import get_or_compute
 
 __all__ = [
     "CacheService",
@@ -15,5 +16,6 @@ __all__ = [
     "RedisService",
     "close_cache_service",
     "get_cache_service",
+    "get_or_compute",
     "get_redis",
 ]
