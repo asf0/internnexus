@@ -64,6 +64,15 @@ export function findJobBySlug<T extends { id: string; title: string; company: st
   return jobs.find((job) => job.id.startsWith(idSuffix));
 }
 
+/**
+ * Backend answers that mean a job URL can never resolve: unknown (404),
+ * deactivated (410) or malformed (422). Any other 4xx, notably a 429 rate
+ * limit, says nothing about the job.
+ */
+export function isJobGoneStatus(status: number): boolean {
+  return status === 404 || status === 410 || status === 422;
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Job IDs are UUIDs; use before interpolating a client-supplied ID into a backend path. */

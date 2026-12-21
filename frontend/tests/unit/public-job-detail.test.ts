@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchPublicJobDetail } from '@/lib/public-job-detail';
+
+const headers = vi.hoisted(() => vi.fn());
+vi.mock('next/headers', () => ({ headers }));
 
 const job = {
   id: '75079d3a-4ffb-4ffb-9340-8f74cdfe73bf',
@@ -22,26 +25,65 @@ const job = {
 };
 
 describe('fetchPublicJobDetail', () => {
+  beforeEach(() => {
+    headers.mockReset().mockResolvedValue(new Headers());
+  });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('uses a per-job tagged 30-minute fetch cache for validated public data', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(job), { status: 200 }));
+  const ok = () => new Response(JSON.stringify(job), { status: 200 });
+
+  it('never stores the response in the Next data cache', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(ok());
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(fetchPublicJobDetail(job.id)).resolves.toEqual(job);
-    expect(fetchMock).toHaveBeenCalledWith(
-      `http://localhost:8000/jobs/${job.id}`,
-      expect.objectContaining({
-        next: { revalidate: 1800, tags: [`job:${job.id}`] },
-      })
-    );
+    expect(fetchMock.mock.calls[0][0]).toBe(`http://localhost:8000/jobs/${job.id}`);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('next');
   });
 
-  it('keeps unavailable jobs out of the cacheable success payload', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+  it.each([404, 410, 422])('reports a job the backend answers %s for as gone', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status }));
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(fetchPublicJobDetail(job.id)).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a 5xx', () => Promise.resolve(new Response(null, { status: 503 }))],
+    ['a refused connection', () => Promise.reject(new TypeError('fetch failed'))],
+  ])('retries once after %s', async (_name, fail) => {
+    const fetchMock = vi.fn().mockImplementationOnce(fail).mockResolvedValueOnce(ok());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchPublicJobDetail(job.id)).resolves.toEqual(job);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws when the retry fails as well', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchPublicJobDetail(job.id)).rejects.toThrow('fetch failed');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // A live job must never render as a 404 because of a rate limit.
+  it('retries a rate-limited request as the visitor, and never reports it as gone', async () => {
+    headers.mockResolvedValue(new Headers({ 'cf-connecting-ip': '198.51.100.9' }));
+    const limited = () => new Response(null, { status: 429 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(limited()).mockResolvedValueOnce(ok());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchPublicJobDetail(job.id)).resolves.toEqual(job);
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('headers');
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      headers: { 'CF-Connecting-IP': '198.51.100.9' },
+    });
+
+    fetchMock.mockReset().mockImplementation(async () => limited());
+    await expect(fetchPublicJobDetail(job.id)).rejects.toThrow('429');
   });
 
   it('rejects non-UUID ids without calling the backend', async () => {
