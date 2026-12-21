@@ -601,6 +601,25 @@ async def test_a_cluster_of_refused_jobs_is_not_mistaken_for_a_bad_key(endpoint,
 
 
 @pytest.mark.asyncio
+async def test_a_check_job_answered_without_content_counts_against_no_job(endpoint):
+    """E.g. a gateway that wraps its error in a 200."""
+    answered = 0
+
+    def handler(_request, batch):
+        nonlocal answered
+        answered += 1
+        if answered <= 4:
+            return _reply(batch)
+        return httpx.Response(400) if batch else httpx.Response(200, json={"error": "overloaded"})
+
+    classifier, _requests, _sleeps = endpoint(handler)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(400))
+
+    assert sum(reason == "request_refused" for _category, reason in result) < MAX_CONSECUTIVE_FAILURES
+
+
+@pytest.mark.asyncio
 async def test_a_refused_job_titled_like_the_check_job_stops_nothing(endpoint):
     classifier, _requests, _sleeps = endpoint(
         lambda request, _batch: httpx.Response(403) if b"flagged posting" in request.content else _reply([0])
