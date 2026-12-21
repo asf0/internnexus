@@ -1,4 +1,8 @@
-"""Best-effort invalidation for the frontend's public job-detail Data Cache."""
+"""Best-effort notice to the frontend that public job details changed.
+
+The frontend currently fetches job details uncached and only acknowledges the
+call; nothing depends on it being delivered.
+"""
 
 from __future__ import annotations
 
@@ -21,8 +25,7 @@ async def invalidate_public_job_cache(
 ) -> None:
     """Ask Next.js to revalidate changed public job entries after a DB commit.
 
-    This must never make an already-committed write fail. The frontend's 30
-    minute TTL is the fallback if the internal request is unavailable.
+    This must never make an already-committed write fail.
     """
     unique_ids = list(dict.fromkeys(str(job_id) for job_id in job_ids))
     if not unique_ids:
@@ -34,7 +37,7 @@ async def invalidate_public_job_cache(
         if not secret:
             missing.append("JOB_CACHE_REVALIDATION_SECRET")
         logger.warning(
-            "Job cache invalidation is not configured (missing: %s); relying on TTL",
+            "Job cache invalidation is not configured (missing: %s)",
             ", ".join(missing),
         )
         return
@@ -50,4 +53,4 @@ async def invalidate_public_job_cache(
                 )
                 response.raise_for_status()
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("Job cache invalidation failed; relying on TTL: %s", exc)
+        logger.warning("Job cache invalidation failed: %s", exc)

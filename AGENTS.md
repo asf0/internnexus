@@ -311,7 +311,7 @@ owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
   only through the frontend (not on `edge`, no published ports), and most
   server-side fetches are anonymous, so it could not tell admin renders apart.
 - Admin page views during maintenance still fill Next's shared fetch cache
-  (e.g. job details fetched with `revalidate`). Avoid browsing data pages
+  (anything fetched with `revalidate`; job details are not cached there). Avoid browsing data pages
   mid-migration, or revalidate affected pages once it is done.
 - The flag is cached per process for ~5 s (backend and frontend each), so a
   change takes effect within ~10 s. Reads fail open: if the flag can't be read,

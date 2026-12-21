@@ -40,6 +40,8 @@ export function JobDetailPanelContainer({
   triggerRef,
 }: JobDetailPanelContainerProps) {
   const modalRef = useRef<HTMLDialogElement>(null);
+  const sidePanelRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const handleClose = useCallback(() => {
     onClose();
@@ -102,6 +104,33 @@ export function JobDetailPanelContainer({
     };
   }, [isOpen, triggerRef]);
 
+  // The desktop panel never takes focus, but a keyboard user can tab into it.
+  // Remember the card that opened the current job...
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!isOpen || window.innerWidth < DESKTOP_MIN_WIDTH) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !sidePanelRef.current?.contains(active)
+    ) {
+      openerRef.current = active;
+    }
+  }, [isOpen, jobId]);
+
+  // ...and go back to it only if removing the panel dropped the focus.
+  useEffect(() => {
+    if (!isOpen) return;
+    return () => {
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (window.innerWidth >= DESKTOP_MIN_WIDTH && document.activeElement === document.body) {
+        opener?.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
+
   if (!job && !isLoading) {
     return null;
   }
@@ -138,7 +167,10 @@ export function JobDetailPanelContainer({
       </dialog>
 
       {/* --toolbar-height is published by components/toolbar/Toolbar.tsx. */}
-      <div className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block">
+      <div
+        ref={sidePanelRef}
+        className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block"
+      >
         <JobDetailPanel
           job={job}
           detail={detail}

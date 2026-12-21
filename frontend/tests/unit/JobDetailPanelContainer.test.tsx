@@ -82,6 +82,39 @@ describe('JobDetailPanelContainer focus', () => {
     expect(focus).not.toHaveBeenCalled();
   });
 
+  it('returns focus to the last opened card when closing the desktop panel would lose it', () => {
+    setWidth(1440);
+    const view = render(panel(null));
+    const card = view.getByTestId('card');
+    card.focus();
+    view.rerender(panel(job('a')));
+    flush();
+    const close = view.getAllByRole('button', { name: 'Close job details' }).at(-1)!;
+    close.focus();
+    // Switching jobs from inside the panel must not forget the card.
+    view.rerender(panel(job('b')));
+    flush();
+    focus.mockClear();
+
+    view.rerender(panel(null));
+
+    expect(card).toHaveFocus();
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+  });
+
+  it('leaves focus alone when the desktop panel closes while the visitor is elsewhere', () => {
+    setWidth(1440);
+    const view = render(panel(null));
+    view.getByTestId('card').focus();
+    view.rerender(panel(job('a')));
+    flush();
+    const search = document.body.appendChild(document.createElement('input'));
+    search.focus();
+    view.rerender(panel(null));
+    expect(search).toHaveFocus();
+    search.remove();
+  });
+
   it('closes on Escape with the latest handler', () => {
     const first = vi.fn();
     const latest = vi.fn();
