@@ -24,8 +24,8 @@ from pipeline.stages.cleanup.location.city_parser import (
     is_street_address,
 )
 from pipeline.stages.cleanup.location.constants import (
+    CITY_STATE_NAMES,
     COUNTRY_INDIA,
-    COUNTRY_UNITED_STATES,
     INVALID_CITY_PATTERNS,
     ISO2_COUNTRIES,
     SINGLE_PART_COUNTRY_NAMES,
@@ -246,7 +246,7 @@ def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str 
         and infer_country_from_state(first_state) == infer_country_from_state(second_state)
     ):
         # Two states of one country ("California, Texas"): no single city.
-        return None, None, infer_country_from_state(first_state) or COUNTRY_UNITED_STATES
+        return None, None, infer_country_from_state(first_state) or country
 
     if is_street_address(first):
         city = extract_city_from_street_address(first)
@@ -315,6 +315,8 @@ def _infer_and_validate_country(
         country = inferred_from_city or country
         city = None
 
+    if city and city.lower() in CITY_STATE_NAMES and not state:
+        country = infer_country_from_city(city) or canonical_country(city)
     if not country and city:
         country = infer_country_from_city(city)
 

@@ -86,6 +86,11 @@ def test_underscore_separates_words_and_remotely_matches() -> None:
         ("", None, None),
         # Dutch and German "intern" means "internal": the field decides.
         ("Intern Accountmanager", "fulltime_permanent", "full_time"),
+        ("Intern / Stage Accountmanager", "Full-time", "internship"),
+        ("Meewerkstage intern accountmanager", "Full-time", "internship"),
+        ("HR Intern - Mitarbeiterentwicklung", "Full-time", "internship"),
+        ("Intern Mitarbeiterkommunikation", "Full-time", "internship"),
+        ("Interne Mitarbeiterinnen intern", "Full-time", "full_time"),
         ("Commercieel medewerker intern", "Full-time", "full_time"),
         ("Intern Transport Medewerker", "Full-time", "full_time"),
         ("Intern Begeleider", "Part-time", "part_time"),

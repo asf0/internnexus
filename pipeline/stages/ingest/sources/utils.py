@@ -81,8 +81,8 @@ def detect_job_type_from_title(
 #: job nouns of those languages count, and never beside a trainee word. Written
 #: so PostgreSQL (``~*``) reads it the same way.
 INTERNAL_ROLE_TITLE_PATTERN = (
-    r"^(?!.*(internship|praktik|stagiair|student))"
-    r".*(medewerk(st)?er|mitarbeiter|begeleider|accountmanager|verkoper|adviseur|sachbearbeiter)"
+    r"^(?!.*(internship|praktik|stage|stagiair|student))"
+    r".*(medewerk(st)?er|mitarbeiter|begeleider|accountmanager|verkoper|adviseur|sachbearbeiter)(in|innen|s)?(?![a-z])"
 )
 _INTERNAL_ROLE_TITLE_RE = re.compile(INTERNAL_ROLE_TITLE_PATTERN, re.IGNORECASE)
 

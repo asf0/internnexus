@@ -66,7 +66,7 @@ _CONSTANTS = [
     ("COUNTRIES_AS_CITIES", COUNTRIES_AS_CITIES, frozenset, None, 101),
     ("COUNTRIES_AS_STATES", COUNTRIES_AS_STATES, dict, None, 51),
     ("US_CITIES", US_CITIES, frozenset, 156, None),
-    ("INTERNATIONAL_CITIES", INTERNATIONAL_CITIES, dict, 159, None),
+    ("INTERNATIONAL_CITIES", INTERNATIONAL_CITIES, dict, 160, None),
     ("COUNTRY_ABBREV_FULL_MATCH", COUNTRY_ABBREV_FULL_MATCH, dict, 78, None),
     ("US_STATES_FULL", US_STATES_FULL, frozenset, 51, None),
     ("FRENCH_REGIONS", FRENCH_REGIONS, frozenset, 13, None),
@@ -282,11 +282,11 @@ class TestUSCities:
 class TestInternationalCities:
     'Test suite for INTERNATIONAL_CITIES constant.'
 
-    def test_international_cities_json_has_159_entries(self):
+    def test_international_cities_json_has_160_entries(self):
         from pipeline.stages.cleanup.location.constants import _DATA_PATH as data_path
         with data_path.open(encoding="utf-8") as f:
             data = json.load(f)
-        assert len(data["international_cities"]) == 159
+        assert len(data["international_cities"]) == 160
 
     def test_international_cities_disputed(self):
         assert INTERNATIONAL_CITIES["vancouver"] == "Canada"
