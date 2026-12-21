@@ -10,6 +10,7 @@ from pipeline.stages.ingest.sources.utils import (
     parse_job_type,
     parse_unix_timestamp,
     parse_work_mode,
+    resolve_job_type,
 )
 
 
@@ -62,3 +63,28 @@ def test_underscore_separates_words_and_remotely_matches() -> None:
     assert detect_work_mode_from_text("Engineer", "Remote_US") == "remote"
     assert detect_work_mode_from_text("Work remotely", "Anywhere") == "remote"
     assert detect_job_type_from_title("Internal_Tools Engineer") is None
+
+
+@pytest.mark.parametrize(
+    ("title", "employment", "expected"),
+    [
+        # An intern title wins over whatever the ATS employment field says.
+        ("Software Engineer Intern", "Full-time", "internship"),
+        ("Software Engineer Intern", "Part-time", "internship"),
+        ("Summer Internship 2027", None, "internship"),
+        # Known false positives of the title match. They follow the backend's
+        # internship filter, which lists these titles as internships too.
+        ("Internship Program Manager", "Full-time", "internship"),
+        # Otherwise the field decides, then the title.
+        ("Software Engineer", "Intern", "internship"),
+        ("Internal Tools Engineer", "FullTime", "full_time"),
+        ("Director, International Sales", "Full-time", "full_time"),
+        ("Barista (part-time)", "Full-time", "full_time"),
+        ("Barista (part-time)", "Contract", "part_time"),
+        ("Software Engineer", "Contract", None),
+        ("Software Engineer", None, None),
+        ("", None, None),
+    ],
+)
+def test_resolve_job_type(title: str, employment: str | None, expected: str | None) -> None:
+    assert resolve_job_type(title, employment) == expected

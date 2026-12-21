@@ -143,3 +143,11 @@ def test_recruitee_refuses_slugs_that_would_change_the_host(slug: str) -> None:
     with RecruiteeClient() as client:
         with pytest.raises(ValueError, match="invalid recruitee slug"):
             client._jobs_url(slug)
+
+
+def test_recruitee_intern_title_wins_over_the_employment_type(fake_http) -> None:
+    fake_http(lambda url, params: (200, {"offers": [_offer(employment_type_code="fulltime_permanent")]}))
+    with RecruiteeClient() as client:
+        [job] = client.fetch_jobs("acme")
+
+    assert job.job_type == "internship"

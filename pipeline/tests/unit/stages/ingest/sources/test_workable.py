@@ -102,3 +102,11 @@ def test_workable_dates_are_utc(fake_http) -> None:
     with WorkableClient() as client:
         [job] = client.fetch_jobs("acme")
     assert job.posted_at is not None and job.posted_at.utcoffset() is not None
+
+
+def test_workable_intern_title_wins_over_the_employment_type(fake_http) -> None:
+    fake_http(lambda url, params: (200, {"name": "Acme", "jobs": [_job(employment_type="Full-time")]}))
+    with WorkableClient() as client:
+        [job] = client.fetch_jobs("acme")
+
+    assert job.job_type == "internship"

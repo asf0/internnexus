@@ -76,6 +76,22 @@ def detect_job_type_from_title(
     return None
 
 
+def resolve_job_type(
+    title: str, employment: str | None = None
+) -> Literal["internship", "full_time", "part_time"] | None:
+    """Job type of a posting from its title and the ATS employment field.
+
+    An intern title wins, because ATSs commonly label internships "Full-time".
+    Otherwise the field decides, then the rest of the title. Titles about
+    internships ("Internship Program Manager") match too, as they do in the
+    backend's internship filter (``_INTERN_TITLE_REGEX``).
+    """
+    title_type = detect_job_type_from_title(title)
+    if title_type == "internship":
+        return title_type
+    return parse_job_type(employment) or title_type
+
+
 def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "hybrid", "on_site"] | None:
     combined = f"{title} {location}".lower()
     if _REMOTE_RE.search(combined):

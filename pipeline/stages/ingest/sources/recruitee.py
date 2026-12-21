@@ -20,11 +20,10 @@ from pipeline.domain import JobSchema
 from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
 from pipeline.stages.ingest.sources.registry import is_valid_slug
 from pipeline.stages.ingest.sources.utils import (
-    detect_job_type_from_title,
     join_location,
     parse_iso_datetime,
-    parse_job_type,
     parse_work_mode,
+    resolve_job_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -113,7 +112,7 @@ class RecruiteeClient(PipelineATSClient):
             apply_url=job.get("careers_url") or job.get("careers_apply_url") or "",
             description_text=description,
             posted_at=_parse_recruitee_datetime(job.get("published_at") or job.get("created_at")),
-            job_type=parse_job_type(job.get("employment_type_code")) or detect_job_type_from_title(title),
+            job_type=resolve_job_type(title, job.get("employment_type_code")),
             work_mode=self._work_mode(job, location),
         )
 

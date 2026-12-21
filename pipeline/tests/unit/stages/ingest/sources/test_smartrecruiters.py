@@ -365,3 +365,10 @@ def test_smartrecruiters_quotes_listing_ids_in_detail_urls(fake_http) -> None:
         client.fetch_jobs("Acme")
 
     assert [url for url in requested if url != BASE] == [f"{BASE}/1%2F..%2F..%2Fother%3Fx%3D1"]
+
+
+def test_smartrecruiters_intern_title_wins_over_the_employment_type() -> None:
+    client = object.__new__(SmartRecruitersClient)
+    detail = {**_detail("1"), "typeOfEmployment": {"label": "Full-time"}}
+
+    assert client._normalize_job("Acme", detail).job_type == "internship"

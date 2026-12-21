@@ -24,10 +24,9 @@ from internnexus_core.text import strip_control_chars
 from pipeline.domain import JobSchema
 from pipeline.stages.ingest.sources.client_base import DetailResults, ListedJobs, PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
-    detect_job_type_from_title,
     detect_work_mode_from_text,
     parse_iso_datetime,
-    parse_job_type,
+    resolve_job_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -141,6 +140,6 @@ class RipplingClient(PipelineATSClient):
             apply_url=item.get("url") or detail.get("url") or "",
             description_text=description_text,
             posted_at=parse_iso_datetime(detail.get("createdOn")),
-            job_type=parse_job_type(employment) or detect_job_type_from_title(title),
+            job_type=resolve_job_type(title, employment),
             work_mode=detect_work_mode_from_text(title, location),
         )
