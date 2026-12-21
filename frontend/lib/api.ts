@@ -131,16 +131,18 @@ export async function fetchSitemapJobIds({
  * Fetch a small slice of jobs related to one job for the detail page's link
  * modules. Deliberately no-store: a per-job Next cache entry created ~900k
  * files / 7.8 GB on the production frontend in four days. The backend caches
- * this response for 15 minutes, and the query is index-backed. All 4xx (404
- * unknown, 410 deactivated) mean "nothing to show" rather than an error: the
- * module simply renders empty.
+ * this response for 15 minutes, and the query is index-backed. The module is
+ * optional, so any failure (HTTP, network, invalid payload) renders it empty
+ * instead of breaking the job page.
  */
 export async function fetchRelatedJobs(jobId: string): Promise<JobListResponse['items']> {
-  const response = await fetch(`${API_BASE}/jobs/${jobId}/related`, {
-    cache: 'no-store',
-  });
-  if (response.status >= 400 && response.status < 500) return [];
-  if (!response.ok) return [];
-  const body = JobListResponseSchema.parse(await response.json());
-  return body.items;
+  try {
+    const response = await fetch(`${API_BASE}/jobs/${jobId}/related`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) return [];
+    return JobListResponseSchema.parse(await response.json()).items;
+  } catch {
+    return [];
+  }
 }
