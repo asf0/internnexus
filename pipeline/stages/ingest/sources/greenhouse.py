@@ -9,8 +9,8 @@ from typing import Any, ClassVar
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
     parse_iso_datetime,
-    detect_job_type_from_title,
     detect_work_mode_from_text,
+    resolve_job_type,
 )
 from pipeline.domain import JobSchema
 
@@ -99,7 +99,7 @@ class GreenhouseClient(PipelineATSClient):
 
         # Detect job type and work mode from title/location (for backward compatibility)
         title = (job.get("title") or "").strip()
-        job_type = detect_job_type_from_title(title)
+        job_type = resolve_job_type(title)
         work_mode = detect_work_mode_from_text(title, location)
 
         content = job.get("content") or ""

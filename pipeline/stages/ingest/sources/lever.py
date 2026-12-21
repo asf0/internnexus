@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from pipeline.infra.settings import get_settings
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
-from pipeline.stages.ingest.sources.utils import parse_unix_timestamp, parse_job_type, parse_work_mode
+from pipeline.stages.ingest.sources.utils import parse_unix_timestamp, parse_work_mode, resolve_job_type
 from pipeline.domain import JobSchema
 
 logger = logging.getLogger(__name__)
@@ -48,15 +48,16 @@ class LeverClient(PipelineATSClient):
 
     def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema:
         categories = job.get("categories") or {}
+        title = (job.get("text") or "").strip()
         return JobSchema(
             source="lever",
-            title=(job.get("text") or "").strip(),
+            title=title,
             company=company_slug,
             location=(categories.get("location") or "").strip(),
             country=job.get("country"),
             apply_url=job.get("applyUrl") or "",
             description_text=job.get("description") or "",
             posted_at=parse_unix_timestamp(job.get("createdAt")),
-            job_type=parse_job_type(categories.get("commitment") or ""),
+            job_type=resolve_job_type(title, categories.get("commitment")),
             work_mode=parse_work_mode(job.get("workplaceType") or ""),
         )

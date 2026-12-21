@@ -74,6 +74,87 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("Hybrid - Berlin", ("Berlin", None, "Germany")),
         ("Berlin, Germany (Hybrid)", ("Berlin", None, "Germany")),
         ("Hybrid | London", ("London", None, "United Kingdom")),
+        # A remote segment does not hide the real places listed beside it.
+        ("San Francisco, CA; New York, NY; Remote", ("San Francisco", "California", "United States")),
+        ("London, UK | Remote", ("London", None, "United Kingdom")),
+        ("Toronto, ON, Canada; Remote", ("Toronto", "Ontario", "Canada")),
+        ("Remote - US; New York, NY", ("New York", "New York", "United States")),
+        ("Remote, US | New York, NY", ("New York", "New York", "United States")),
+        ("US Remote; London, UK", ("London", None, "United Kingdom")),
+        ("Remote; London, UK", ("London", None, "United Kingdom")),
+        ("Hybrid | London | Remote", ("London", None, "United Kingdom")),
+        ("NYC | Remote", ("New York", "New York", "United States")),
+        ("Remote; Remote - US", (None, None, None)),
+        ("Hybrid; Remote", (None, None, None)),
+        # One remote segment names the country; several may disagree.
+        ("Hybrid; Remote - US", (None, None, "United States")),
+        ("Hybrid | Remote, US", (None, None, "United States")),
+        ("Onsite; Remote - Canada", (None, None, "Canada")),
+        ("US Remote; Anywhere", (None, None, "United States")),
+        ("Remote - US; Remote - Canada", (None, None, None)),
+        # Employment and office labels are not places.
+        ("Remote | Full-time", (None, None, None)),
+        ("Full-time | London, UK", ("London", None, "United Kingdom")),
+        ("Fully Remote; Headquarters", (None, None, None)),
+        ("HQ; Remote - US", (None, None, "United States")),
+        ("Contract; Remote; Austin, TX", ("Austin", "Texas", "United States")),
+        # Singapore is a city as well as a country.
+        ("Singapore", ("Singapore", None, "Singapore")),
+        ("Singapore, Singapore", ("Singapore", None, "Singapore")),
+        ("Singapore; London", ("Singapore", None, "Singapore")),
+        ("Singapore; Remote", ("Singapore", None, "Singapore")),
+        ("Singapore - Orchard", ("Orchard", None, "Singapore")),
+        ("Anywhere; Remote", (None, None, None)),
+        # Another country's region code is not a US state or Canadian province.
+        ("Milano, MI, Italy", ("Milano", None, "Italy")),  # was Michigan
+        ("Florianópolis, SC, Brazil", ("Florianópolis", None, "Brazil")),  # was South Carolina
+        ("Perth, WA, Australia", ("Perth", None, "Australia")),  # was Washington
+        ("Perth, WA (Australia)", ("Perth", None, "Australia")),
+        ("Catania, CT, Italy", ("Catania", None, "Italy")),  # was Connecticut
+        ("Bogota, DC, Colombia", ("Bogota", None, "Colombia")),
+        # ...but region names, and codes with no or a North American country, still parse.
+        ("Milan, Lombardy, Italy", ("Milan", "Lombardy", "Italy")),
+        ("Sydney, NSW, Australia", ("Sydney", "New South Wales", "Australia")),
+        ("Vancouver, WA, USA", ("Vancouver", "Washington", "United States")),
+        ("Vancouver, BC, Canada", ("Vancouver", "British Columbia", "Canada")),
+        ("Bangalore, KA, India", ("Bangalore", "Karnataka", "India")),
+        # A US or Canadian town sharing a foreign city's name keeps its state:
+        # the country guessed from the city is not a country hint.
+        ("London, ON", ("London", "Ontario", "Canada")),
+        ("Paris, TX", ("Paris", "Texas", "United States")),
+        ("Paris TX", ("Paris", "Texas", "United States")),
+        ("Birmingham AL", ("Birmingham", "Alabama", "United States")),
+        ("Vancouver, WA", ("Vancouver", "Washington", "United States")),
+        ("Vancouver WA", ("Vancouver", "Washington", "United States")),
+        # Without commas, a refused code must not turn the whole text into a city.
+        ("Perth WA Australia", (None, None, "Australia")),
+        ("Australia - WA - Perth", (None, None, "Australia")),
+        ("Bangalore KA India", (None, "Karnataka", "India")),
+        # "Lebanon" is the town here, not the country the code belongs to.
+        ("Lebanon NH", ("Lebanon", "New Hampshire", "United States")),
+        ("Peru IN", ("Peru", "Indiana", "United States")),
+        ("Holland MI", ("Holland", "Michigan", "United States")),
+        ("Panama City FL", ("Panama City", "Florida", "United States")),
+        # ...but a country beside its own city or code is the country.
+        ("Berlin Germany DE", ("Berlin Germany", None, "Germany")),
+        ("Toronto Canada CA", ("Toronto Canada", None, "Canada")),
+        ("Canada CA", (None, None, "Canada")),
+        ("India IN", (None, None, "India")),
+        ("Tel Aviv Israel IL", ("Tel Aviv Israel", None, "Israel")),
+        ("Bogota Colombia CO", ("Bogota Colombia", None, "Colombia")),
+        ("Panama City PA", ("Panama City", None, "Panama")),
+        ("Perth Australia WA", ("Perth Australia", None, "Australia")),
+        # Continents and non-city regions are not cities, whatever the state.
+        ("Americas, New York", (None, "New York", "United States")),
+        ("Greater Manchester, NH", (None, "New Hampshire", "United States")),
+        # A country written first is not the city.
+        ("Italy, Lombardy", (None, "Lombardy", "Italy")),
+        ("Spain, Catalonia", (None, "Catalonia", "Spain")),
+        # Real places the invalid-city patterns used to drop.
+        ("Central Islip, NY", ("Central Islip", "New York", "United States")),
+        ("Greater Noida, India", ("Greater Noida", None, "India")),
+        ("Greater Noida, Uttar Pradesh, India", ("Greater Noida", "Uttar Pradesh", "India")),
+        ("Anyang, South Korea", ("Anyang", None, "South Korea")),
     ],
 )
 def test_production_location(location: str, expected) -> None:

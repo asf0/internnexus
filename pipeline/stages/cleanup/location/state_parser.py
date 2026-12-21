@@ -28,18 +28,29 @@ from pipeline.stages.cleanup.location.constants import (
 )
 
 
+#: Countries whose two-letter region codes can be expanded. Other countries'
+#: codes ("WA" in Australia, "MI" in Italy) must not become US states.
+_ABBREVIATION_COUNTRIES = frozenset({COUNTRY_UNITED_STATES, COUNTRY_CANADA, COUNTRY_INDIA})
+
+
 def expand_state_abbreviation(state_abbr: str, country_hint: str | None = None) -> str | None:
     """Expand state abbreviation based on country context.
 
     Args:
         state_abbr: Two-letter state abbreviation (e.g., "TN", "KA")
-        country_hint: Optional country name to resolve ambiguous abbreviations.
+        country_hint: Country the location is known to be in, if any.
                      If India, uses Indian state abbreviations.
-                     If None or other countries, uses US/Canadian abbreviations.
+                     If None, the United States or Canada, uses US/Canadian
+                     abbreviations (no code belongs to both, so a hint of one
+                     does not rule out the other's).
+                     Any other country's codes are not expanded.
 
     Returns:
         Full state name or None if not found.
     """
+    if country_hint is not None and country_hint not in _ABBREVIATION_COUNTRIES:
+        return None
+
     abbr_upper = state_abbr.upper()
 
     if country_hint == COUNTRY_INDIA:

@@ -1081,6 +1081,14 @@ async def test_sql_normalizer_leaves_ats_location_alone(postgres_session) -> Non
         ("Delhi", None, "in"),
         ("bangalore", "KA", "in"),
         ("Victoria", "BC", "ca"),
+        ("Kent", "WA", "us"),
+        ("Lebanon", "NH", "us"),
+        ("Ontario", "ON", "ca"),
+        ("India", "KA", "in"),
+        ("Central Islip", "NY", "us"),
+        ("Anyang", None, "kr"),
+        ("Singapore", "Singapore", "sg"),
+        ("Hesse", "Hessen", "de"),
         ("Washington", "DC", "us"),
         ("Utrecht", "Utrecht", "Nederland"),
     ]
@@ -1105,3 +1113,89 @@ async def test_sql_normalizer_leaves_ats_location_alone(postgres_session) -> Non
     for fingerprint, expected in stored.items():
         row = await _location(postgres_session, fingerprint)
         assert (row.city, row.state, row.country) == expected
+
+
+async def _store_location(session, location: str, city: str | None, state: str | None, country: str | None) -> str:
+    job = _job(
+        f"https://example.invalid/io-test/{uuid4()}",
+        description="Normalizer test job.",
+        location=location,
+        city=city,
+        state=state,
+        country=country,
+    )
+    await upsert_jobs(session, [job], sync_id=uuid4(), batch_size=10)
+    return fingerprint_for(job)
+
+
+@pytest.mark.asyncio
+async def test_sql_normalizer_leaves_parsed_locations_alone(postgres_session) -> None:
+    # Same agreement for the free-text parser: what cleanup stores, the next
+    # cleanup's SQL pass must not clear.
+    from pipeline.stages.cleanup.location_parser import _parse_location_only
+    from pipeline.stages.cleanup.normalizer import _normalize_existing_states
+
+    locations = {
+        "Surrey, BC": ("Surrey", "British Columbia", "Canada"),
+        "Victoria, BC": ("Victoria", "British Columbia", "Canada"),
+        "Kent, WA": ("Kent", "Washington", "United States"),
+        "Ontario, CA": ("Ontario", "California", "United States"),
+        "Lebanon, NH": ("Lebanon", "New Hampshire", "United States"),
+        "Peru, IN": ("Peru", "Indiana", "United States"),
+        "Greater Manchester, NH": (None, "New Hampshire", "United States"),
+        "Lebanon, Goa": ("Lebanon", "Goa", "India"),
+        "Italy, Lombardy": (None, "Lombardy", "Italy"),
+        "Melbourne, Victoria, Australia": ("Melbourne", "Victoria", "Australia"),
+        "Central Islip, NY": ("Central Islip", "New York", "United States"),
+        "Central London, UK": (None, None, "United Kingdom"),
+        "Greater Noida, India": ("Greater Noida", None, "India"),
+        "Greater Boston, MA": (None, "Massachusetts", "United States"),
+        "Anyang, South Korea": ("Anyang", None, "South Korea"),
+        "Singapore": ("Singapore", None, "Singapore"),
+        "Singapore; London": ("Singapore", None, "Singapore"),
+        "Singapore, Singapore": ("Singapore", None, "Singapore"),
+        "Anywhere, US": (None, None, "United States"),
+    }
+    stored = {}
+    for location, expected in locations.items():
+        parsed = _parse_location_only(location)
+        assert (parsed["city"], parsed["state"], parsed["country"]) == expected
+        stored[await _store_location(postgres_session, location, *expected)] = expected
+
+    await _normalize_existing_states(postgres_session)
+
+    for fingerprint, expected in stored.items():
+        row = await _location(postgres_session, fingerprint)
+        assert (row.city, row.state, row.country) == expected
+
+
+@pytest.mark.asyncio
+async def test_sql_normalizer_clears_cities_that_are_only_a_region(postgres_session) -> None:
+    from pipeline.stages.cleanup.normalizer import _normalize_existing_states
+
+    cleared = [
+        ("Ontario", None, "Canada"),
+        ("ontario", "Ontario", "Canada"),
+        ("Peru", None, "Peru"),
+        ("Italy", "Lombardy", "Italy"),
+        ("Queensland", "QLD", "Australia"),
+        ("Texas", "Us-Tx", "United States"),
+        ("Asia", "California", "United States"),
+        ("Lombardy", "Lombardia", "Italy"),
+        # The state is itself a country, so it is cleared first and leaves none.
+        ("Kent", "United Kingdom", None),
+        ("Central London", None, "United Kingdom"),
+        ("Greater Boston", "Massachusetts", "United States"),
+        ("Any City", "California", "United States"),
+        ("Anywhere", None, "United States"),
+    ]
+    kept = [("New York", None, "United States"), ("Washington", "Washington", "United States")]
+    stored = {
+        await _store_location(postgres_session, "Somewhere", *fields): fields for fields in [*cleared, *kept]
+    }
+
+    await _normalize_existing_states(postgres_session)
+
+    for fingerprint, fields in stored.items():
+        city = (await _location(postgres_session, fingerprint)).city
+        assert city == (fields[0] if fields in kept else None), fields

@@ -292,6 +292,23 @@ count towards `sync.board_stale_runs`, so while a bad key fails every run no
 board is retired. Resume it with `--resume`, or let the next run pick up
 the pending jobs.
 
+The `cleanup` step only parses jobs that have no city, state or country yet, so a
+changed location rule does not reach jobs parsed before it. After deploying one,
+run a full pass once: `uv run internnexus-pipeline --step cleanup --all`. That pass
+never re-parses a job whose ATS sent a structured location (SmartRecruiters,
+Ashby, Recruitee, Workable); those, like the job type, are corrected by ingest
+after a bump of `NORMALIZATION_VERSION` in `stages/ingest/response_cache.py`, which
+makes the next run parse every fetched board again. Postings and boards that ingest
+does not fetch on every run (`*_refresh_days` in `pipeline.yaml`: SmartRecruiters,
+Rippling, dormant Workable boards) follow only when they are next refreshed.
+
+A city named after a state or country ("Victoria, British Columbia", "Peru,
+Indiana") is kept when its state is a different place (an unexpanded code such as
+"QLD" does not count), and cleared otherwise. That
+rule lives in three places that must agree: `_is_state_named_city` in
+`location/normalize.py`, `_drop_city` in `location/source_fields.py` and the SQL in
+`normalizer.py` (all under `stages/cleanup/`).
+
 Adding a subpackage means adding it to `[tool.setuptools] packages` in
 `pyproject.toml`. Miss it and the code still works locally but is absent from the
 wheel, so it fails only in Docker —

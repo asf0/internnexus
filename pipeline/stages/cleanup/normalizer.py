@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import Update
 
 from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_STATES,
     CITIES_AS_STATES,
+    CITY_STATE_NAMES,
     INVALID_STATES,
     COUNTRIES_AS_CITIES,
     STATES_AS_CITIES,
+    STATE_CODE_PATTERN,
     INVALID_CITY_PATTERN_STRINGS,
     MAJOR_CITY_STATE_NAMES,
     STATE_MAPPINGS,
@@ -80,10 +82,20 @@ def _statements(since: datetime | None) -> list[Update]:
             scoped(update(Job).where(Job.state.in_(state_mappings_null)).values(state=None))
         )
 
-    lower_countries = [c.lower() for c in COUNTRIES_AS_CITIES]
+    # A city named after a state or country is real when its state is a different
+    # place ("Victoria, British Columbia", "Peru, Indiana"), as in the parser
+    # (``_is_state_named_city``) and at ingest (``_drop_city``).
+    only_a_region = or_(
+        Job.state.is_(None),
+        func.lower(Job.state) == func.lower(Job.city),
+        Job.state.op("~")(STATE_CODE_PATTERN),
+        func.lower(Job.country) == func.lower(Job.city),
+    )
+
+    lower_countries = [c.lower() for c in COUNTRIES_AS_CITIES if c.lower() not in CITY_STATE_NAMES]
     if lower_countries:
         statements.append(
-            scoped(update(Job).where(func.lower(Job.city).in_(lower_countries)).values(city=None))
+            scoped(update(Job).where(func.lower(Job.city).in_(lower_countries), only_a_region).values(city=None))
         )
 
     # Same exception as the parser (``is_country_or_state_name``): New York,
@@ -91,7 +103,7 @@ def _statements(since: datetime | None) -> list[Update]:
     lower_states = [s.lower() for s in STATES_AS_CITIES if s.lower() not in MAJOR_CITY_STATE_NAMES]
     if lower_states:
         statements.append(
-            scoped(update(Job).where(func.lower(Job.city).in_(lower_states)).values(city=None))
+            scoped(update(Job).where(func.lower(Job.city).in_(lower_states), only_a_region).values(city=None))
         )
 
     if INVALID_CITY_PATTERN_STRINGS:
