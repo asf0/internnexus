@@ -218,6 +218,7 @@ cd frontend && pnpm run lint && pnpm test
   `docker compose --env-file .env --env-file .deploy.env up -d --remove-orphans --wait`.
 - The `backend` and `mcp` healthchecks call `/ready`, which queries the database through
   pgbouncer, so a broken role, password or pool fails the deploy and rolls it back.
+  A rollback only changes image tags: undo a bad `.env` or compose edit by hand.
   The MCP server answers `/ready` only on loopback.
 - `deploy/compose.prod.yml` must keep: a healthcheck on every long-running
   service, no published ports, `migrate` as a one-shot that backend/mcp wait on

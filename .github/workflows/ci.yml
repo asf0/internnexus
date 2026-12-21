@@ -198,6 +198,9 @@ jobs:
             - name: Sync dependencies
               run: cd packages/internnexus-core && uv sync --locked --group dev
 
+            - name: Check the root lockfile is current
+              run: uv lock --check
+
             - name: Audit locked Python dependencies
               run: |
                   bash .github/scripts/audit-with-retry.sh "uv audit (core)" \
@@ -430,6 +433,7 @@ jobs:
             group: deploy-production
             cancel-in-progress: false
         permissions:
+            actions: read
             contents: read
             packages: read
         steps:
@@ -450,6 +454,8 @@ jobs:
 
             # The server keeps its own copy of the compose file and the deploy only
             # changes image tags, so an edited file has no effect until it is copied.
+            # Compared with the last successful main run, not just the previous push:
+            # that push's own deploy may have failed or been superseded.
             - name: Warn when the production compose file changed
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -458,8 +464,11 @@ jobs:
                   blob() {
                     gh api "repos/${GITHUB_REPOSITORY}/contents/deploy/compose.prod.yml?ref=$1" --jq .sha 2>/dev/null || echo "unknown-$1"
                   }
-                  if [ "$(blob "$BEFORE_SHA")" != "$(blob "$GITHUB_SHA")" ]; then
-                    echo "::warning file=deploy/compose.prod.yml::This push changed deploy/compose.prod.yml. The deploy does not update the server: copy it to /srv/internnexus/compose.yml by hand (see AGENTS.md, CI/CD Awareness)."
+                  base="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                    --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null)" || base=""
+                  base="${base:-$BEFORE_SHA}"
+                  if [ "$(blob "$base")" != "$(blob "$GITHUB_SHA")" ]; then
+                    echo "::warning file=deploy/compose.prod.yml::deploy/compose.prod.yml changed since the last successful deploy (${base}), or could not be compared. The deploy does not update the server: copy it to /srv/internnexus/compose.yml by hand (see AGENTS.md, CI/CD Awareness)."
                   fi
 
             - name: Deploy to VPS

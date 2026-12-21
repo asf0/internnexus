@@ -21,6 +21,13 @@ def test_healthcheck_queries_the_database(services: dict[str, Any], name: str) -
     assert "/ready" in " ".join(services[name]["healthcheck"]["test"])
 
 
+def test_mcp_probe_survives_compose_interpolation_and_old_images(services: dict[str, Any]) -> None:
+    command = services["mcp"]["healthcheck"]["test"][1]
+    # A single "$" would be interpolated by Compose to an empty string.
+    assert "$" not in command.replace("$$", "")
+    assert '[ "$$code" = 404 ] && curl -fsS -m 1 http://localhost:8001/health' in command
+
+
 @pytest.mark.parametrize(
     ("name", "variable"),
     [

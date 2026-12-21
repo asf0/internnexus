@@ -298,11 +298,13 @@ services:
     healthcheck:
       # Like the backend's. Images built before /ready existed answer 404: fall
       # back to /health there, or a rollback to one of them would never pass.
+      # curl's own limits stay under `timeout`: Docker would kill only the shell
+      # and leave curl behind as a zombie.
       test:
         - CMD-SHELL
         - >-
-          code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8001/ready);
-          [ "$$code" = 200 ] || { [ "$$code" = 404 ] && curl -fsS http://localhost:8001/health; }
+          code=$$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://localhost:8001/ready);
+          [ "$$code" = 200 ] || { [ "$$code" = 404 ] && curl -fsS -m 1 http://localhost:8001/health; }
       interval: 30s
       timeout: 10s
       retries: 3
