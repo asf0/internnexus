@@ -73,3 +73,12 @@ def test_job_type_and_work_mode_accept_the_spellings_the_site_sends() -> None:
     assert filter_matches(matches, work_mode="on_site") == [full]
     assert filter_matches(matches, job_type="contract") == []
     assert filter_matches(matches, job_type="", work_mode="|") == matches
+
+
+def test_free_text_locations_beyond_the_limit_are_ignored_as_in_the_listing() -> None:
+    places = [f"zq{index}" for index in range(12)]
+    matches = [_match(location=place) for place in places]
+
+    kept = filter_matches(matches, location="|".join(places))
+
+    assert [match.location for match in kept] == places[:10]

@@ -31,9 +31,9 @@ from app.infra.cache.cache_service import CacheService, get_cache_service
 from app.infra.cache.single_flight import get_or_compute
 from app.infra.config import get_settings
 from app.infra.ip_pseudonym import pseudonymize_ip
-from app.infra.db import SessionFactory, get_db, get_session_factory, heavy_query_session
+from app.infra.db import SessionFactory, get_db, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import JobClick, SavedJob, User
-from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter
+from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter, visitor_key
 from app.repositories.job import JobRepository
 from app.services.jobs.search import JobSearchParams, JobSearchService
 from app.services.jobs.location import LocationService
@@ -170,7 +170,7 @@ async def list_jobs(
         saved_job_ids=saved_job_ids,
         active_only=True,
     )
-    return await service.search(params)
+    return await service.search(params, client=visitor_key(request))
 
 
 @router.get("/jobs/filters/companies")
@@ -261,15 +261,14 @@ async def get_locations(
     )
     filtered_stmt, _ = JobSearchService().build_filtered_stmt(params, include_location=False)
 
-    # Unfiltered, the facet index answers it; every other filter but company
-    # (few rows each) can read much of the table.
-    may_scan = bool(params.search or params.category or params.job_type or params.work_mode)
+    client = visitor_key(request)
+    turns = heavy_request_turns(client) if client and params.facet_may_scan else None
 
     async def compute() -> list[dict]:
-        async with heavy_query_session(session_factory) if may_scan else session_factory() as session:
+        async with heavy_query_session(session_factory) if params.facet_may_scan else session_factory() as session:
             return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
 
-    return await get_or_compute(cache, cache_key, compute, ttl=900)
+    return await get_or_compute(cache, cache_key, compute, ttl=900, turns=turns)
 
 
 @router.get("/jobs/filters/categories")

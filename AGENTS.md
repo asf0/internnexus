@@ -304,7 +304,9 @@ APP_DB_PASSWORD=<password>
 Check right away. The `/ready` healthchecks make `--wait` fail on a wrong role or
 password, but only once the server's compose file has them. Run
 `docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
-(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 60 s `statement_timeout` also applies to the
+(it queries the database) and confirm the site still loads. Rollback is removing those two lines. Filtered listings and
+location facets stop earlier, at `HEAVY_QUERY_TIMEOUT_SECONDS` (45 s, `backend/app/infra/db.py`).
+The 60 s `statement_timeout` also applies to the
 one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
 owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 

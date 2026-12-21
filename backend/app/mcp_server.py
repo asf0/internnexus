@@ -191,7 +191,7 @@ def _client_error(exc: BaseException) -> ToolError | None:
         return ToolError("Authentication failed: the InternNexus MCP API key is missing, expired or revoked.")
     if isinstance(exc, (_RateLimitExceeded, _ClientVisibleError)):
         return ToolError(str(exc))
-    if isinstance(exc, HTTPException) and exc.status_code == 503:
+    if isinstance(exc, HTTPException) and exc.status_code in (429, 503):
         return ToolError(exc.detail)
     return None
 
@@ -458,7 +458,7 @@ async def search_jobs(
     Pipe-separate multiple filter values. Ordinary keywords use all/any matching; explicit Boolean operators
     take precedence. Follow next_page, and broaden sparse searches with any, fewer filters, or posted_within=all.
     """
-    await _current_user()
+    user = await _current_user()
     result = await JobSearchService(get_cache_service()).search(
         JobSearchParams(
             page=page,
@@ -472,7 +472,8 @@ async def search_jobs(
             posted_within=posted_within,
             active_only=True,
             match_mode=match_mode,
-        )
+        ),
+        client=str(user.id),
     )
     return _search_result_dict(result)
 

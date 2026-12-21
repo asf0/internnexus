@@ -99,6 +99,14 @@ def _caller_bucket(client_ip: str) -> str:
     return client_ip
 
 
+def visitor_key(request) -> str | None:
+    """Who is calling, or None for our own frontend calling without a visitor."""
+    client_ip = get_real_client_ip(request)
+    if client_ip == _request_source_ip(request) and _should_trust_proxy_headers(request):
+        return None
+    return _caller_bucket(client_ip)
+
+
 def rate_limit_key(request) -> str:
     """Bucket key for one caller.
 
@@ -112,10 +120,7 @@ def rate_limit_key(request) -> str:
     would 429 page renders as soon as a crawler walked the job pages. They
     keep a bucket per path instead.
     """
-    client_ip = get_real_client_ip(request)
-    if client_ip == _request_source_ip(request) and _should_trust_proxy_headers(request):
-        return f"internal:{request.url.path}"
-    return _caller_bucket(client_ip)
+    return visitor_key(request) or f"internal:{request.url.path}"
 
 
 def _build_limiter() -> Limiter:

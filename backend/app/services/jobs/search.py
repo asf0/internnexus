@@ -21,7 +21,7 @@ from app.schemas.mappers import job_to_summary
 from app.schemas.jobs import JobListResponse
 from app.infra.cache.cache_service import CacheService
 from app.infra.cache.single_flight import get_or_compute
-from app.infra.db import SessionFactory, get_session_factory, heavy_query_session
+from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import Job, JobType, WorkMode
 from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
 from app.services.jobs.location_filter import find_known_places, location_condition
@@ -73,6 +73,21 @@ def _tsquery_word(word: str, symbol: str, weight: str = "") -> str:
     return f"{word}:{flags}" if flags else word
 
 
+def parse_match_ids(match_ids: str | None) -> list[UUID]:
+    """Parse match_ids parameter into list of UUIDs."""
+    if not match_ids:
+        return []
+    valid_ids = []
+    for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
+        raw_id = raw_id.strip()
+        if raw_id:
+            try:
+                valid_ids.append(UUID(raw_id))
+            except ValueError:
+                continue
+    return valid_ids
+
+
 @dataclass
 class JobSearchParams:
     """Parameters for job search."""
@@ -116,13 +131,25 @@ class JobSearchParams:
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
 
     @property
+    def _selects_by_id(self) -> bool:
+        return self.saved_only or bool(parse_match_ids(self.match_ids))
+
+    @property
     def may_scan(self) -> bool:
         """Whether listing or counting these jobs can mean reading much of the table.
 
         The rest (no filter, company, category, given ids) is answered from an
         index, so it must not queue behind the slow ones.
         """
-        return bool(self.search or self.location or self.job_type or self.work_mode)
+        return not self._selects_by_id and bool(self.search or self.location or self.job_type or self.work_mode)
+
+    @property
+    def facet_may_scan(self) -> bool:
+        """``may_scan`` for the location facet, which ignores ``location``.
+
+        Its covering index holds no category, and a category can have many rows.
+        """
+        return not self._selects_by_id and bool(self.search or self.category or self.job_type or self.work_mode)
 
 
 class JobSearchService:
@@ -178,15 +205,21 @@ class JobSearchService:
             "|".join(self._filter_cache_parts(params)).encode()
         ).hexdigest()
 
-    async def search(self, params: JobSearchParams) -> JobListResponse:
-        """Execute job search with given parameters."""
+    async def search(self, params: JobSearchParams, client: str | None = None) -> JobListResponse:
+        """Execute job search with given parameters.
+
+        ``client`` identifies the caller, who gets only a few slow searches at a time.
+        """
         if self.cache is None:
             return await self._execute_search(params)
 
         async def compute() -> dict[str, Any]:
             return (await self._execute_search(params)).model_dump()
 
-        return JobListResponse(**await get_or_compute(self.cache, self._cache_key(params), compute, ttl=300))
+        turns = heavy_request_turns(client) if client and params.may_scan else None
+        return JobListResponse(
+            **await get_or_compute(self.cache, self._cache_key(params), compute, ttl=300, turns=turns)
+        )
 
     async def _execute_search(self, params: JobSearchParams) -> JobListResponse:
         """Execute the actual search query."""
@@ -212,7 +245,9 @@ class JobSearchService:
                 Job.is_active,
             )
         )
-        items = await self._paginate(summary_stmt, params)
+        # Looking for a page that cannot exist can cost another pass over the table.
+        has_page = total > (params.page - 1) * params.page_size
+        items = await self._paginate(summary_stmt, params) if has_page else []
 
         return JobListResponse(
             items=[job_to_summary(job) for job in items],
@@ -245,7 +280,7 @@ class JobSearchService:
         """
         base_stmt: JobSelect = select(Job)
 
-        valid_ids = self._parse_match_ids(params.match_ids)
+        valid_ids = parse_match_ids(params.match_ids)
         saved_job_ids = params.saved_job_ids or []
 
         if params.saved_only:
@@ -279,20 +314,6 @@ class JobSearchService:
         if search_ordering and not valid_ids:
             stmt = stmt.order_by(*search_ordering)
         return stmt, valid_ids
-
-    def _parse_match_ids(self, match_ids: str | None) -> list[UUID]:
-        """Parse match_ids parameter into list of UUIDs."""
-        if not match_ids:
-            return []
-        valid_ids = []
-        for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
-            raw_id = raw_id.strip()
-            if raw_id:
-                try:
-                    valid_ids.append(UUID(raw_id))
-                except ValueError:
-                    continue
-        return valid_ids
 
     def _apply_keyword_search(
         self,
@@ -414,7 +435,10 @@ class JobSearchService:
         if job_types is None:
             return stmt
         # The title fallbacks stay until the pipeline has filled job_type on
-        # every row that needs one.
+        # every row that needs one. Dropping them also applies its exception for
+        # Dutch and German titles where "intern" means "internal"
+        # (pipeline/domain/filter_fields.py): "Intern Accountmanager" with a
+        # full-time type then leaves the internship filter.
         conditions = []
         if JobType.internship in job_types:
             conditions.append(

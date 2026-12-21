@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 
 import pytest
+from fastapi import HTTPException
 
 from app.infra.cache import InMemoryCacheService, get_or_compute, single_flight
 
@@ -103,4 +105,79 @@ async def test_a_miss_that_lost_the_race_with_the_store_does_not_recompute() -> 
     await cache.set("k", "already there")
 
     assert await get_or_compute(cache, "k", work, ttl=60) == "already there"
+    assert work.runs == 0
+
+
+@pytest.fixture
+async def loop_errors():
+    """What asyncio would log: unretrieved task exceptions, failures behind a shield."""
+    loop = asyncio.get_running_loop()
+    reported: list[str] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
+    yield reported
+    loop.set_exception_handler(previous)
+
+
+@pytest.mark.parametrize("staying", [0, 1])
+async def test_a_failure_after_a_caller_left_is_not_logged_as_unhandled(loop_errors, staying: int) -> None:
+    cache, work = InMemoryCacheService(), _Work(HTTPException(status_code=503))
+    leaving, *others = await _start(1 + staying, cache, "k", work)
+    leaving.cancel()
+    await asyncio.sleep(0)
+    work.release.set()
+
+    results = await asyncio.gather(*others, return_exceptions=True)
+    assert [result.status_code for result in results] == [503] * staying
+    await asyncio.sleep(0.01)
+    del leaving, others, results, work
+    gc.collect()
+    assert loop_errors == []
+
+
+async def test_a_client_waits_for_its_own_turn_while_others_go_ahead() -> None:
+    cache, turns = InMemoryCacheService(), asyncio.Semaphore(2)
+    works = [_Work(index) for index in range(4)]
+    mine = [
+        asyncio.create_task(get_or_compute(cache, f"mine{index}", work, ttl=60, turns=turns))
+        for index, work in enumerate(works[:3])
+    ]
+    other = asyncio.create_task(get_or_compute(cache, "other", works[3], ttl=60, turns=asyncio.Semaphore(2)))
+    await asyncio.sleep(0.01)
+    assert [work.runs for work in works] == [1, 1, 0, 1]
+
+    works[0].release.set()
+    await asyncio.sleep(0.01)
+    assert works[2].runs == 1
+    for work in works:
+        work.release.set()
+    assert await asyncio.gather(*mine, other) == [0, 1, 2, 3]
+
+
+async def test_leaving_does_not_give_a_client_another_turn() -> None:
+    """The work goes on after a disconnect, so it must keep counting against the client."""
+    cache, turns = InMemoryCacheService(), asyncio.Semaphore(1)
+    abandoned, next_one = _Work(), _Work("next")
+    caller = asyncio.create_task(get_or_compute(cache, "a", abandoned, ttl=60, turns=turns))
+    await asyncio.sleep(0.01)
+    caller.cancel()
+    waiting = asyncio.create_task(get_or_compute(cache, "b", next_one, ttl=60, turns=turns))
+    await asyncio.sleep(0.01)
+    assert next_one.runs == 0
+
+    abandoned.release.set()
+    next_one.release.set()
+    assert await waiting == "next"
+    assert not turns.locked()
+
+
+async def test_waiting_too_long_for_a_turn_is_a_429_but_cached_values_need_none(monkeypatch) -> None:
+    monkeypatch.setattr(single_flight, "TURN_WAIT_SECONDS", 0.01)
+    cache, turns, work = InMemoryCacheService(), asyncio.Semaphore(0), _Work()
+    await cache.set("cached", "value")
+
+    assert await get_or_compute(cache, "cached", work, ttl=60, turns=turns) == "value"
+    with pytest.raises(HTTPException) as refused:
+        await get_or_compute(cache, "k", work, ttl=60, turns=turns)
+    assert refused.value.status_code == 429
     assert work.runs == 0

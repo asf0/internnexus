@@ -248,8 +248,8 @@ def real_sessions(engine):
 async def test_twenty_concurrent_misses_issue_one_query(client, real_sessions) -> None:
     responses = await asyncio.gather(*(client.get("/jobs?company=Nobody") for _ in range(20)))
     assert {response.status_code for response in responses} == {200}
-    # One search is one count and one page.
-    assert len(real_sessions) == 2
+    # The count alone: with nothing to show, the page is not looked up.
+    assert len(real_sessions) == 1
 
     real_sessions.clear()
     responses = await asyncio.gather(*(client.get("/jobs/filters/locations?company=Nobody") for _ in range(20)))
@@ -260,8 +260,8 @@ async def test_twenty_concurrent_misses_issue_one_query(client, real_sessions) -
 async def test_concurrent_pages_share_one_count(client, real_sessions) -> None:
     await asyncio.gather(*(client.get(f"/jobs?company=Nobody&page={page}") for page in range(1, 4)))
 
-    assert sum("count(*)" in statement for statement in real_sessions) == 1
-    assert len(real_sessions) == 4
+    assert len(real_sessions) == 1
+    assert "count(*)" in real_sessions[0]
 
 
 async def test_slow_queries_holding_every_slot_do_not_block_indexed_listings(client, real_sessions, monkeypatch) -> None:
@@ -274,13 +274,16 @@ async def test_slow_queries_holding_every_slot_do_not_block_indexed_listings(cli
 
     for indexed in ("/jobs", "/jobs?company=Nobody", "/jobs?category=none", "/jobs/filters/locations"):
         assert await status(indexed) == 200, indexed
+    by_id = f"/jobs?job_type=internship&match_ids={uuid4()}"
+    for indexed in (by_id, by_id.replace("/jobs?", "/jobs/filters/locations?")):
+        assert await status(indexed) == 200, indexed
     for slow in ("search=x", "location=x", "job_type=internship", "work_mode=remote"):
         assert await status(f"/jobs?{slow}") == 503, slow
     for slow in ("search=x", "category=none", "job_type=internship", "work_mode=remote"):
         assert await status(f"/jobs/filters/locations?{slow}") == 503, slow
 
 
-async def test_a_filtered_search_takes_a_slot_for_the_count_and_for_the_page(client, monkeypatch) -> None:
+async def test_a_filtered_search_takes_a_slot_for_the_count_and_for_the_page(client, keyword_jobs, monkeypatch) -> None:
     from app.services.jobs import search
 
     taken = 0
@@ -291,7 +294,7 @@ async def test_a_filtered_search_takes_a_slot_for_the_count_and_for_the_page(cli
         return db_runtime.heavy_query_session(factory)
 
     monkeypatch.setattr(search, "heavy_query_session", counting)
-    assert await _titles(client, search="nothing") == []
+    assert await _titles(client, search="nurse")
     assert taken == 2
 
 
@@ -303,7 +306,7 @@ async def test_saved_only_search_does_not_hold_the_requests_connection(client, e
 
     held: list[int] = []
 
-    async def search(self, params):
+    async def search(self, params, client=None):
         held.append(engine.pool.checkedout())
         return JobListResponse(items=[], total=0, page=1, page_size=20)
 
@@ -331,3 +334,56 @@ async def test_saved_only_search_does_not_hold_the_requests_connection(client, e
 
     assert (await client.get("/jobs?saved_only=true")).status_code == 200
     assert held == [before]
+
+
+async def test_a_slow_query_is_cancelled_and_reported_as_busy(client, engine, monkeypatch) -> None:
+    from sqlalchemy import func
+
+    from app.services.jobs.location import LocationService
+
+    async def slow(self, _stmt):
+        await self.session.execute(select(func.pg_sleep(5)))
+
+    factory = async_sessionmaker(engine)
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    monkeypatch.setattr(LocationService, "get_location_hierarchy_from_filtered_jobs", slow)
+    monkeypatch.setattr(db_runtime, "HEAVY_QUERY_TIMEOUT_SECONDS", 0.2)
+
+    response = await client.get("/jobs/filters/locations?search=x")
+
+    assert response.status_code == 503, response.text
+    # Transaction-local: the pooled connection goes back with the server's own setting.
+    async with factory() as session:
+        assert await session.scalar(select(func.current_setting("statement_timeout"))) == "0"
+
+
+async def test_one_visitor_cannot_take_every_slot(client, real_sessions, monkeypatch) -> None:
+    """Distinct slow filters from one address wait for each other, not for everybody else."""
+    from app.api import jobs as jobs_api
+    from app.services.jobs.search import JobSearchService
+
+    monkeypatch.setattr(jobs_api, "visitor_key", lambda request: request.headers.get("x-test-visitor"))
+    running, release = [], asyncio.Event()
+
+    async def blocked(self, _stmt, params):
+        async with db_runtime.heavy_query_session(self._session_factory):
+            running.append(params.search)
+            await release.wait()
+            return 0
+
+    monkeypatch.setattr(JobSearchService, "_count_results", blocked)
+
+    def search(term: str, visitor: str) -> asyncio.Task:
+        return asyncio.create_task(client.get(f"/jobs?search={term}", headers={"x-test-visitor": visitor}))
+
+    requests = [search(f"mine{index}", "a") for index in range(4)]
+    await asyncio.sleep(0.05)
+    requests.append(search("theirs", "b"))
+    await asyncio.sleep(0.05)
+    try:
+        assert len(running) == 3
+        assert "theirs" in running
+    finally:
+        release.set()
+        responses = await asyncio.gather(*requests)
+    assert {response.status_code for response in responses} == {200}

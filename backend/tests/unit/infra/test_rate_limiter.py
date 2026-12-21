@@ -259,3 +259,16 @@ def test_internal_calls_are_recognised_over_ipv6(monkeypatch):
     assert key() == "internal:/jobs/a"
     # Compared by address, not by /64: a visitor next to the frontend is still a visitor.
     assert key(headers={"CF-Connecting-IP": "fd00::9"}) == "fd00::/64"
+
+
+def test_visitor_key_is_none_only_for_the_frontend_itself(monkeypatch):
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12"),
+    )
+    visitor = _request(remote_ip="172.18.0.4", headers={"CF-Connecting-IP": "2001:db8:1:2::9"})
+
+    assert rate_limiter.visitor_key(_request(remote_ip="172.18.0.4")) is None
+    assert rate_limiter.visitor_key(visitor) == "2001:db8:1:2::/64"
+    assert rate_limiter.visitor_key(_request(remote_ip="203.0.113.10")) == "203.0.113.10"
