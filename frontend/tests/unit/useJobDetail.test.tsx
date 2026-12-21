@@ -122,12 +122,23 @@ describe('useJobDetail', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('marks a missing job as unavailable', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+  it.each([404, 410, 422])('marks a job answered with %s as unavailable', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status })));
 
     const { result } = renderHook(() => useJobDetail(jobDetail.id));
 
     await waitFor(() => expect(result.current.isUnavailable).toBe(true));
     expect(result.current.error).toBe('This job is no longer available.');
+  });
+
+  it.each([401, 403, 429])('keeps a job answered with %s retryable', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status })));
+
+    const { result } = renderHook(() => useJobDetail(jobDetail.id));
+
+    await waitFor(() =>
+      expect(result.current.error).toBe('Unable to load this job. Please try again.')
+    );
+    expect(result.current.isUnavailable).toBe(false);
   });
 });
