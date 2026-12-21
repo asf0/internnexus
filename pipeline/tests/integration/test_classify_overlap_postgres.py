@@ -273,3 +273,49 @@ async def test_an_outage_in_the_overlap_neither_fails_ingest_nor_is_retried_unti
 
     monkeypatch.setattr(steps, "get_classifier", lambda: _Llm({}))
     assert await run.runner.step_classify(None) == (4, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers_local", [True, False])
+async def test_the_local_classifier_finishes_the_backlog_after_an_outage(session, monkeypatch, overlap, answers_local) -> None:
+    await _add_jobs(session, *(f"job {n:02}" for n in range(20)))
+    down = _Llm({f"job {n:02}": [DEFERRED] for n in range(20)})
+    run = await overlap(down, local=_UnsureLocalClassifier(), embedder=_Embedder())
+
+    class _Local:
+        def predict_batch(self, vectors, titles):
+            confident = 1.0 if answers_local else 0.0
+            # The newest jobs are the hard ones: the LLM is asked, and found down, right away.
+            return [SimpleNamespace(category="finance", confidence=0.0 if i == 0 else confident) for i in range(len(titles))]
+
+    llm = _DyingLlm({})
+    llm.seen.append("")
+    monkeypatch.setattr(steps, "get_classifier", lambda: llm)
+    monkeypatch.setattr(steps, "get_local_classifier", _Local)
+    run.runner.classify_commit_batch_size = 2
+
+    with pytest.raises(ClassificationUnavailableError):
+        await run.runner.step_classify(None)
+
+    stored = await _stored(session)
+    assert sum(category == "finance" for category, _ in stored.values()) == (10 if answers_local else 0)
+    assert {failures for _, failures in stored.values()} == {0}
+    assert len(llm.seen) <= 1 + 4  # the LLM is not asked again once it is given up on
+
+
+@pytest.mark.asyncio
+async def test_the_overlap_goes_on_locally_after_the_llm_stops(session, overlap) -> None:
+    await _add_jobs(session, "hard", "easy")
+
+    class _Local:
+        def predict_batch(self, vectors, titles):
+            return [SimpleNamespace(category="finance", confidence=float(title == "easy")) for title in titles]
+
+    llm = _DyingLlm({})
+    llm.seen.append("")
+
+    run = await overlap(llm, local=_Local(), embedder=_Embedder())
+
+    assert llm.seen == ["", "hard"]
+    assert await _stored(session) == {"easy": ("finance", 0), "hard": (None, 0)}
+    assert run.runner._bg_classify_local == 1

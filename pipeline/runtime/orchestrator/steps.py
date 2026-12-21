@@ -446,7 +446,8 @@ class StepsMixin(_Base):
             # Like a rejected embedding key: the step fails and is not recorded
             # as complete, so a resume runs it again. What was classified is kept.
             logger.error(
-                "Step 'classify' stopped early: %d job(s) classified, the rest stay pending", result.success_count
+                "Step 'classify' lost its LLM endpoint: %d job(s) classified, the rest stay pending",
+                result.success_count,
             )
             raise result.stop_error
 

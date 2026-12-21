@@ -262,7 +262,8 @@ unembedded jobs, which stay queued.
 A job the LLM answers with something unmappable has `jobs.classification_failures`
 incremented; after `classify.max_attempts` (3) such runs it is parked and no
 longer sent, and each classify run logs how many are parked. A run counts at most
-once per job, however many background sweeps it makes during ingest. Transport errors and
+once per job, however many background sweeps it makes during ingest (a `--resume` in
+a new process may count once more). Transport errors and
 jobs the model left out of a batch reply do not count. The count resets when the
 title or description changes. After fixing a mapping or model problem, re-queue
 every parked job with
@@ -273,9 +274,11 @@ by job. After any other failure (its own retries included; `Retry-After` is
 honoured up to 60 s) the whole batch stays pending. After 5 failed requests in a
 row, or one 401/403, no more requests are sent: during ingest, the background
 sweeps go on with the local classifier only, and the `classify` step tries the
-LLM again. In the `classify` step itself, what was classified is kept, the rest
-stays pending, and the step and the run are recorded as **failed**, as with a
-rejected embedding key. Resume it with `--resume`, or let the next run pick up
+LLM again. In the `classify` step itself, the local classifier finishes the
+backlog, jobs that need the LLM stay pending, and the step and the run are then
+recorded as **failed**, as with a rejected embedding key. Failed runs do not
+count towards `sync.board_stale_runs`, so while a bad key fails every run no
+board is retired. Resume it with `--resume`, or let the next run pick up
 the pending jobs.
 
 Adding a subpackage means adding it to `[tool.setuptools] packages` in

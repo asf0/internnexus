@@ -1499,3 +1499,57 @@ def test_pipeline_yaml_sets_the_failed_board_ratio():
     from pipeline.infra.pipeline_config import get_config
 
     assert get_config().sync.max_failed_board_ratio == 0.9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("next_run_id", "kept"), [("run-1", True), ("run-2", False)])
+async def test_rejected_jobs_are_remembered_only_while_the_same_run_is_resumed(next_run_id, kept):
+    """A classify step that failed on an outage and is resumed must not count a second rejection."""
+    run_ids = iter(["run-1", next_run_id])
+    seen_at_start: list[set] = []
+
+    async def _incomplete():
+        return SimpleNamespace(id="any", step_completed="embed", started_at="now")
+
+    runner = PipelineRunner(
+        state_manager_class=lambda run_id=None: make_fake_state(default_run_id=next(run_ids))(),
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+
+    async def _classify(_state, limit=None):
+        seen_at_start.append(set(runner._classify_rejected_ids))
+        runner._classify_rejected_ids.add("rejected-job")
+        if len(seen_at_start) == 1:
+            raise RuntimeError("endpoint down")
+        return 0, 0
+
+    runner.step_classify = _classify
+
+    with pytest.raises(RuntimeError, match="endpoint down"):
+        await runner.run()
+    await runner.run()
+
+    assert seen_at_start == [set(), {"rejected-job"} if kept else set()]
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_classify_step_tries_jobs_an_earlier_run_rejected(monkeypatch):
+    from pipeline.runtime import services
+
+    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+    runner = PipelineRunner()
+    runner._classify_rejected_ids.add("rejected-job")
+    seen: list[set] = []
+
+    async def _classify(_state, limit=None):
+        seen.append(set(runner._classify_rejected_ids))
+        return 0, 0
+
+    runner.step_classify = _classify
+
+    await services.run_selected_step(
+        runner, SimpleNamespace(step="classify", limit=None, test=False, delete_inactive=False)
+    )
+
+    assert seen == [set()]

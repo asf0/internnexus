@@ -48,8 +48,8 @@ class ClassifyStepResult:
         local_count: Subset of ``success_count`` classified by the local model.
         rejected_count: Subset of ``error_count`` counted against the job
             (see ``Job.classification_failures``); the rest were deferred.
-        stop_error: Set when the step ended early because the LLM endpoint is
-            down or rejects our credentials. The remaining jobs stay pending.
+        stop_error: Set when the LLM endpoint was given up on because it is
+            down or rejects our credentials. Jobs that need it stay pending.
     """
 
     success_count: int
@@ -381,14 +381,15 @@ async def run_classify_step(
     ingest uses this so it cannot hold the job sync lock for the whole backlog.
 
     Jobs in ``rejected_ids`` and ``deferred_ids`` are skipped, and jobs this
-    call leaves unclassified are added: to the first when the rejection counted
-    against the job, to the second otherwise (outage, no answer). The caller
+    call leaves unclassified are added: to the first when the LLM rejected the
+    job, to the second otherwise (outage, no answer). The caller
     shares ``rejected_ids`` across a whole run, so one run uses up at most one
     of a job's ``max_attempts``.
 
     When the LLM endpoint is given up on (``JobClassifier.stop_error``), groups
-    already started are finished and committed, no further one is started, and
-    the reason is returned as ``stop_error``.
+    already started are finished and committed, the rest are classified by
+    ``local_classifier`` only (or left pending without one), and the reason is
+    returned as ``stop_error``.
     """
     excluded = (rejected_ids or set()) | (deferred_ids or set())
     candidate_ids: list[UUID] | None = None
@@ -458,7 +459,7 @@ async def run_classify_step(
             if (
                 fetched >= total_jobs
                 or (stop_event is not None and stop_event.is_set())
-                or llm_stop_error() is not None
+                or (llm_stop_error() is not None and local_classifier is None)
             ):
                 return None
             batch_limit = min(commit_batch_size, total_jobs - fetched)
@@ -495,7 +496,7 @@ async def run_classify_step(
         return rows, asyncio.create_task(
             _classify_rows_with_cascade(
                 rows,
-                classifier=classifier,
+                classifier=classifier if llm_stop_error() is None else None,
                 local_classifier=local_classifier,
                 confidence_threshold=confidence_threshold,
                 ephemeral_embedder=ephemeral_embedder,

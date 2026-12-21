@@ -134,6 +134,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
 
     async def _run(self) -> dict:
         start = time.time()
+        previous_run_id, previously_rejected = self.run_id, self._classify_rejected_ids
         self._reset_run_state()
 
         if self.resume_run_id is not None:
@@ -182,6 +183,9 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             state = self.state_manager_class(run_id=resume_run_id)
             await state.__aenter__()
             self.run_id = await state.start_run()
+            if self.run_id == previous_run_id:
+                # Resuming the run that just failed: a job's rejection counts once per run.
+                self._classify_rejected_ids = previously_rejected
 
         try:
             logger.info("=" * 60)
