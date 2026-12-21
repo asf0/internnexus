@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from types import SimpleNamespace
 
 import httpx
@@ -10,6 +11,8 @@ from pipeline.stages.classification import classifier as classifier_mod
 from pipeline.stages.classification import response_parser as classifier_mod_response_parser
 from pipeline.stages.classification.llm_client import (
     MAX_CONSECUTIVE_FAILURES,
+    MIN_OUTAGE_SECONDS,
+    PROBE_INTERVAL_SECONDS,
     ClassificationAuthError,
     ClassificationUnavailableError,
     RequestRejectedError,
@@ -408,11 +411,15 @@ def endpoint(monkeypatch, tmp_path):
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
 
+    clock = [1000.0]
+
     async def _sleep(delay):
         sleeps.append(delay)
+        clock[0] += delay
         await real_sleep(0)
 
     monkeypatch.setattr("pipeline.stages.classification.llm_client.asyncio.sleep", _sleep)
+    monkeypatch.setattr("pipeline.stages.classification.llm_client.monotonic", lambda: clock[0], raising=False)
 
     def build(handler):
         requests: list[int] = []
@@ -493,14 +500,33 @@ async def test_an_outage_stops_within_a_bounded_number_of_requests(endpoint, han
 
     result = await classifier.classify_batch_with_reasons(_jobs(2000))
 
-    # Up to three more batches are in flight when the fifth one fails; three attempts each.
-    assert len(requests) <= (MAX_CONSECUTIVE_FAILURES + 3) * 3
+    # Up to three more batches are in flight when the fifth one fails, then one
+    # probe at a time until the outage is long enough; three attempts each.
+    probes = math.ceil(MIN_OUTAGE_SECONDS / PROBE_INTERVAL_SECONDS)
+    assert len(requests) <= (MAX_CONSECUTIVE_FAILURES + 3 + probes) * 3
     assert result == [(None, "http_or_timeout_error")] * 2000
     assert isinstance(classifier.stop_error, ClassificationUnavailableError)
 
     sent = len(requests)
     await classifier.classify_batch_with_reasons(_jobs(20))
     assert len(requests) == sent
+
+
+@pytest.mark.asyncio
+async def test_a_model_server_restart_does_not_stop_classification(endpoint):
+    clock = []
+
+    def _down_for_the_first_30_requests(request, batch):
+        clock.append(1)
+        return _connection_refused(request, batch) if len(clock) <= 30 else _reply(batch)
+
+    classifier, _requests, _sleeps = endpoint(_down_for_the_first_30_requests)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    assert classifier.stop_error is None
+    # Only the ten batches that used up their attempts stay pending.
+    assert sum(category == "finance" for category, _reason in result) == 1900
 
 
 @pytest.mark.asyncio

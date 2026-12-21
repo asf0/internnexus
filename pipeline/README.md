@@ -272,7 +272,9 @@ every parked job with
 A batch the LLM answers unparseably, or refuses with 400/413/422, is retried job
 by job. After any other failure (its own retries included; `Retry-After` is
 honoured up to 60 s) the whole batch stays pending. After 5 failed requests in a
-row, or one 401/403, no more requests are sent: during ingest, the background
+row, requests wait behind one probe every 10 s, so a restart of the model server
+costs only a few batches. Once such an outage has lasted 60 s, or after one
+401/403, no more requests are sent: during ingest, the background
 sweeps go on with the local classifier only, and the `classify` step tries the
 LLM again. In the `classify` step itself, the local classifier finishes the
 backlog, jobs that need the LLM stay pending, and the step and the run are then

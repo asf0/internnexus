@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+from time import monotonic
 from typing import Any, NoReturn
 
 import httpx
@@ -71,8 +73,13 @@ class RequestRejectedError(ClassificationError):
 
 
 #: Requests in a row that may fail (each after its own retries) before the
-#: client gives up on the endpoint.
+#: client treats the endpoint as down and only probes it, one request at a time.
 MAX_CONSECUTIVE_FAILURES = 5
+#: Pause before each probe of an endpoint that is down.
+PROBE_INTERVAL_SECONDS = 10.0
+#: The client gives up once an outage has lasted this long, so a restart of the
+#: model server does not fail a run that takes hours.
+MIN_OUTAGE_SECONDS = 60.0
 
 
 def _capped_retry_after(exc: BaseException) -> float | None:
@@ -135,9 +142,12 @@ class ClassificationClient:
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client: httpx.AsyncClient | None = None
         self._consecutive_failures = 0
-        #: Set once the endpoint rejected our credentials or failed
-        #: ``MAX_CONSECUTIVE_FAILURES`` requests in a row. From then on every
-        #: request raises it without being sent.
+        self._first_failure_at = 0.0
+        self._probe_lock = asyncio.Lock()
+        #: Set once the endpoint rejected our credentials, or failed
+        #: ``MAX_CONSECUTIVE_FAILURES`` requests in a row over at least
+        #: ``MIN_OUTAGE_SECONDS``. From then on every request raises it without
+        #: being sent.
         self.stop_error: ClassificationError | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -233,8 +243,34 @@ class ClassificationClient:
 
         Every request goes through here, batched or not, so this is where an
         endpoint that is down or rejects our credentials is noticed (see
-        ``stop_error``).
+        ``stop_error``). While it looks down, requests queue behind one probe at
+        a time instead of using up their attempts.
         """
+        send = functools.partial(
+            self._send,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            request_label=request_label,
+            token_budget=token_budget,
+        )
+        if self._looks_down():
+            async with self._probe_lock:
+                if self._looks_down():  # the previous probe did not get through
+                    await asyncio.sleep(PROBE_INTERVAL_SECONDS)
+                    return await send()
+        return await send()
+
+    def _looks_down(self) -> bool:
+        return self.stop_error is None and self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES
+
+    async def _send(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        request_label: str,
+        token_budget: int,
+    ) -> str | None:
         if self.stop_error is not None:
             raise self.stop_error
 
@@ -299,11 +335,15 @@ class ClassificationClient:
             self.stop_error = self.stop_error or exc
             raise
         except Exception:
+            now = monotonic()
+            if self._consecutive_failures == 0:
+                self._first_failure_at = now
             self._consecutive_failures += 1
-            if self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES and self.stop_error is None:
+            outage = now - self._first_failure_at
+            if self._looks_down() and outage >= MIN_OUTAGE_SECONDS:
                 self.stop_error = ClassificationUnavailableError(
                     f"Classification endpoint failed {self._consecutive_failures} requests in a row "
-                    "(each error is in the log)"
+                    f"over {outage:.0f}s (each error is in the log)"
                 )
             raise
         self._consecutive_failures = 0
