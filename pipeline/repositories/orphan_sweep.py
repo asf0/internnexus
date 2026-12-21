@@ -14,9 +14,10 @@ rows deleted. A board is stale when its ``last_verified_at`` is older than
 most recent completed run, i.e. it also missed that many runs. Runs are
 manual, so wall-clock age alone would retire every board that merely fails
 the first run after a long gap; with fewer completed runs on record nothing
-is stale. A settled board is not requested on every run, so those runs only
-count once the board was due: ``board_refresh_days`` (the slowest refresh
-cadence) is added to the age required at that run. Then
+is stale. A settled board of a source with a refresh cadence
+(``ingest.source_board_refresh_days``) is not requested on every run, and the
+time it was skipped is not time it was failing: both limits are moved back by
+its source's cadence, so they start once the board was due. Then
 every active, non-manual job that no remaining board lists in
 ``job_board_memberships`` is deactivated. Pending members still count, so a
 job on its first miss stays active until reconciliation's second strike.
@@ -32,7 +33,9 @@ cleanup of the legacy backlog an explicit operator decision.
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -44,7 +47,17 @@ from pipeline.repositories.db_retry import with_db_retry
 
 logger = logging.getLogger(__name__)
 
-_ORPHAN_PREDICATE = """
+
+
+def _verified_since_cutoff(snapshots: str) -> str:
+    """SQL: the board row is not stale. ``:refresh_days`` is a JSON object of source to cadence in days."""
+    return (
+        f"{snapshots}.last_verified_at >= CAST(:cutoff AS timestamptz) - make_interval("
+        f"days => COALESCE((CAST(:refresh_days AS jsonb) ->> {snapshots}.source::text)::int, 0))"
+    )
+
+
+_ORPHAN_PREDICATE = f"""
     jobs.is_active IS TRUE
     AND jobs.source <> 'manual'::job_source
     AND NOT EXISTS (
@@ -52,7 +65,7 @@ _ORPHAN_PREDICATE = """
         FROM job_board_memberships m
         JOIN job_board_snapshots s ON s.source = m.source AND s.company_slug = m.company_slug
         WHERE m.fingerprint = jobs.fingerprint
-          AND s.last_verified_at >= :cutoff
+          AND {_verified_since_cutoff("s")}
     )
 """
 
@@ -60,7 +73,7 @@ _COUNT_SQL = f"""
     SELECT
         (SELECT count(*) FROM jobs WHERE jobs.is_active IS TRUE AND jobs.source <> 'manual'::job_source) AS active,
         (SELECT count(*) FROM jobs WHERE {_ORPHAN_PREDICATE}) AS orphans,
-        (SELECT count(*) FROM job_board_snapshots WHERE last_verified_at < :cutoff) AS stale_boards
+        (SELECT count(*) FROM job_board_snapshots b WHERE NOT ({_verified_since_cutoff("b")})) AS stale_boards
 """
 
 _BREAKDOWN_BY_SOURCE_SQL = f"""
@@ -86,8 +99,8 @@ _NTH_COMPLETED_RUN_SQL = """
 _NOTHING_IS_STALE = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 # Their job_board_memberships rows go with them (ON DELETE CASCADE).
-_DELETE_STALE_BOARDS_SQL = """
-    DELETE FROM job_board_snapshots WHERE last_verified_at < :cutoff
+_DELETE_STALE_BOARDS_SQL = f"""
+    DELETE FROM job_board_snapshots b WHERE NOT ({_verified_since_cutoff("b")})
 """
 
 _ORPHAN_IDS_SQL = f"""
@@ -137,15 +150,14 @@ async def stale_board_cutoff(
     *,
     board_stale_days: int,
     board_stale_runs: int,
-    board_refresh_days: int = 0,
     now: datetime | None = None,
 ) -> datetime:
-    """Boards last verified before this instant are stale (see module docstring)."""
+    """Boards last verified before this instant, less their source's cadence, are stale (see module docstring)."""
     age_cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=board_stale_days)
     nth_run_started = await session.scalar(text(_NTH_COMPLETED_RUN_SQL), {"offset": board_stale_runs - 1})
     if nth_run_started is None:
         return _NOTHING_IS_STALE
-    return min(age_cutoff, nth_run_started - timedelta(days=board_refresh_days))
+    return min(age_cutoff, nth_run_started)
 
 
 async def sweep_orphaned_jobs(
@@ -154,7 +166,7 @@ async def sweep_orphaned_jobs(
     board_stale_days: int,
     board_stale_runs: int,
     max_ratio: float,
-    board_refresh_days: int = 0,
+    board_refresh_days: Mapping[str, int] | None = None,
     allow_large: bool = False,
     dry_run: bool = False,
     batch_size: int = 5000,
@@ -165,13 +177,9 @@ async def sweep_orphaned_jobs(
 ) -> SweepResult:
     """Retire stale boards, then deactivate jobs listed by no live board."""
     cutoff = await stale_board_cutoff(
-        session,
-        board_stale_days=board_stale_days,
-        board_stale_runs=board_stale_runs,
-        board_refresh_days=board_refresh_days,
-        now=now,
+        session, board_stale_days=board_stale_days, board_stale_runs=board_stale_runs, now=now
     )
-    params = {"cutoff": cutoff}
+    params = {"cutoff": cutoff, "refresh_days": json.dumps(dict(board_refresh_days or {}))}
 
     counts = (await session.execute(text(_COUNT_SQL), params)).one()
     active, orphans, stale_boards = int(counts.active), int(counts.orphans), int(counts.stale_boards)
@@ -186,7 +194,7 @@ async def sweep_orphaned_jobs(
         "orphans_by_source": by_source,
     }
     logger.info(
-        "Orphan sweep: %d of %d active jobs are on no live board %s; %d stale board(s) (cutoff %s)",
+        "Orphan sweep: %d of %d active jobs are on no live board %s; %d stale board(s) (cutoff %s, less each source's refresh cadence)",
         orphans,
         active,
         by_source,

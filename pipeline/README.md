@@ -44,8 +44,11 @@ How a job stops being active:
    when it has not been verified for `sync.board_stale_days` (default 14)
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
-   alone is not enough, and a run counts only if it started after the board was
-   due for a refresh (see below), not if it skipped the board on purpose.
+   alone is not enough. For a source with a refresh cadence (Workable, see
+   below) both limits start only once the board was due: its boards retire after
+   24 days instead of 14, so the time they were skipped on purpose never counts
+   as time they were failing. With daily runs, a dead board on any other source
+   retires on day 14.
    An ingest in which at least `sync.max_failed_board_ratio` (90%) of the boards it
    requested failed or came back incomplete is recorded as a *failed* run (an
    outage, not a run), so it never counts as one of those completed runs.
@@ -134,8 +137,10 @@ This depends on the board's age only, so it works for any run schedule. A
 skipped board keeps its jobs but is **not** verified: only an answer from the
 provider (including a 304 or an identical body) refreshes `last_verified_at`.
 So a board that was emptied is requested on every run once due, is never
-verified again, and is retired by the sweep. Both cadences must be below
-`sync.board_stale_days`; the config is rejected otherwise.
+verified again, and is retired by the sweep. Empty boards get no extra time in the
+sweep: they hold no jobs, and one that answers again is simply stored anew. Both
+cadences must be below `sync.board_stale_days`; the config is rejected otherwise.
+The admin panel flags boards unverified for 11 days, just above the longest cadence.
 
 Rippling and SmartRecruiters fetch one detail request per posting. A failed
 detail request (other than 404/410, which mean closed) skips that posting and

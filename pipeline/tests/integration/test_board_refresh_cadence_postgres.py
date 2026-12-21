@@ -1,7 +1,7 @@
 """Settled-board refresh cadence and board retirement over many runs, against PostgreSQL.
 
-Drives the real ingest, reconcile, pruning and orphan sweep with a fake Workable
-client. Time passes by ageing the stored timestamps between runs, so the code
+Drives the real ingest, reconcile, pruning and orphan sweep with fake Workable and
+Greenhouse (no refresh cadence) clients. Time passes by ageing the stored timestamps between runs, so the code
 under test keeps using the real clock.
 
 Set PIPELINE_TEST_DATABASE_URL to a migrated disposable PostgreSQL database.
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import IngestResult
+from pipeline.infra.pipeline_config import get_config
 from pipeline.runtime.orchestrator import PipelineRunner, sync_safety
 from pipeline.stages.ingest import fetch_all
 
@@ -31,6 +32,8 @@ pytestmark = [
 
 LISTED = [f"listed-{n}" for n in range(40)]
 EMPTY = [f"empty-{n}" for n in range(20)]
+GREENHOUSE = [f"gh-{n}" for n in range(20)]
+EVERY_JOB_BOARD = {*LISTED, *GREENHOUSE}
 
 
 @pytest.fixture
@@ -51,7 +54,7 @@ async def session():
 
 def _posting(slug: str) -> JobSchema:
     return JobSchema(
-        source="workable",
+        source="greenhouse" if slug in GREENHOUSE else "workable",
         title=f"Cadence Intern {slug}",
         company=slug,
         location="Remote",
@@ -65,7 +68,7 @@ class _Pipeline:
 
     def __init__(self, session) -> None:
         self.session = session
-        self.boards: dict[str, list[JobSchema]] = {slug: [_posting(slug)] for slug in LISTED}
+        self.boards: dict[str, list[JobSchema]] = {slug: [_posting(slug)] for slug in (*LISTED, *GREENHOUSE)}
         self.boards |= {slug: [] for slug in EMPTY}
         self.failing: set[str] = set()
         self.day = 0
@@ -117,10 +120,12 @@ class _Pipeline:
             "completed_at = completed_at - make_interval(days => :days)",
         ):
             await self.session.execute(text(statement), shift)
+        # Autovacuum cannot see this uncommitted data; without statistics the sweep's joins take seconds.
+        await self.session.execute(text("ANALYZE jobs, job_board_snapshots, job_board_memberships"))
         await self.session.commit()
 
     async def active(self) -> set[str]:
-        rows = await self.session.execute(text("SELECT company FROM jobs WHERE is_active AND source = 'workable'"))
+        rows = await self.session.execute(text("SELECT company FROM jobs WHERE is_active AND source <> 'manual'"))
         return set(rows.scalars())
 
 
@@ -143,37 +148,48 @@ def pipeline(session, monkeypatch, tmp_path) -> _Pipeline:
     monkeypatch.setattr(sync_safety, "is_bootstrap_complete", _bootstrapped)
     monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrapped)
     monkeypatch.setattr(fetch_all, "WorkableClient", lambda: driver)
-    for name in ("get_greenhouse_slugs", "get_lever_slugs", "get_lever_eu_slugs", "get_ashby_slugs"):
+    monkeypatch.setattr(fetch_all, "GreenhouseClient", lambda: driver)
+    monkeypatch.setattr(fetch_all, "get_greenhouse_slugs", lambda: GREENHOUSE)
+    for name in ("get_lever_slugs", "get_lever_eu_slugs", "get_ashby_slugs"):
         monkeypatch.setattr(fetch_all, name, lambda: [])
     monkeypatch.setattr(
-        fetch_all, "get_roster_slugs", lambda source: list(driver.boards) if source == "workable" else []
+        fetch_all,
+        "get_roster_slugs",
+        lambda source: [slug for slug in driver.boards if slug not in GREENHOUSE] if source == "workable" else [],
     )
     return driver
 
 
+# Run interval -> the day an emptied Workable board (10-day cadence) and a dead
+# Greenhouse board (requested on every run) are retired. Sparse runs take longer
+# than ``board_stale_days`` because three completed runs must have missed it.
+RETIRED_ON = {1: (24, 14), 2: (24, 14), 5: (25, 20), 7: (35, 28), 14: (56, 56)}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interval_days", [1, 2, 5, 7, 14])
-async def test_every_settled_board_is_fetched_and_an_emptied_one_is_retired(pipeline, interval_days) -> None:
-    emptied = LISTED[0]
+@pytest.mark.parametrize("interval_days", RETIRED_ON)
+async def test_every_settled_board_is_fetched_and_dead_ones_are_retired(pipeline, interval_days) -> None:
+    emptied, dead = LISTED[0], GREENHOUSE[0]
     await pipeline.run()
-    assert await pipeline.active() == set(LISTED)
+    assert await pipeline.active() == EVERY_JOB_BOARD
 
     pipeline.boards[emptied] = []
-    retired_on = None
+    pipeline.failing = {dead}
+    retired_on: dict[str, int] = {}
     while pipeline.day < 70:
         await pipeline.wait(interval_days)
         await pipeline.run()
-        if retired_on is None and emptied not in await pipeline.active():
-            retired_on = pipeline.day
-        # Healthy boards stay up throughout, however long they were skipped.
-        assert set(LISTED) - {emptied} <= await pipeline.active()
+        active = await pipeline.active()
+        for slug in EVERY_JOB_BOARD - active:
+            retired_on.setdefault(slug, pipeline.day)
 
-    assert retired_on is not None, "an emptied board was never retired"
-    assert retired_on <= 56
+    # Healthy boards stay up throughout, however long they were skipped.
+    assert set(retired_on) == {emptied, dead}
+    assert (retired_on[emptied], retired_on[dead]) == RETIRED_ON[interval_days]
 
     # No board goes longer without a request than the first run at or after its 10-day refresh.
     longest_gap = -(-10 // interval_days) * interval_days
-    for slug in (*LISTED[1:], *EMPTY):
+    for slug in (*LISTED[1:], *EMPTY, *GREENHOUSE):
         days = [day for day, requested in pipeline.requested.items() if slug in requested]
         gaps = [later - earlier for earlier, later in zip(days, [*days[1:], pipeline.day])]
         assert max(gaps) <= longest_gap, slug
@@ -193,7 +209,7 @@ async def test_one_failed_fetch_after_skips_and_a_long_gap_does_not_retire_a_boa
     await pipeline.run()
 
     assert LISTED[0] in pipeline.requested[20]
-    assert await pipeline.active() == set(LISTED)
+    assert await pipeline.active() == EVERY_JOB_BOARD
 
 
 @pytest.mark.asyncio
@@ -206,7 +222,57 @@ async def test_skipped_boards_do_not_hide_an_outage(pipeline) -> None:
 
     ingest = await pipeline.run()
 
-    assert ingest.incomplete_board_ratio == 1.0  # not 5 of the 65 boards on the roster
-    assert pipeline.requested[1] == set(new)
+    assert ingest.incomplete_board_ratio == 5 / 25  # not 5 of the 85 boards on the roster
+    assert pipeline.requested[1] == {*new, *GREENHOUSE}
     restored = IngestResult.from_metadata(ingest.to_metadata())
-    assert restored is not None and restored.incomplete_board_ratio == 1.0
+    assert restored is not None and restored.incomplete_board_ratio == 5 / 25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outage_start", [1, 8, 9])
+async def test_a_source_outage_retires_no_board_before_board_stale_days_of_failed_requests(
+    pipeline, monkeypatch, outage_start
+) -> None:
+    """The days a healthy board was skipped before the outage are not days it was failing."""
+    config = get_config().sync
+    monkeypatch.setattr(config, "max_sweep_ratio", 1.0)
+    await pipeline.run()
+    first_failure: dict[str, int] = {}
+    retired_after: dict[str, int] = {}
+
+    while pipeline.day < 40:
+        await pipeline.wait(1)
+        if pipeline.day == outage_start:
+            pipeline.failing = {*LISTED, *EMPTY}
+        await pipeline.run()
+        for slug in pipeline.requested[pipeline.day] & pipeline.failing:
+            first_failure.setdefault(slug, pipeline.day)
+        for slug in set(LISTED) - await pipeline.active():
+            retired_after.setdefault(slug, pipeline.day - first_failure[slug])
+
+    assert set(retired_after) == set(LISTED)  # the provider never came back
+    assert min(retired_after.values()) >= config.board_stale_days
+
+
+@pytest.mark.asyncio
+async def test_empty_boards_retired_early_come_back_with_their_jobs(pipeline) -> None:
+    """Empty boards get no extra time in the sweep: they hold no jobs, so retiring one loses nothing."""
+    empty = GREENHOUSE[0]
+    pipeline.boards[empty] = []
+    others = EVERY_JOB_BOARD - {empty}
+    await pipeline.run()
+    for _ in range(4):
+        await pipeline.wait(5)
+        pipeline.failing = {empty} if pipeline.day >= 10 else set()
+        await pipeline.run()
+    known = await pipeline.session.scalar(
+        text("SELECT count(*) FROM job_board_snapshots WHERE company_slug = :slug"), {"slug": empty}
+    )
+    assert known == 0
+    assert await pipeline.active() == others
+
+    pipeline.failing = set()
+    pipeline.boards[empty] = [_posting(empty)]
+    await pipeline.wait(5)
+    await pipeline.run()
+    assert await pipeline.active() == EVERY_JOB_BOARD

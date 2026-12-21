@@ -78,5 +78,10 @@ def test_a_refresh_cadence_must_be_shorter_than_the_staleness_window(ingest: dic
 def test_shipped_refresh_cadences_leave_room_before_staleness() -> None:
     config = get_config()
     assert config.ingest.empty_board_refresh_days == 10
-    assert config.ingest.slowest_board_refresh_days == 10 < config.sync.board_stale_days
-    assert IngestConfig(empty_board_refresh_days=1).slowest_board_refresh_days == 0
+    assert config.ingest.board_refresh_days_by_source == {"workable": 10}
+    assert config.sync.board_stale_days == 14
+
+
+def test_a_cadence_of_one_day_or_less_means_every_run() -> None:
+    config = IngestConfig(source_board_refresh_days={"Workable": 5, "lever": 1, "ashby": 0})
+    assert config.board_refresh_days_by_source == {"workable": 5}

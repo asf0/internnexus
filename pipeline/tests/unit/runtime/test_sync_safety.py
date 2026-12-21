@@ -423,7 +423,7 @@ async def test_sweep_runs_right_after_bootstrap_completes_this_run(monkeypatch) 
     assert len(calls) == 1
     assert calls[0]["board_stale_days"] == runner.config.sync.board_stale_days
     assert calls[0]["board_stale_runs"] == runner.config.sync.board_stale_runs
-    assert calls[0]["board_refresh_days"] == runner.config.ingest.slowest_board_refresh_days == 10
+    assert calls[0]["board_refresh_days"] == {"workable": 10}
     assert calls[0]["max_ratio"] == runner.config.sync.max_sweep_ratio
     assert calls[0]["allow_large"] is False
     assert runner.results["orphans_swept"] == 3

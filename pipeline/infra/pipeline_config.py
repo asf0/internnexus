@@ -72,10 +72,9 @@ class IngestConfig(BaseModel):
     source_board_active_window_days: int = Field(default=1, ge=0)
 
     @property
-    def slowest_board_refresh_days(self) -> int:
-        """Longest refresh cadence of any settled board; 0 when every board is fetched on every run."""
-        days = max([self.empty_board_refresh_days, *self.source_board_refresh_days.values()])
-        return days if days > 1 else 0
+    def board_refresh_days_by_source(self) -> dict[str, int]:
+        """Refresh cadence of the sources whose settled non-empty boards are not requested on every run."""
+        return {source.lower(): days for source, days in self.source_board_refresh_days.items() if days > 1}
 
 
 class SyncConfig(BaseModel):
@@ -100,8 +99,8 @@ class SyncConfig(BaseModel):
     # A board counts as stale only when it is both unverified for
     # board_stale_days *and* missed the last board_stale_runs completed runs:
     # pipeline runs are manual, so wall-clock age alone would retire every
-    # board that fails the first run after a long gap. A run counts for a
-    # board only if the board was due in it (see ingest.*_refresh_days).
+    # board that fails the first run after a long gap. Both limits
+    # start once the board was due (see ingest.source_board_refresh_days).
     sweep_enabled: bool = True
     board_stale_days: int = Field(default=14, ge=2)
     board_stale_runs: int = Field(default=3, ge=1)
@@ -193,8 +192,9 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _boards_are_refreshed_before_they_are_stale(self) -> Config:
-        """A board skipped for longer than ``board_stale_days`` would look dead to the orphan sweep."""
-        if self.ingest.slowest_board_refresh_days >= self.sync.board_stale_days:
+        """A skipped empty board would look dead to the orphan sweep, and any other would keep closed jobs for long."""
+        slowest = max([self.ingest.empty_board_refresh_days, *self.ingest.source_board_refresh_days.values()])
+        if slowest >= self.sync.board_stale_days:
             raise ValueError(
                 f"ingest.empty_board_refresh_days and ingest.source_board_refresh_days must be below "
                 f"sync.board_stale_days ({self.sync.board_stale_days})"
