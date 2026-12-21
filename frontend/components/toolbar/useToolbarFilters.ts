@@ -82,9 +82,9 @@ export function useToolbarFilters() {
     initialDraft.search
   );
   const searchInputRef = useRef(initialDraft.search);
+  // The query the toolbar last asked for, or the URL's after an outside change.
   const baseQueryRef = useRef(searchParamsString);
   const locallyPushedQueriesRef = useRef(new Set<string>());
-  const suppressDebouncedSearchRef = useRef(false);
 
   const [showFilters, setShowFilters] = useState(false);
   const [debouncedSearch] = useDebounce(searchInput, 400);
@@ -111,17 +111,31 @@ export function useToolbarFilters() {
     }
   }, []);
 
-  const pushDraft = useCallback(
-    (nextDraft: ToolbarFilterDraft) => {
-      const queryString = buildQueryStringFromDraft(nextDraft, baseQueryRef.current);
+  const pushQuery = useCallback(
+    (queryString: string) => {
+      if (queryString === baseQueryRef.current) return;
       baseQueryRef.current = queryString;
-      rememberLocallyPushedQuery(queryString);
+
+      if (queryString === searchParamsString) {
+        // Back to the current URL while another push is pending: this navigation
+        // only cancels that one, so no URL change will arrive to be recognised.
+        locallyPushedQueriesRef.current.clear();
+      } else {
+        rememberLocallyPushedQuery(queryString);
+      }
 
       startTransition(() => {
         replace(queryString ? `/?${queryString}` : '/', { scroll: false });
       });
     },
-    [replace, rememberLocallyPushedQuery]
+    [replace, rememberLocallyPushedQuery, searchParamsString]
+  );
+
+  const pushDraft = useCallback(
+    (nextDraft: ToolbarFilterDraft) => {
+      pushQuery(buildQueryStringFromDraft(nextDraft, baseQueryRef.current));
+    },
+    [pushQuery]
   );
 
   const updateFilter = useCallback(
@@ -153,23 +167,24 @@ export function useToolbarFilters() {
   );
 
   useEffect(() => {
-    baseQueryRef.current = searchParamsString;
+    const isOwnPush = locallyPushedQueriesRef.current.has(searchParamsString);
+    // An older push of ours landed while a newer one is still pending.
+    if (isOwnPush && searchParamsString !== baseQueryRef.current) return;
 
-    if (locallyPushedQueriesRef.current.delete(searchParamsString)) {
-      return;
-    }
+    // Nothing is pending any more; pushes that never landed must not be
+    // mistaken for ours if the visitor reaches the same URL another way.
+    locallyPushedQueriesRef.current.clear();
+    baseQueryRef.current = searchParamsString;
+    if (isOwnPush) return;
 
     const nextDraft = draftFromSearchParams(new URLSearchParams(searchParamsString));
-    suppressDebouncedSearchRef.current = true;
     setDraftState(nextDraft);
     setSearchInput(nextDraft.search);
   }, [searchParamsString, setDraftState, setSearchInput]);
 
   useEffect(() => {
-    if (suppressDebouncedSearchRef.current) {
-      suppressDebouncedSearchRef.current = false;
-      return;
-    }
+    // Stale: the input changed since (more typing, or the URL replaced it).
+    if (debouncedSearch !== searchInputRef.current) return;
 
     const normalizedSearch = debouncedSearch.trim();
     if (normalizedSearch !== draftRef.current.search) {
@@ -230,13 +245,8 @@ export function useToolbarFilters() {
     const emptyDraft = draftFromSearchParams(new URLSearchParams());
     setSearchInput('');
     setDraftState(emptyDraft);
-    baseQueryRef.current = '';
-    rememberLocallyPushedQuery('');
-
-    startTransition(() => {
-      replace('/', { scroll: false });
-    });
-  }, [replace, rememberLocallyPushedQuery, setDraftState, setSearchInput]);
+    pushQuery('');
+  }, [pushQuery, setDraftState, setSearchInput]);
 
   return {
     isPending,

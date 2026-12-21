@@ -144,4 +144,76 @@ describe('useToolbarFilters', () => {
 
     expect(navigation.replace).toHaveBeenLastCalledWith('/?company=Stripe', { scroll: false });
   });
+
+  describe('after the URL changes from outside the toolbar', () => {
+    const goTo = (query: string, rerender: () => void) => {
+      navigation.query = query;
+      rerender();
+    };
+    const wait = () => act(() => void vi.advanceTimersByTime(400));
+
+    it('still pushes the next typed search', () => {
+      const { result, rerender } = renderHook(() => useToolbarFilters());
+
+      goTo('selected=some-job', rerender);
+      wait();
+      act(() => result.current.setSearchInput('python'));
+      wait();
+
+      expect(navigation.replace).toHaveBeenLastCalledWith('/?search=python', { scroll: false });
+    });
+
+    it('does not push back a search the URL just dropped', () => {
+      navigation.query = 'search=python';
+      const { result, rerender } = renderHook(() => useToolbarFilters());
+
+      goTo('', rerender);
+      wait();
+
+      expect(result.current.searchInput).toBe('');
+      expect(navigation.replace).not.toHaveBeenCalled();
+    });
+
+    it('follows Back after Enter was pressed on an applied search', () => {
+      navigation.query = 'search=python';
+      const { result, rerender } = renderHook(() => useToolbarFilters());
+
+      act(() => result.current.updateFilter('search', 'python'));
+      expect(navigation.replace).not.toHaveBeenCalled();
+
+      goTo('search=java', rerender);
+      goTo('search=python', rerender);
+
+      expect(result.current.searchInput).toBe('python');
+    });
+
+    it('follows Back after a filter was switched on and off before the URL moved', () => {
+      navigation.query = 'search=python';
+      const { result, rerender } = renderHook(() => useToolbarFilters());
+
+      act(() => result.current.updateFilter('company', 'Stripe'));
+      act(() => result.current.updateFilter('company', ''));
+      // The second push cancels the first navigation, so it must go out.
+      expect(navigation.replace).toHaveBeenLastCalledWith('/?search=python', { scroll: false });
+
+      goTo('search=java', rerender);
+      goTo('search=python', rerender);
+
+      expect(result.current.searchInput).toBe('python');
+    });
+  });
+
+  it('keeps a newer pending filter when an older push lands first', () => {
+    const { result, rerender } = renderHook(() => useToolbarFilters());
+
+    act(() => result.current.updateFilter('company', 'Stripe'));
+    act(() => result.current.updateFilter('category', 'data'));
+    navigation.query = 'company=Stripe';
+    rerender();
+    expect(result.current.currentCategories).toEqual(['data']);
+
+    // Going back to what just landed is a real change: `category` is pending.
+    act(() => result.current.updateFilter('category', ''));
+    expect(navigation.replace).toHaveBeenLastCalledWith('/?company=Stripe', { scroll: false });
+  });
 });
