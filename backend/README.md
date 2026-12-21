@@ -59,7 +59,9 @@ routers across every module.
 | A new SQL query | `repositories/` — services should not build their own statements |
 | A tunable knob or secret | `infra/config.py` (pydantic-settings, reads the repo-root `.env`), and document it in `.env.example` |
 | A rate limit | `infra/rate_limiter.py` — add to `RATE_LIMITS`, then reference by key in the route decorator |
-| A cached value | `infra/cache/` — `get_cache_service()` falls back to in-memory TTL when Redis is unconfigured |
+| A cached value | `infra/cache/` — `get_cache_service()` falls back to in-memory TTL when Redis is unconfigured. For a slow query use `get_or_compute()`, which runs concurrent misses once |
+| A slow read | Run it in `heavy_query_session()` (`infra/db.py`), which bounds how many run at a time. Work shared by `get_or_compute()` outlives the request that started it, so it must open its own session and never use the request's |
+| A value compared with `job_type`, `work_mode` or a location | `services/jobs/filter_values.py` and `services/jobs/location_filter.py`, so `/jobs`, MCP and resume matches keep agreeing |
 | A schema migration | `alembic/versions/` — `uv run alembic revision --autogenerate -m "..."`, then read the generated ops: autogenerate skips the migration-only indexes listed in `MIGRATION_ONLY_INDEXES` (`alembic/env.py`; add any new one there) and still reports a known `users.last_login_at` drift, which must not be dropped |
 | A new ORM table shared with the pipeline | `packages/internnexus-core/internnexus_core/models.py`, not here. `app/models.py` is only for backend-owned tables and relationships |
 | A test | `tests/unit/` mirrors `app/` — put it in the directory matching the module it covers |

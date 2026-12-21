@@ -29,7 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.infra import db as db_runtime
-from app.infra.cache.cache_service import get_redis
+from app.infra.cache.cache_service import get_cache_service, get_redis
 from app.infra.config import get_settings
 from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
@@ -434,23 +434,22 @@ async def search_jobs(
     take precedence. Follow next_page, and broaden sparse searches with any, fewer filters, or posted_within=all.
     """
     await _current_user()
-    async with db_runtime.AsyncSessionLocal() as session:
-        result = await JobSearchService(session).search(
-            JobSearchParams(
-                page=page,
-                page_size=min(page_size, 50),
-                search=keyword,
-                company=company,
-                location=location,
-                category=category,
-                job_type=job_type,
-                work_mode=work_mode,
-                posted_within=posted_within,
-                active_only=True,
-                match_mode=match_mode,
-            )
+    result = await JobSearchService(get_cache_service()).search(
+        JobSearchParams(
+            page=page,
+            page_size=min(page_size, 50),
+            search=keyword,
+            company=company,
+            location=location,
+            category=category,
+            job_type=job_type,
+            work_mode=work_mode,
+            posted_within=posted_within,
+            active_only=True,
+            match_mode=match_mode,
         )
-        return _search_result_dict(result)
+    )
+    return _search_result_dict(result)
 
 
 @mcp.tool(annotations=READ_ONLY)

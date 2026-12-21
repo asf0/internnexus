@@ -14,7 +14,7 @@ from app.services.jobs.query_parser import parse_search_query
 
 
 def test_posted_within_canonical_values_are_supported() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
 
     for value in POSTED_WITHIN_VALUES:
         stmt = service._apply_filters(
@@ -26,7 +26,7 @@ def test_posted_within_canonical_values_are_supported() -> None:
 
 
 def test_legacy_posted_within_values_fall_back_to_default_window() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
 
     for value in ("week", "month"):
         stmt = service._apply_filters(
@@ -39,7 +39,7 @@ def test_legacy_posted_within_values_fall_back_to_default_window() -> None:
 
 @pytest.mark.asyncio
 async def test_keyword_search_stays_in_sql_without_expanding_matching_ids() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
 
     stmt, valid_ids = service.build_filtered_stmt(JobSearchParams(search="software"))
     compiled = stmt.compile(dialect=postgresql.dialect())
@@ -60,7 +60,7 @@ def test_embedding_is_deferred_from_normal_job_queries() -> None:
 
 @pytest.mark.asyncio
 async def test_search_page_projects_summary_columns_only() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     service.build_filtered_stmt = Mock(return_value=(select(Job), []))
     service._count_results = AsyncMock(return_value=0)
     captured: list[object] = []
@@ -80,7 +80,7 @@ async def test_search_page_projects_summary_columns_only() -> None:
 
 
 def test_large_ranked_id_filter_uses_one_array_parameter() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     ids = [UUID(int=index + 1) for index in range(40_000)]
 
     stmt = service._apply_filters(
@@ -99,7 +99,7 @@ def test_large_ranked_id_filter_uses_one_array_parameter() -> None:
 
 
 def test_default_recency_filter_when_no_posted_within_and_not_saved_only() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     stmt = service._apply_filters(
         select(Job),
         JobSearchParams(posted_within=None, saved_only=False),
@@ -111,7 +111,7 @@ def test_default_recency_filter_when_no_posted_within_and_not_saved_only() -> No
 
 
 def test_no_default_recency_filter_for_saved_only() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     stmt = service._apply_filters(
         select(Job),
         JobSearchParams(posted_within=None, saved_only=True),
@@ -123,7 +123,7 @@ def test_no_default_recency_filter_for_saved_only() -> None:
 
 
 def test_explicit_posted_within_overrides_default() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     stmt = service._apply_filters(
         select(Job),
         JobSearchParams(posted_within="7d", saved_only=False),
@@ -135,7 +135,7 @@ def test_explicit_posted_within_overrides_default() -> None:
 
 
 def test_posted_within_all_bypasses_filter() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     stmt = service._apply_filters(
         select(Job),
         JobSearchParams(posted_within="all", saved_only=False),
@@ -147,7 +147,7 @@ def test_posted_within_all_bypasses_filter() -> None:
 
 
 def test_ordinary_keyword_match_modes_build_all_or_any_queries() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     parsed = parse_search_query("python backend")
 
     assert service._build_tsquery("python backend", parsed, "all") == "python:* & backend:*"
@@ -155,7 +155,7 @@ def test_ordinary_keyword_match_modes_build_all_or_any_queries() -> None:
 
 
 def test_explicit_boolean_operators_override_match_mode() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
 
     explicit_or = service._build_tsquery(
         "python OR backend", parse_search_query("python OR backend"), "all"
@@ -169,7 +169,7 @@ def test_explicit_boolean_operators_override_match_mode() -> None:
 
 
 def test_match_mode_is_normalized_and_included_in_cache_key() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     invalid = JobSearchParams(search="python", match_mode="invalid")
     all_params = JobSearchParams(search="python", match_mode="all")
     any_params = JobSearchParams(search="python", match_mode="any")
@@ -179,7 +179,7 @@ def test_match_mode_is_normalized_and_included_in_cache_key() -> None:
 
 
 def test_count_cache_key_is_shared_across_pages() -> None:
-    service = JobSearchService(session=object(), cache=object())  # type: ignore[arg-type]
+    service = JobSearchService(cache=object())  # type: ignore[arg-type]
     page_one = JobSearchParams(page=1, company="Acme")
     page_two = JobSearchParams(page=2, company="Acme")
     other_company = JobSearchParams(page=1, company="Other")
@@ -206,7 +206,7 @@ class _FakeCache:
 @pytest.mark.asyncio
 async def test_count_is_cached_across_pages() -> None:
     cache = _FakeCache()
-    service = JobSearchService(session=object(), cache=cache)  # type: ignore[arg-type]
+    service = JobSearchService(cache=cache)  # type: ignore[arg-type]
     service.build_filtered_stmt = Mock(return_value=(select(Job), []))  # type: ignore[method-assign]
     service._apply_ordering = Mock(side_effect=lambda stmt, valid_ids: stmt)  # type: ignore[method-assign]
     service._count_results = AsyncMock(return_value=42)  # type: ignore[method-assign]
@@ -225,7 +225,7 @@ async def test_count_is_cached_across_pages() -> None:
 
 def test_listing_defaults_to_newest_first_with_id_tiebreak() -> None:
     """OFFSET pagination needs a total order, or pages repeat or skip jobs."""
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
 
     stmt = service._apply_ordering(select(Job), valid_ids=[])
     sql = str(stmt.compile(dialect=postgresql.dialect()))
@@ -234,7 +234,7 @@ def test_listing_defaults_to_newest_first_with_id_tiebreak() -> None:
 
 
 def test_ranked_ids_keep_their_order_before_the_default_tiebreak() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     ids = [UUID(int=1), UUID(int=2)]
 
     stmt = service._apply_ordering(select(Job), valid_ids=ids)
@@ -253,7 +253,7 @@ def test_nul_bytes_are_stripped_from_free_text_params() -> None:
 
 
 def test_internship_filter_uses_word_boundary_title_match() -> None:
-    service = JobSearchService(session=None)  # pyright: ignore[reportArgumentType]
+    service = JobSearchService()
     stmt = service._apply_job_type_filter(select(Job.id), "internship")
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "~*" in sql
@@ -261,20 +261,20 @@ def test_internship_filter_uses_word_boundary_title_match() -> None:
 
 
 def test_location_filter_is_bounded_however_many_values_are_sent() -> None:
-    """An anonymous caller must not be able to compile thousands of ILIKEs."""
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    """An anonymous caller must not be able to compile thousands of conditions."""
+    service = JobSearchService()
     params = JobSearchParams(location="|".join(f"zq{index}" for index in range(8_000)))
 
     stmt = service._apply_filters(select(Job), params, valid_ids=[])
     compiled = stmt.compile(dialect=postgresql.dialect())
 
-    # 50 values x (3 ILIKE + 1 equality) plus the default recency cutoff.
-    assert len(compiled.params) <= 50 * 4 + 1
+    # One pattern per location column plus the default recency cutoff.
+    assert len(compiled.params) <= 4 + 1
     assert len(params.location or "") <= 50 * 101
 
 
 def test_company_and_category_filters_are_bounded() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     many = "|".join(f"value{index}" for index in range(8_000))
     stmt = service._apply_filters(select(Job), JobSearchParams(company=many, category=many), valid_ids=[])
     compiled = stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True})
@@ -282,18 +282,41 @@ def test_company_and_category_filters_are_bounded() -> None:
     assert len(compiled.params) <= 50 * 2 + 1
 
 
-def test_location_filter_escapes_like_wildcards() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
-    stmt = service._apply_filters(select(Job), JobSearchParams(location="100%_remote"), valid_ids=[])
+def test_free_text_location_is_one_escaped_pattern_per_column() -> None:
+    service = JobSearchService()
+    stmt = service._apply_filters(select(Job), JobSearchParams(location="a.c (x)|b\\d"), valid_ids=[])
     compiled = stmt.compile(dialect=postgresql.dialect())
 
-    patterns = [value for value in compiled.params.values() if isinstance(value, str) and value.startswith("%")]
-    assert patterns and all(value == "%100\\%\\_remote%" for value in patterns)
-    assert "ESCAPE" in str(compiled)
+    patterns = {value for value in compiled.params.values() if isinstance(value, str)}
+    assert patterns == {r"\ya\.c\ \(x\)|\yb\\d\y"}
+    assert str(compiled).count("~*") == 4
+
+
+def test_known_places_are_compared_by_equality_and_keep_the_facet_index_predicate() -> None:
+    service = JobSearchService()
+    params = JobSearchParams(location="India", active_only=True)
+    stmt, _ = service.build_filtered_stmt(params, known_places={"India"})
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+
+    assert "~*" not in sql and "ILIKE" not in sql
+    assert "jobs.is_active IS true" in sql
+    assert "jobs.country IS NOT NULL AND (jobs.country IN" in sql
+
+
+def test_cache_keys_ignore_how_a_filter_value_is_spelled() -> None:
+    service = JobSearchService()
+
+    def key(**filters: str) -> str:
+        return service._count_cache_key(JobSearchParams(**filters))
+
+    assert key(job_type="full-time", work_mode="on-site") == key(job_type="full_time", work_mode="Onsite")
+    assert key(job_type="part_time|full-time") == key(job_type="full_time|part-time")
+    # A filter naming nothing known selects nothing; it must not share the unfiltered entry.
+    assert key(job_type="contract") != key()
 
 
 def test_match_ids_are_bounded() -> None:
-    service = JobSearchService(session=object())  # type: ignore[arg-type]
+    service = JobSearchService()
     raw = "|".join(str(UUID(int=index + 1)) for index in range(5_000))
 
     assert len(service._parse_match_ids(JobSearchParams(match_ids=raw).match_ids)) <= 2_000

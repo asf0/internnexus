@@ -58,3 +58,18 @@ def test_location_filter_work_is_bounded_for_huge_value_lists() -> None:
 
     # Was ~1 s of event-loop time per request before values were capped.
     assert time.perf_counter() - started < 0.25
+
+
+def test_job_type_and_work_mode_accept_the_spellings_the_site_sends() -> None:
+    """Cached matches hold the database spelling; the UI sends the hyphenated one."""
+    full = _match(job_type="full_time", work_mode="on_site")
+    part = _match(job_type="part_time", work_mode="hybrid")
+    bare = _match()
+    matches = [full, part, bare]
+
+    assert filter_matches(matches, job_type="full-time") == [full]
+    assert filter_matches(matches, job_type="full_time|part-time") == [full, part]
+    assert filter_matches(matches, work_mode="on-site") == [full]
+    assert filter_matches(matches, work_mode="on_site") == [full]
+    assert filter_matches(matches, job_type="contract") == []
+    assert filter_matches(matches, job_type="", work_mode="|") == matches

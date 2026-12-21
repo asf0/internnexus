@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import and_, distinct, func, select
+from sqlalchemy import String, and_, bindparam, distinct, func, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import InstrumentedAttribute, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models import Job
@@ -136,6 +137,27 @@ class JobRepository(BaseRepository[Job]):
             if len(rows) >= limit:
                 break
         return rows
+
+    async def find_known_places(self, names: list[str], *, min_state_count: int, min_city_count: int) -> set[str]:
+        """Which of ``names`` are a country, or a state or city that enough jobs have.
+
+        One ordered probe of each column's btree per name, whatever the size of
+        the table. ``>= name ORDER BY`` rather than ``= name LIMIT 1``: with an
+        equality the planner may pick a sequential scan, expecting to stop at an
+        early match, and then read everything when there is none.
+        """
+        if not names:
+            return set()
+        name = func.unnest(bindparam("names", names, type_=ARRAY(String))).column_valued("name")
+
+        def has_rows(column: InstrumentedAttribute[str | None], count: int) -> ColumnElement[bool]:
+            nth = select(column).where(column >= name).order_by(column).offset(count - 1).limit(1)
+            return nth.scalar_subquery() == name
+
+        stmt = select(name).where(
+            or_(has_rows(Job.country, 1), has_rows(Job.state, min_state_count), has_rows(Job.city, min_city_count))
+        )
+        return set((await self.session.execute(stmt)).scalars().all())
 
     async def get_distinct_companies(self) -> list[str]:
         """Get all distinct company names."""

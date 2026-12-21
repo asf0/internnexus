@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Job
 
 # Facet budget: the toolbar only renders a handful of entries per level.
-_MIN_CITY_COUNT = 10
-_MIN_STATE_COUNT = 5
+MIN_CITY_COUNT = 10
+MIN_STATE_COUNT = 5
 _MAX_CITIES = 200
 
 
@@ -79,7 +79,7 @@ class LocationService:
         # the cap makes the slice deterministic; the old unordered LIMIT could
         # drop large cities arbitrarily.
         top_cities = sorted(
-            ((key, count) for key, count in city_counts.items() if count >= _MIN_CITY_COUNT),
+            ((key, count) for key, count in city_counts.items() if count >= MIN_CITY_COUNT),
             key=lambda item: (-item[1], item[0][2]),
         )[:_MAX_CITIES]
         for (country, state, city), count in top_cities:
@@ -101,7 +101,7 @@ class LocationService:
 
         states_by_country: dict[str, list[dict]] = {}
         for (country, state), count in state_counts.items():
-            if count < _MIN_STATE_COUNT:
+            if count < MIN_STATE_COUNT:
                 continue
             states_by_country.setdefault(country, []).append(
                 {

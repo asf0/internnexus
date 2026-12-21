@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
@@ -20,6 +21,7 @@ from app.auth.dependencies import get_current_user
 from app.infra.db import get_db
 from app.models import SavedJob, User, UserResume
 from app.infra.rate_limiter import limiter, RATE_LIMITS
+from app.services.jobs.location_filter import find_known_places
 from app.services.jobs.search import MAX_PAGINATION_OFFSET
 from app.services.matching.cache import MatchCacheService, get_match_cache_service
 from app.services.matching.facets import calculate_facets
@@ -41,6 +43,7 @@ from app.services.users.resume import (
     map_resume_schema_commit_error,
     normalize_resume_text,
     read_resume_upload,
+    resume_processing_slot,
     resume_rejection,
 )
 
@@ -78,6 +81,7 @@ async def _filtered_session_matches(
     user_id: UUID,
     session_id: str,
     saved_job_ids: set[UUID] | None = None,
+    known_places: Collection[str] = (),
     **filters: str | None,
 ) -> list:
     """Validate session ownership and return cached matches with filters applied.
@@ -94,7 +98,7 @@ async def _filtered_session_matches(
     matches = match_results_from_cache(all_matches_data)
     if saved_job_ids is not None:
         matches = [match for match in matches if match.job_id in saved_job_ids]
-    return filter_matches(matches, **filters)
+    return filter_matches(matches, known_places=known_places, **filters)
 
 
 async def _saved_job_id_filter(db: AsyncSession, user_id: UUID, saved_only: bool) -> set[UUID] | None:
@@ -108,6 +112,7 @@ async def _saved_job_id_filter(db: AsyncSession, user_id: UUID, saved_only: bool
     "/match",
     responses={
         400: {"description": "Bad request"},
+        429: {"description": "Another resume of this user is still being processed"},
         500: {"description": "Matching query failed"},
         503: {"description": "Service unavailable"},
     },
@@ -128,12 +133,9 @@ async def match_resume(
     user_id = await _release_connection(db, current_user)
 
     try:
-        file_content = await read_resume_upload(file)
-    except ResumeProcessingError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    try:
-        extracted_text = await extract_resume_text(file.filename, file_content)
+        with resume_processing_slot(user_id):
+            file_content = await read_resume_upload(file)
+            extracted_text = await extract_resume_text(file.filename, file_content)
     except ResumeProcessingError as exc:
         logger.info("Resume match upload rejected for user %s: %s", user_id, exc)
         raise resume_rejection(exc) from exc
@@ -394,6 +396,7 @@ async def get_match_page(
         user_id,
         session_id,
         saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
+        known_places=await find_known_places(db, location),
         search=search,
         company=company,
         location=location,
@@ -467,6 +470,7 @@ async def get_match_facets(
         user_id,
         session_id,
         saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
+        known_places=await find_known_places(db, location),
         search=search,
         company=company,
         location=location,

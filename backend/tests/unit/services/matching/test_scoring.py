@@ -161,3 +161,10 @@ def test_clamp_01_treats_non_finite_values_as_no_match() -> None:
     assert clamp_01(1.7) == 1.0
     assert clamp_01(-0.2) == 0.0
     assert clamp_01(0.42) == 0.42
+
+
+def test_on_site_preference_recognises_the_stored_spelling() -> None:
+    signals = extract_resume_signals("Looking for on-site work in Lisbon.")
+
+    assert work_mode_score("on_site", signals) == 1.0
+    assert work_mode_score("remote", signals) < work_mode_score("hybrid", signals) < 1.0

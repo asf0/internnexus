@@ -1,0 +1,262 @@
+"""Location, job-type, work-mode and keyword filters against PostgreSQL, and in resume matches."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.infra.cache import InMemoryCacheService
+from app.infra.db import get_db, get_session_factory
+from app.main import app
+from app.models import Job, JobSource, JobType, SavedJob, WorkMode
+from app.schemas.mappers import job_to_match_result
+from app.services.jobs.location_filter import find_known_places
+from app.services.matching.filters import filter_matches
+from tests.auth_helpers import oauth_sign_in
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def fresh_cache(monkeypatch: pytest.MonkeyPatch) -> InMemoryCacheService:
+    cache = InMemoryCacheService()
+    monkeypatch.setattr("app.api.jobs.get_cache_service", lambda: cache)
+    return cache
+
+
+def _job(title: str = "Engineer", **overrides) -> Job:
+    values = {
+        "id": uuid4(),
+        "fingerprint": f"filters-{uuid4()}",
+        "source": JobSource.greenhouse,
+        "title": title,
+        "company": "Filter Co",
+        "location": "Somewhere",
+        "apply_url": "https://example.com/apply",
+        "description_text": "desc",
+        "is_active": True,
+        "posted_at": datetime.now(timezone.utc),
+    }
+    values.update(overrides)
+    return Job(**values)
+
+
+def _place(name: str, location: str, city: str | None, state: str | None, country: str | None, copies: int = 1):
+    return [_job(name, location=location, city=city, state=state, country=country) for _ in range(copies)]
+
+
+async def _titles(client, **params: str) -> list[str]:
+    response = await client.get("/jobs", params={"page_size": 100, "company": "Filter Co", **params})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == len(body["items"])
+    return sorted(item["title"] for item in body["items"])
+
+
+@pytest.fixture
+async def places(db_session: AsyncSession) -> list[Job]:
+    jobs = [
+        *_place("bengaluru", "Bengaluru, Karnataka, India", "Bengaluru", "Karnataka", "India", copies=2),
+        *_place("indianapolis", "Indianapolis, IN", "Indianapolis", "Indiana", "United States", copies=5),
+        *_place("sf", "San Francisco, CA", "San Francisco", "California", "United States", copies=10),
+        *_place("nyc", "NYC", None, None, None),
+        *_place("bay", "San Francisco Bay Area", None, None, "United States"),
+        *_place("punctuation", "100%_Remote (EMEA)", None, None, None),
+        *_place("tours", "Tours", "Tours", "Centre", "France"),
+        *_place("detours", "Detours", "Detours", "Centre", "France"),
+    ]
+    db_session.add_all(jobs)
+    await db_session.commit()
+    for job in jobs:
+        await db_session.refresh(job)
+    return jobs
+
+
+LOCATION_CASES = {
+    # Values the facet offers: equality on the stored columns.
+    "India": ["bengaluru"] * 2,
+    "Indiana": ["indianapolis"] * 5,
+    "San Francisco": ["sf"] * 10,
+    "India|San Francisco": ["bengaluru"] * 2 + ["sf"] * 10,
+    # The same values typed by hand mean the same thing.
+    "india": ["bengaluru"] * 2,
+    "san francisco": ["sf"] * 10,
+    # Free text: whole words, any case, any of the four columns.
+    "nyc": ["nyc"],
+    "bay area": ["bay"],
+    "San Francisco, CA": ["sf"] * 10,
+    "tours": ["tours"],
+    "Frisco": [],
+    "nyc|India": ["bengaluru"] * 2 + ["nyc"],
+    # Literal, whatever it means to a regex or to LIKE.
+    "100%_remote": ["punctuation"],
+    "(emea)": ["punctuation"],
+    ".*": [],
+    "[": [],
+}
+
+
+@pytest.mark.parametrize("location", LOCATION_CASES)
+async def test_location_means_the_same_in_the_listing_and_in_matches(client, db_session, places, location) -> None:
+    expected = LOCATION_CASES[location]
+    assert await _titles(client, location=location) == expected
+
+    matches = [job_to_match_result(job, score=0.9, score_breakdown=None) for job in places]
+    known = await find_known_places(db_session, location)
+    assert sorted(m.title for m in filter_matches(matches, location=location, known_places=known)) == expected
+
+
+async def test_every_total_agrees_with_the_facet_that_offered_it(client, places) -> None:
+    response = await client.get("/jobs/filters/locations", params={"company": "Filter Co"})
+    assert response.status_code == 200, response.text
+
+    offered = {}
+    pending = response.json()
+    while pending:
+        entry = pending.pop()
+        offered[entry["value"]] = entry["count"]
+        pending.extend(entry.get("children") or [])
+
+    assert {"India", "Indiana", "United States", "San Francisco"} <= offered.keys()
+    for value, count in offered.items():
+        assert len(await _titles(client, location=value)) == count, value
+
+
+async def test_a_place_only_a_few_rows_name_stays_free_text(client, db_session) -> None:
+    """One badly parsed row with city "NYC" must not hide every other "NYC" posting."""
+    db_session.add_all([_job("parsed", location="NYC", city="NYC", country="United States"), _job("raw", location="NYC")])
+    await db_session.commit()
+
+    assert await _titles(client, location="NYC") == ["parsed", "raw"]
+
+
+@pytest.fixture
+async def typed_jobs(db_session: AsyncSession) -> None:
+    db_session.add_all(
+        [
+            _job("full", job_type=JobType.full_time, work_mode=WorkMode.on_site),
+            _job("part", job_type=JobType.part_time, work_mode=WorkMode.hybrid),
+            _job("plain"),
+        ]
+    )
+    await db_session.commit()
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"job_type": "full-time"}, ["full"]),
+        ({"job_type": "full_time"}, ["full"]),
+        ({"job_type": "Full Time|part_time"}, ["full", "part"]),
+        ({"work_mode": "on-site"}, ["full"]),
+        ({"work_mode": "on_site"}, ["full"]),
+        ({"work_mode": "Onsite|hybrid"}, ["full", "part"]),
+        ({"job_type": "contract"}, []),
+        ({"job_type": "contract|full-time"}, ["full"]),
+        ({"work_mode": "moon"}, []),
+        ({"job_type": "|"}, ["full", "part", "plain"]),
+    ],
+)
+async def test_job_type_and_work_mode_spellings(client, typed_jobs, params, expected) -> None:
+    assert await _titles(client, **params) == expected
+
+
+@pytest.fixture
+async def keyword_jobs(db_session: AsyncSession) -> None:
+    db_session.add_all(
+        [
+            _job("Registered Nurse"),
+            _job("Accountant", description_text="Works with every nurse on the ward"),
+            _job("C++ Developer"),
+            _job("Clerk", description_text="Customer care"),
+            _job("Fundraiser", description_text="A not-for-profit charity"),
+            _job("Driver", location="Boston"),
+            _job("Boston Terrier Groomer"),
+        ]
+    )
+    await db_session.commit()
+
+
+@pytest.mark.parametrize(
+    ("search", "expected"),
+    [
+        ("nurse", ["Accountant", "Registered Nurse"]),
+        ("title:nurse", ["Registered Nurse"]),
+        ("description:nurse", ["Accountant"]),
+        ('title:"registered nurse"', ["Registered Nurse"]),
+        ("title:(nurse OR clerk)", ["Clerk", "Registered Nurse"]),
+        ("location:boston", ["Driver"]),
+        ("company:nurse", []),
+        ("C++", ["C++ Developer"]),
+        ("c++ developer", ["C++ Developer"]),
+        ("title:C++", ["C++ Developer"]),
+        ("title:C#", ["C++ Developer"]),  # both are stored as the word "c"
+        ("not-for-profit", ["Fundraiser"]),
+        ("not-for-profit AND charity", ["Fundraiser"]),
+        ("nurse NOT ward", ["Registered Nurse"]),
+        ("nurse NOT title:registered", ["Accountant"]),
+        ("accountant OR clerk", ["Accountant", "Clerk"]),
+        ("nosuchfield:nurse", ["Accountant", "Registered Nurse"]),
+    ],
+)
+async def test_keyword_syntax(client, keyword_jobs, search, expected) -> None:
+    assert await _titles(client, search=search) == expected
+
+
+async def test_saved_only_listing_and_facet_still_work(client, db_session, places) -> None:
+    job_id = places[0].id  # signing in commits, which expires the instances
+    signed_in = (await oauth_sign_in(client, f"saved_{uuid4().hex[:8]}@example.com")).json()
+    headers = {"Authorization": f"Bearer {signed_in['access_token']}"}
+    db_session.add(SavedJob(user_id=signed_in["user"]["id"], job_id=job_id))
+    await db_session.commit()
+
+    listing = await client.get("/jobs", params={"saved_only": "true"}, headers=headers)
+    facet = await client.get("/jobs/filters/locations", params={"saved_only": "true"}, headers=headers)
+
+    assert [item["title"] for item in listing.json()["items"]] == ["bengaluru"]
+    assert [(entry["value"], entry["count"]) for entry in facet.json()] == [("India", 1)]
+
+
+@pytest.fixture
+def real_sessions(engine):
+    """Give each request its own session, as in production, and log every statement on ``jobs``."""
+    factory = async_sessionmaker(engine)
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        if "FROM jobs" in statement:
+            statements.append(statement)
+
+    async def own_session():
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = own_session
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    yield statements
+    event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+
+async def test_twenty_concurrent_misses_issue_one_query(client, real_sessions) -> None:
+    responses = await asyncio.gather(*(client.get("/jobs?company=Nobody") for _ in range(20)))
+    assert {response.status_code for response in responses} == {200}
+    # One search is one count and one page.
+    assert len(real_sessions) == 2
+
+    real_sessions.clear()
+    responses = await asyncio.gather(*(client.get("/jobs/filters/locations?company=Nobody") for _ in range(20)))
+    assert {response.status_code for response in responses} == {200}
+    assert len(real_sessions) == 1
+
+
+async def test_concurrent_pages_share_one_count(client, real_sessions) -> None:
+    await asyncio.gather(*(client.get(f"/jobs?company=Nobody&page={page}") for page in range(1, 4)))
+
+    assert sum("count(*)" in statement for statement in real_sessions) == 1
+    assert len(real_sessions) == 4

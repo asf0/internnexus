@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 
 from app.schemas.matching import MatchResult
+from app.services.jobs.filter_values import job_types_in, parse_job_type, parse_work_mode, work_modes_in
+from app.services.jobs.location_filter import filter_matches_by_location
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import split_pipe_values
 
@@ -20,10 +23,6 @@ def parse_filter_values(filter_value: str | None) -> list[str]:
     return split_pipe_values(filter_value, drop_empty=True)
 
 
-def _contains_any(haystack: str, needles: list[str]) -> bool:
-    return any(needle in haystack for needle in needles)
-
-
 def filter_matches(
     matches: list[MatchResult],
     search: str | None = None,
@@ -33,11 +32,14 @@ def filter_matches(
     job_type: str | None = None,
     work_mode: str | None = None,
     posted_within: str | None = None,
+    known_places: Collection[str] = (),
 ) -> list[MatchResult]:
     """Filter match results based on provided criteria.
 
     Supports multiple values for filters (separated by |), using OR logic.
     For example, location="United States|Brazil" will match jobs in either location.
+    ``known_places`` are the location values to compare by equality, as in ``/jobs``
+    (see ``app.services.jobs.location_filter``).
     """
     filtered = matches
 
@@ -64,19 +66,7 @@ def filter_matches(
 
     # Location filter with multiple values (OR logic)
     if location:
-        location_values = parse_filter_values(location)
-        if location_values:
-            location_values_lower = [v.lower() for v in location_values]
-            # One lowered haystack per match, not one per (match, value) pair.
-            # The newline keeps the fields apart for any ordinary filter value.
-            filtered = [
-                m
-                for m in filtered
-                if _contains_any(
-                    "\n".join(part for part in (m.location, m.city, m.state, m.country) if part).lower(),
-                    location_values_lower,
-                )
-            ]
+        filtered = filter_matches_by_location(filtered, location, known_places)
 
     # Category filter with multiple values (OR logic)
     if category:
@@ -89,23 +79,14 @@ def filter_matches(
                 if m.job_category and any(v in m.job_category.lower() for v in category_values_lower)
             ]
 
-    # Job type filter with multiple values (OR logic)
-    if job_type:
-        job_type_values = parse_filter_values(job_type)
-        if job_type_values:
-            job_type_values_lower = [v.lower() for v in job_type_values]
-            filtered = [
-                m for m in filtered if m.job_type and any(v in m.job_type.lower() for v in job_type_values_lower)
-            ]
+    # Job type and work mode filters with multiple values (OR logic)
+    job_types = job_types_in(job_type)
+    if job_types is not None:
+        filtered = [m for m in filtered if parse_job_type(m.job_type) in job_types]
 
-    # Work mode filter with multiple values (OR logic)
-    if work_mode:
-        work_mode_values = parse_filter_values(work_mode)
-        if work_mode_values:
-            work_mode_values_lower = [v.lower() for v in work_mode_values]
-            filtered = [
-                m for m in filtered if m.work_mode and any(v in m.work_mode.lower() for v in work_mode_values_lower)
-            ]
+    work_modes = work_modes_in(work_mode)
+    if work_modes is not None:
+        filtered = [m for m in filtered if parse_work_mode(m.work_mode) in work_modes]
 
     if posted_within:
         cutoff = posted_within_cutoff(posted_within, datetime.now(timezone.utc))

@@ -64,7 +64,7 @@ def test_facet_query_implies_the_index_predicate() -> None:
 
             return _Result()
 
-    filtered, _ = JobSearchService(None, cache=None).build_filtered_stmt(
+    filtered, _ = JobSearchService().build_filtered_stmt(
         JobSearchParams(page=1, page_size=20, active_only=True), include_location=False
     )
     asyncio.run(LocationService(_Session()).get_location_hierarchy_from_filtered_jobs(filtered))
