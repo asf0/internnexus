@@ -477,6 +477,11 @@ async def hard_delete_job(
     Only allows hard delete if job is already soft-deleted (is_active = False).
     Only super admins can hard delete jobs.
 
+    This also deletes the record that an admin took the job down
+    (``admin_hidden_at``): if the posting is still listed upstream and changes,
+    the pipeline adds it again as a new, active job. To keep a job off the site,
+    leave it deactivated.
+
     Args:
         request: FastAPI request object for rate limiting
         job_id: UUID of the job to permanently delete
