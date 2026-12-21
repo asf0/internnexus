@@ -8,6 +8,7 @@ from typing import Any, NoReturn
 
 import httpx
 
+from internnexus_core.embedding import MAX_RETRY_AFTER_SECONDS
 from pipeline.stages.classification.response_parser import (
     _extract_batch_categories,
     _extract_canonical_category,
@@ -55,6 +56,29 @@ class RateLimitError(ClassificationError):
     def __init__(self, message: str, retry_after: float | None = None) -> None:
         super().__init__(message, retryable=True)
         self.retry_after = retry_after
+
+
+class ClassificationAuthError(ClassificationError):
+    """The endpoint rejected our credentials (401/403): every request would fail the same way."""
+
+
+class ClassificationUnavailableError(ClassificationError):
+    """The endpoint kept failing, so the client stopped sending requests."""
+
+
+class RequestRejectedError(ClassificationError):
+    """The endpoint refused this request's content (400/413/422); other requests may still work."""
+
+
+#: Requests in a row that may fail (each after its own retries) before the
+#: client gives up on the endpoint.
+MAX_CONSECUTIVE_FAILURES = 5
+
+
+def _capped_retry_after(exc: BaseException) -> float | None:
+    """The delay the provider asked for, up to a ceiling: it may ask for hours."""
+    retry_after = getattr(exc, "retry_after", None)
+    return None if retry_after is None else min(MAX_RETRY_AFTER_SECONDS, retry_after)
 
 
 def _is_retryable_exception(exc: BaseException) -> bool:
@@ -110,6 +134,11 @@ class ClassificationClient:
         api_key = secret.get_secret_value().strip() if secret else ""
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client: httpx.AsyncClient | None = None
+        self._consecutive_failures = 0
+        #: Set once the endpoint rejected our credentials or failed
+        #: ``MAX_CONSECUTIVE_FAILURES`` requests in a row. From then on every
+        #: request raises it without being sent.
+        self.stop_error: ClassificationError | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create the HTTP client."""
@@ -200,7 +229,14 @@ class ClassificationClient:
         request_label: str,
         token_budget: int,
     ) -> str | None:
-        """Execute one provider request and extract its response text."""
+        """Execute one provider request (with retries) and extract its response text.
+
+        Every request goes through here, batched or not, so this is where an
+        endpoint that is down or rejects our credentials is noticed (see
+        ``stop_error``).
+        """
+        if self.stop_error is not None:
+            raise self.stop_error
 
         async def request_once() -> str | None:
             client = self._get_client()
@@ -247,13 +283,31 @@ class ClassificationClient:
                 exc,
             )
 
-        return await with_retry(
-            request_once,
-            policy=_CLASSIFICATION_RETRY_POLICY,
-            retryable=_is_retryable_exception,
-            sleep=asyncio.sleep,
-            before_sleep=log_retry,
-        )
+        try:
+            text = await with_retry(
+                request_once,
+                policy=_CLASSIFICATION_RETRY_POLICY,
+                retryable=_is_retryable_exception,
+                sleep=asyncio.sleep,
+                retry_after=_capped_retry_after,
+                before_sleep=log_retry,
+            )
+        except RequestRejectedError:
+            self._consecutive_failures = 0  # the endpoint is up and answering
+            raise
+        except ClassificationAuthError as exc:
+            self.stop_error = self.stop_error or exc
+            raise
+        except Exception:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES and self.stop_error is None:
+                self.stop_error = ClassificationUnavailableError(
+                    f"Classification endpoint failed {self._consecutive_failures} requests in a row "
+                    "(each error is in the log)"
+                )
+            raise
+        self._consecutive_failures = 0
+        return text
 
     @staticmethod
     def _request_error_message(request_label: str, failure: str, exc: BaseException) -> str:
@@ -281,6 +335,17 @@ class ClassificationClient:
             raise RateLimitError(
                 f"{_PROVIDER} rate limited. Retry-After: {retry_after}",
                 retry_after=retry_after,
+            ) from exc
+        if status_code in (401, 403):
+            # No response body: a gateway may echo the presented credential, and
+            # this message is stored in pipeline_runs.error_message.
+            hint = "check CLASSIFICATION_API_KEY" if self._headers else "no CLASSIFICATION_API_KEY is set"
+            raise ClassificationAuthError(
+                f"Classification endpoint rejected the request ({status_code}): {hint}"
+            ) from exc
+        if status_code in (400, 413, 422):
+            raise RequestRejectedError(
+                f"{_PROVIDER} rejected the request ({status_code}) for '{title}': {detail}"
             ) from exc
         if status_code >= 500:
             raise ClassificationError(

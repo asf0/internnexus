@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from pipeline.stages.classification.llm_client import ClassificationClient
+from pipeline.stages.classification.llm_client import ClassificationClient, ClassificationError, RequestRejectedError
 from pipeline.stages.classification.response_parser import (  # noqa: F401  # re-exported for existing tests
     _extract_batch_categories,
     _extract_canonical_category,
@@ -126,6 +126,11 @@ class JobClassifier:
             self._semaphore = semaphore
         return semaphore
 
+    @property
+    def stop_error(self) -> ClassificationError | None:
+        """Why the LLM endpoint is no longer being called, if it is not (see ``ClassificationClient``)."""
+        return getattr(self._client, "stop_error", None)
+
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._client.close()
@@ -178,7 +183,13 @@ class JobClassifier:
     async def _classify_chunk_with_fallback(
         self, chunk: list[tuple[str, str]], batch_size: int
     ) -> list[tuple[str | None, str, str]]:
-        """Classify one prompt batch, falling back to per-job classification."""
+        """Classify one prompt batch, falling back to per-job classification.
+
+        Only when smaller requests can help: the reply was not parseable, or the
+        endpoint refused the batch itself. Any other failure (outage, rate
+        limit, timeout, rejected credentials) would hit every per-job request
+        too, so the whole chunk is left pending.
+        """
         try:
             if len(chunk) == 1 or batch_size == 1:
                 return await self.classify_batch_individually_with_reasons(chunk)
@@ -196,13 +207,15 @@ class JobClassifier:
             return await self._retry_missing_individually(chunk, chunk_results)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001  # batch failure falls back to individual classification
-            logger.warning(
-                "Batch classification failed for %d jobs; retrying individually: %s",
-                len(chunk),
-                exc,
-            )
+        except RequestRejectedError as exc:
+            logger.warning("Batch of %d jobs was refused; retrying individually: %s", len(chunk), exc)
             return await self.classify_batch_individually_with_reasons(chunk)
+        except ClassificationError as exc:
+            logger.warning("Batch classification failed; %d jobs stay pending: %s", len(chunk), exc)
+            return [(None, "http_or_timeout_error", "")] * len(chunk)
+        except Exception:  # noqa: BLE001  # one failed batch should not stop the rest
+            logger.exception("Unexpected batch classification error; %d jobs stay pending", len(chunk))
+            return [(None, "unexpected_error", "")] * len(chunk)
 
     async def classify_batch_with_reasons(self, jobs: list[tuple[str, str]]) -> list[tuple[str | None, str]]:
         """Classify multiple jobs using true prompt batching with fallback.
