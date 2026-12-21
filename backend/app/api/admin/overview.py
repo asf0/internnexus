@@ -36,6 +36,8 @@ from app.schemas.admin import (
 )
 from app.services.maintenance import load_status
 
+from .shared import BOARD_OVERDUE_DAYS
+
 router = APIRouter(prefix="/overview")
 
 
@@ -47,7 +49,7 @@ async def get_overview(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AdminOverviewResponse:
     now = datetime.now(timezone.utc)
-    d3 = now - timedelta(days=3)
+    overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
     d7 = now - timedelta(days=7)
     d14 = now - timedelta(days=14)
 
@@ -92,7 +94,7 @@ async def get_overview(
         await db.execute(
             select(
                 func.count().label("total"),
-                func.count().filter(JobBoardSnapshot.last_verified_at < d3).label("u3"),
+                func.count().filter(JobBoardSnapshot.last_verified_at < overdue).label("overdue"),
                 func.count().filter(JobBoardSnapshot.last_verified_at < d14).label("u14"),
             ).select_from(JobBoardSnapshot)
         )
@@ -167,7 +169,7 @@ async def get_overview(
         ),
         boards=OverviewBoards(
             total=int(boards.total or 0),
-            unverified_3d=int(boards.u3 or 0),
+            unverified_11d=int(boards.overdue or 0),
             unverified_14d=int(boards.u14 or 0),
         ),
         users=OverviewUsers(

@@ -107,8 +107,8 @@ export default function BoardsClient({ stats, boards, filters, pageSize }: Board
     },
     {
       title: `Unverified ${WARN_AFTER_DAYS}+ days`,
-      dataIndex: 'unverified_3d',
-      key: 'unverified_3d',
+      dataIndex: 'unverified_11d',
+      key: 'unverified_11d',
       align: 'right',
       priority: 'secondary',
       render: (value: number) => <CountCell value={value} tone="warn" />,
@@ -200,7 +200,7 @@ export default function BoardsClient({ stats, boards, filters, pageSize }: Board
     <div className="space-y-6">
       <PageHeader
         title="Boards"
-        description={`The company job boards the pipeline fetches. A board that stays unverified for ${RETIRE_AFTER_DAYS} days and misses recent runs is retired, and its jobs are deactivated.`}
+        description={`The company job boards the pipeline fetches. A board that stays unverified for ${RETIRE_AFTER_DAYS} days (24 for Workable) and misses recent runs is retired, and its jobs are deactivated.`}
       />
 
       <AdminCard
