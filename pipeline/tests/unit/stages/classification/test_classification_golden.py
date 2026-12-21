@@ -104,7 +104,8 @@ async def test_classification_batch_golden(
         assert individual_calls == jobs
         assert client.batch_calls == []
     if case.get("batch_behavior") in {"invalid_json", "request_rejected"}:
-        assert individual_calls == jobs
+        # In any order: after a refused batch the job tried first is random.
+        assert sorted(individual_calls) == sorted(jobs)
     if case["name"] == "long_descriptions":
         assert all(len(description) > 500 for _title, description in client.batch_calls[0])
 
