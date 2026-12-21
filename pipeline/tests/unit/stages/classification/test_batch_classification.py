@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from pipeline.runtime.classify_step import _TRANSIENT_REASONS
 from pipeline.stages.classification import classifier as classifier_mod
 from pipeline.stages.classification import response_parser as classifier_mod_response_parser
 from pipeline.stages.classification.llm_client import (
@@ -459,7 +460,6 @@ def _timed_out(request, _batch):
     ("handler", "attempts"),
     [
         (_connection_refused, 3),
-        (_timed_out, 3),
         (lambda *_: httpx.Response(429), 3),
         (lambda *_: httpx.Response(500), 3),
         (lambda *_: httpx.Response(503), 3),
@@ -479,7 +479,7 @@ async def test_a_batch_that_got_no_answer_is_not_retried_job_by_job(endpoint, ha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [400, 413, 422])
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
 async def test_a_refused_batch_is_retried_job_by_job(endpoint, status):
     classifier, requests, _sleeps = endpoint(
         lambda _request, batch: httpx.Response(status) if len(batch) > 1 else _reply(batch)
@@ -494,16 +494,17 @@ async def test_a_refused_batch_is_retried_job_by_job(endpoint, status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handler", [_connection_refused, lambda *_: httpx.Response(503)])
+@pytest.mark.parametrize("handler", [_connection_refused, lambda *_: httpx.Response(503), _timed_out])
 async def test_an_outage_stops_within_a_bounded_number_of_requests(endpoint, handler):
     classifier, requests, _sleeps = endpoint(handler)
 
     result = await classifier.classify_batch_with_reasons(_jobs(2000))
 
-    # Up to three more batches are in flight when the fifth one fails, then one
-    # probe at a time until the outage is long enough; three attempts each.
+    # Up to three more requests are in flight when the fifth one fails, then one
+    # probe at a time until the outage is long enough; three attempts each. A
+    # batch that timed out also tries one of its jobs: up to four more.
     probes = math.ceil(MIN_OUTAGE_SECONDS / PROBE_INTERVAL_SECONDS)
-    assert len(requests) <= (MAX_CONSECUTIVE_FAILURES + 3 + probes) * 3
+    assert len(requests) <= (MAX_CONSECUTIVE_FAILURES + 3 + 4 + probes) * 3
     assert result == [(None, "http_or_timeout_error")] * 2000
     assert isinstance(classifier.stop_error, ClassificationUnavailableError)
 
@@ -547,16 +548,76 @@ async def test_failures_that_are_not_consecutive_do_not_stop_classification(endp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [401, 403])
-async def test_rejected_credentials_stop_classification_at_once(endpoint, status):
+@pytest.mark.parametrize(("status", "sent"), [(401, 4), (403, (MAX_CONSECUTIVE_FAILURES + 3) * 2)])
+async def test_rejected_credentials_stop_classification(endpoint, status, sent):
     classifier, requests, _sleeps = endpoint(lambda *_: httpx.Response(status, text="bad key s3cret"))
 
     result = await classifier.classify_batch_with_reasons(_jobs(2000))
 
-    assert len(requests) <= 4  # those already in flight
+    assert len(requests) <= sent  # including those already in flight
     assert result == [(None, "http_or_timeout_error")] * 2000
     assert isinstance(classifier.stop_error, ClassificationAuthError)
     assert "s3cret" not in str(classifier.stop_error)  # stored in pipeline_runs.error_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
+async def test_a_job_the_endpoint_refuses_counts_as_an_attempt_and_stops_nothing(endpoint, status):
+    """Even when it is in the very first request, as the newest posting is on every run."""
+    classifier, _requests, _sleeps = endpoint(
+        lambda _request, batch: httpx.Response(status, text="flagged") if 0 in batch else _reply(batch)
+    )
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert result == [(None, "request_refused"), *[("finance", "ok")] * 9]
+    assert classifier.stop_error is None
+    assert "request_refused" not in _TRANSIENT_REASONS
+
+
+@pytest.mark.asyncio
+async def test_an_endpoint_that_refuses_everything_counts_against_no_job(endpoint):
+    """E.g. a wrong model name: it must not park the whole backlog after three runs."""
+    classifier, _requests, _sleeps = endpoint(lambda *_: httpx.Response(400))
+
+    result = await classifier.classify_batch_with_reasons(_jobs(100))
+
+    assert {reason for _category, reason in result} == {"http_or_timeout_error"} <= _TRANSIENT_REASONS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrency", [1, 4, 8])
+async def test_batches_too_slow_for_the_timeout_are_classified_job_by_job(endpoint, concurrency):
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, batch: _timed_out(request, batch) if len(batch) > 1 else _reply(batch)
+    )
+    classifier._client.max_concurrent = concurrency
+
+    result = await classifier.classify_batch_with_reasons(_jobs(400))
+
+    assert result == [("finance", "ok")] * 400
+    assert classifier.stop_error is None
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_timed_out_tries_one_job_before_the_rest(endpoint):
+    classifier, requests, _sleeps = endpoint(_timed_out)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert requests == [10] * 3 + [1] * 3
+    assert result == [(None, "http_or_timeout_error")] * 10
+
+
+@pytest.mark.asyncio
+async def test_old_failures_do_not_make_a_short_blip_look_like_a_long_outage(endpoint):
+    classifier, _requests, _sleeps = endpoint(_connection_refused)
+    await classifier.classify_batch_with_reasons(_jobs(10 * (MAX_CONSECUTIVE_FAILURES - 1)))
+    await asyncio.sleep(3600)  # the fixture's clock, not real time
+
+    await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert classifier.stop_error is None
 
 
 @pytest.mark.asyncio

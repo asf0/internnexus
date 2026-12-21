@@ -61,15 +61,23 @@ class RateLimitError(ClassificationError):
 
 
 class ClassificationAuthError(ClassificationError):
-    """The endpoint rejected our credentials (401/403): every request would fail the same way."""
+    """The endpoint rejected our credentials: every request would fail the same way."""
 
 
 class ClassificationUnavailableError(ClassificationError):
     """The endpoint kept failing, so the client stopped sending requests."""
 
 
+class ClassificationTimeoutError(ClassificationError):
+    """The endpoint accepted the request but did not answer in time; a smaller one may still work."""
+
+
 class RequestRejectedError(ClassificationError):
-    """The endpoint refused this request's content (400/413/422); other requests may still work."""
+    """The endpoint refused this request's content (400/403/413/422); other requests may still work."""
+
+
+#: Reason given for a job whose own request the endpoint refused.
+REQUEST_REFUSED = "request_refused"
 
 
 #: Requests in a row that may fail (each after its own retries) before the
@@ -77,9 +85,10 @@ class RequestRejectedError(ClassificationError):
 MAX_CONSECUTIVE_FAILURES = 5
 #: Pause before each probe of an endpoint that is down.
 PROBE_INTERVAL_SECONDS = 10.0
-#: The client gives up once an outage has lasted this long, so a restart of the
-#: model server does not fail a run that takes hours.
-MIN_OUTAGE_SECONDS = 60.0
+#: The client gives up once the endpoint has looked down for this long, so a
+#: restart of the model server (loading a model can take over a minute) does not
+#: fail a run that takes hours.
+MIN_OUTAGE_SECONDS = 180.0
 
 
 def _capped_retry_after(exc: BaseException) -> float | None:
@@ -142,12 +151,15 @@ class ClassificationClient:
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client: httpx.AsyncClient | None = None
         self._consecutive_failures = 0
-        self._first_failure_at = 0.0
+        self._down_since = 0.0
+        self._forbidden_before_reply = 0
+        #: Whether the endpoint has answered any request: a refusal is then about
+        #: the request, not about our credentials, model name or parameters.
+        self.has_replied = False
         self._probe_lock = asyncio.Lock()
-        #: Set once the endpoint rejected our credentials, or failed
-        #: ``MAX_CONSECUTIVE_FAILURES`` requests in a row over at least
-        #: ``MIN_OUTAGE_SECONDS``. From then on every request raises it without
-        #: being sent.
+        #: Set once the endpoint rejected our credentials, or kept failing for
+        #: ``MIN_OUTAGE_SECONDS`` after ``MAX_CONSECUTIVE_FAILURES`` requests in a
+        #: row had failed. From then on every request raises it without being sent.
         self.stop_error: ClassificationError | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -188,6 +200,9 @@ class ClassificationClient:
             except asyncio.CancelledError:
                 logger.warning("Classification request cancelled")
                 raise
+            except RequestRejectedError as e:
+                logger.warning("Classification refused for '%s': %s", title, e)
+                return None, REQUEST_REFUSED, ""
             except ClassificationError as e:
                 logger.warning("Classification failed for '%s': %s", title, e)
                 return None, "http_or_timeout_error", ""
@@ -294,7 +309,9 @@ class ClassificationClient:
             except asyncio.CancelledError:
                 raise
             except httpx.TimeoutException as exc:
-                raise ClassificationError(
+                # Not reaching the server says nothing about the size of the request.
+                error = ClassificationError if isinstance(exc, httpx.ConnectTimeout) else ClassificationTimeoutError
+                raise error(
                     self._request_error_message(request_label, _TIMED_OUT, exc),
                     retryable=True,
                 ) from exc
@@ -336,10 +353,11 @@ class ClassificationClient:
             raise
         except Exception:
             now = monotonic()
-            if self._consecutive_failures == 0:
-                self._first_failure_at = now
             self._consecutive_failures += 1
-            outage = now - self._first_failure_at
+            if self._consecutive_failures <= MAX_CONSECUTIVE_FAILURES:
+                # Not from the first failure: it may be from long before this outage.
+                self._down_since = now
+            outage = now - self._down_since
             if self._looks_down() and outage >= MIN_OUTAGE_SECONDS:
                 self.stop_error = ClassificationUnavailableError(
                     f"Classification endpoint failed {self._consecutive_failures} requests in a row "
@@ -347,6 +365,7 @@ class ClassificationClient:
                 )
             raise
         self._consecutive_failures = 0
+        self.has_replied = self.has_replied or text is not None
         return text
 
     @staticmethod
@@ -376,13 +395,22 @@ class ClassificationClient:
                 f"{_PROVIDER} rate limited. Retry-After: {retry_after}",
                 retry_after=retry_after,
             ) from exc
-        if status_code in (401, 403):
+        # Gateways and moderation layers also answer 403 to a single prompt, so
+        # it means bad credentials only once several jobs got one, each on its
+        # own, and nothing was answered.
+        if status_code == 403 and not self.has_replied and not title.startswith("batch:"):
+            self._forbidden_before_reply += 1
+        forbidden = status_code == 403 and not self.has_replied
+        if status_code == 401 or (forbidden and self._forbidden_before_reply >= MAX_CONSECUTIVE_FAILURES):
             # No response body: a gateway may echo the presented credential, and
             # this message is stored in pipeline_runs.error_message.
             hint = "check CLASSIFICATION_API_KEY" if self._headers else "no CLASSIFICATION_API_KEY is set"
             raise ClassificationAuthError(
                 f"Classification endpoint rejected the request ({status_code}): {hint}"
             ) from exc
+        if status_code == 403:
+            # No response body here either: it is logged.
+            raise RequestRejectedError(f"{_PROVIDER} rejected the request (403) for '{title}'") from exc
         if status_code in (400, 413, 422):
             raise RequestRejectedError(
                 f"{_PROVIDER} rejected the request ({status_code}) for '{title}': {detail}"
