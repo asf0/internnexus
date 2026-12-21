@@ -479,7 +479,6 @@ async def deactivate_user(
         action="user.deactivate",
         target_type="user",
         target_id=user_id,
-        metadata={"email": user.email},
     )
     await commit_or_500(db, operation="deactivate user", detail="Database operation failed")
 
@@ -521,7 +520,6 @@ async def reactivate_user(
         action="user.reactivate",
         target_type="user",
         target_id=user_id,
-        metadata={"email": user.email},
     )
     await commit_or_500(db, operation="reactivate user", detail="Database operation failed")
 

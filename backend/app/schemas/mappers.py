@@ -95,6 +95,7 @@ def job_to_admin_response(job: Job, *, click_count: int = 0) -> AdminJobResponse
         **_job_common_fields(job, _job_source_or_raise(job)),
         description_html=description_html,
         description_truncated=description_truncated,
+        admin_hidden_at=job.admin_hidden_at,
         click_count=click_count,
         created_at=job.last_seen,
     )

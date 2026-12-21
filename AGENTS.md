@@ -171,7 +171,8 @@ cd frontend && pnpm run lint && pnpm test
   `pipeline/repositories/orphan_sweep.py`, which retires boards unverified for
   `sync.board_stale_days` and deactivates jobs no live board lists. The sweep
   refuses to deactivate more than `sync.max_sweep_ratio` of active jobs
-  without `--allow-large-sweep`. The pipeline never deletes jobs.
+  without `--allow-large-sweep`. The pipeline never deletes jobs. Jobs an admin
+  took down (`jobs.admin_hidden_at`) are not reactivated by ingest.
 - Prefer `docker compose` commands; `docker-compose` is compatibility-only.
 
 
