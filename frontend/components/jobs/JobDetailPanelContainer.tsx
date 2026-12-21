@@ -5,6 +5,11 @@ import JobDetailPanel from './JobDetailPanel';
 import type { JobSummary } from '@/lib/types';
 import type { JobDetailView } from './fetchJobDetail';
 
+const FOCUSABLE_SELECTOR =
+  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+/** Tailwind `lg`: from here the job opens in the side panel, not the dialog. */
+const DESKTOP_MIN_WIDTH = 1024;
+
 interface JobDetailPanelContainerProps {
   readonly job: JobSummary | null;
   readonly detail: JobDetailView | null;
@@ -35,16 +40,15 @@ export function JobDetailPanelContainer({
   triggerRef,
 }: JobDetailPanelContainerProps) {
   const modalRef = useRef<HTMLDialogElement>(null);
-  const previousActiveElement = useRef<HTMLElement | null>(null);
 
   const handleClose = useCallback(() => {
     onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!job) return;
+  const isOpen = job !== null;
 
-    previousActiveElement.current = document.activeElement as HTMLElement;
+  useEffect(() => {
+    if (!isOpen) return;
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -55,9 +59,7 @@ export function JobDetailPanelContainer({
     const handleTab = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !modalRef.current) return;
 
-      const focusableElements = modalRef.current.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
+      const focusableElements = modalRef.current.querySelectorAll(FOCUSABLE_SELECTOR);
       const firstElement = focusableElements[0] as HTMLElement;
       const lastElement = focusableElements[focusableElements.length - 1] as HTMLElement;
 
@@ -72,30 +74,33 @@ export function JobDetailPanelContainer({
 
     document.addEventListener('keydown', handleEscape);
     document.addEventListener('keydown', handleTab);
-
-    // Only lock scroll on mobile
-    const isMobile = window.innerWidth < 1024;
-    if (isMobile) {
-      document.body.style.overflow = 'hidden';
-    }
-
-    setTimeout(() => {
-      const focusableElements = modalRef.current?.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      (focusableElements?.[0] as HTMLElement)?.focus();
-    }, 0);
-
     return () => {
       document.removeEventListener('keydown', handleEscape);
       document.removeEventListener('keydown', handleTab);
-      if (isMobile) {
-        document.body.style.overflow = '';
-      }
-      previousActiveElement.current?.focus();
-      triggerRef?.current?.focus();
     };
-  }, [handleClose, job, triggerRef]);
+  }, [handleClose, isOpen]);
+
+  // Only the mobile dialog covers the page, so only it locks the scroll and
+  // takes focus, and only on open and close: switching jobs must leave both alone.
+  useEffect(() => {
+    if (!isOpen || window.innerWidth >= DESKTOP_MIN_WIDTH) return;
+
+    const previousActiveElement = document.activeElement as HTMLElement | null;
+    const trigger = triggerRef?.current;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = setTimeout(() => {
+      modalRef.current
+        ?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+        ?.focus({ preventScroll: true });
+    }, 0);
+
+    return () => {
+      clearTimeout(focusTimer);
+      document.body.style.overflow = '';
+      (trigger ?? previousActiveElement)?.focus({ preventScroll: true });
+    };
+  }, [isOpen, triggerRef]);
 
   if (!job && !isLoading) {
     return null;
