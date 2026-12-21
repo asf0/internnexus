@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { MultiSelect, LocationSelect } from '@/components/common';
 import { SingleSelect } from '@/components/ui';
 import { formatCategoryLabel } from '@/lib/utils';
 import { fetchCompanyFilterOptions } from '@/app/actions/jobs';
-import type { MatchFacetsResponse, LocationItem } from '@/lib/types/job';
+import type { FacetItem, MatchFacetsResponse, LocationItem } from '@/lib/types/job';
 
 interface FilterPanelProps {
   readonly isOpen: boolean;
@@ -47,6 +47,11 @@ const postedWithinOptions = [
   { value: '30d', label: 'Past month' },
 ];
 
+/** Facets carry the stored form (`full_time`); the URL and /jobs use `full-time`. */
+function toUrlValues(facets: FacetItem[]): string[] {
+  return [...new Set(facets.map((facet) => facet.value.replaceAll('_', '-')))];
+}
+
 export function FilterPanel({
   isOpen,
   isLoadingFacets,
@@ -87,6 +92,30 @@ export function FilterPanel({
     };
   }, [isOpen, isMatched, companyOptions.length]);
 
+  // Stable references, so MultiSelect sorts each list once rather than on every
+  // render. It orders them by label itself.
+  const matchFacets = isMatched ? facets : null;
+  const companies = useMemo(
+    () => matchFacets?.companies.map((f) => f.value) ?? companyOptions,
+    [matchFacets, companyOptions]
+  );
+  const categoryValues = useMemo(
+    () => matchFacets?.categories.map((f) => f.value) ?? categories,
+    [matchFacets, categories]
+  );
+  const categoryLabels = useMemo(
+    () => Object.fromEntries(categoryValues.map((c) => [c, formatCategoryLabel(c)])),
+    [categoryValues]
+  );
+  const jobTypeValues = useMemo(
+    () => (matchFacets ? toUrlValues(matchFacets.job_types) : jobTypes),
+    [matchFacets]
+  );
+  const workModeValues = useMemo(
+    () => (matchFacets ? toUrlValues(matchFacets.work_modes) : workModes),
+    [matchFacets]
+  );
+
   if (!isOpen) return null;
 
   return (
@@ -96,11 +125,7 @@ export function FilterPanel({
       )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         <MultiSelect
-          options={
-            isMatched && facets
-              ? facets.companies.map((f) => f.value).sort((a, b) => a.localeCompare(b))
-              : [...companyOptions].sort((a, b) => a.localeCompare(b))
-          }
+          options={companies}
           selected={currentCompanies}
           onChange={(values) => onMultiSelectChange('company', values)}
           placeholder="Company"
@@ -117,30 +142,16 @@ export function FilterPanel({
         />
 
         <MultiSelect
-          options={
-            isMatched && facets
-              ? facets.categories
-                  .map((f) => f.value)
-                  .sort((a, b) => formatCategoryLabel(a).localeCompare(formatCategoryLabel(b)))
-              : [...categories].sort((a, b) =>
-                  formatCategoryLabel(a).localeCompare(formatCategoryLabel(b))
-                )
-          }
+          options={categoryValues}
           selected={currentCategories}
           onChange={(values) => onMultiSelectChange('category', values)}
           placeholder="Category"
-          labelMap={
-            isMatched && facets
-              ? Object.fromEntries(
-                  facets.categories.map((c) => [c.value, formatCategoryLabel(c.value)])
-                )
-              : Object.fromEntries(categories.map((c) => [c, formatCategoryLabel(c)]))
-          }
+          labelMap={categoryLabels}
           disabled={isMatched && isLoadingFacets}
         />
 
         <MultiSelect
-          options={isMatched && facets ? facets.job_types.map((f) => f.value) : jobTypes}
+          options={jobTypeValues}
           selected={currentJobTypes}
           onChange={(values) => onMultiSelectChange('job_type', values)}
           placeholder="Job Type"
@@ -149,7 +160,7 @@ export function FilterPanel({
         />
 
         <MultiSelect
-          options={isMatched && facets ? facets.work_modes.map((f) => f.value) : workModes}
+          options={workModeValues}
           selected={currentWorkModes}
           onChange={(values) => onMultiSelectChange('work_mode', values)}
           placeholder="Work Mode"
