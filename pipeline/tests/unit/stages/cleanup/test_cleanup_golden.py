@@ -4,7 +4,7 @@ Captures current behavior of:
 - _parse_location_only over 15 representative location strings
 - _process_production_mode_chunked over 10 job sets
 - _process_test_mode_chunked over 10 job sets with CSV byte comparison
-- _normalize_existing_states over 5 representative rows
+- _normalize_existing_states over 8 representative rows
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 from pipeline.tests.paths import FIXTURES_DIR
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -28,6 +29,7 @@ from pipeline.stages.cleanup.location.cache import ParsedLocation
 from pipeline.repositories import LocationUpdate
 from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_STATES as _COUNTRIES_AS_STATES,
+    STATE_CODE_PATTERN,
     STATE_MAPPINGS as _STATE_MAPPINGS,
 )
 
@@ -201,14 +203,19 @@ class _FakeNormalizerSession:
         affected = 0
         for row in self._rows:
             city = row.get("city")
-            if city and city.lower() in values_lower:
+            state, country = row.get("state"), row.get("country")
+            only_a_region = city and (
+                state is None
+                or state.lower() == city.lower()
+                or re.match(params["state_1"], state)
+                or (country or "").lower() == city.lower()
+            )
+            if only_a_region and city.lower() in values_lower:
                 row["city"] = None
                 affected += 1
         return affected
 
     def _apply_null_city_regex(self, params):
-        import re
-
         pattern = params["city_1"]
         compiled = re.compile(pattern, re.IGNORECASE)
         affected = 0
@@ -478,7 +485,12 @@ def _build_normalizer_expected_calls(
     calls = []
 
     _STATE_IN_SQL = "UPDATE jobs SET state=:state WHERE jobs.state IN (__[POSTCOMPILE_state_1])"
-    _CITY_LOWER_IN_SQL = "UPDATE jobs SET city=:city WHERE lower(jobs.city) IN (__[POSTCOMPILE_lower_1])"
+    # A city named after a state or country is kept when its state is another place.
+    _CITY_LOWER_IN_SQL = (
+        "UPDATE jobs SET city=:city WHERE lower(jobs.city) IN (__[POSTCOMPILE_lower_1]) "
+        "AND (jobs.state IS NULL OR lower(jobs.state) = lower(jobs.city) OR (jobs.state ~ :state_1) "
+        "OR lower(jobs.country) = lower(jobs.city))"
+    )
 
     for col in ("state", "city", "country"):
         calls.append(
@@ -538,7 +550,11 @@ def _build_normalizer_expected_calls(
     calls.append(
         {
             "sql": _CITY_LOWER_IN_SQL,
-            "params": {"city": None, "lower_1": [c.lower() for c in countries_as_cities]},
+            "params": {
+                "city": None,
+                "lower_1": [c.lower() for c in countries_as_cities],
+                "state_1": STATE_CODE_PATTERN,
+            },
         }
     )
 
@@ -550,6 +566,7 @@ def _build_normalizer_expected_calls(
             "params": {
                 "city": None,
                 "lower_1": [s.lower() for s in states_as_cities if s.lower() not in major_city_state_names],
+                "state_1": STATE_CODE_PATTERN,
             },
         }
     )

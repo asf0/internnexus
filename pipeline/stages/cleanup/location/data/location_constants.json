@@ -865,14 +865,16 @@
     " or ",
     "^\\d+\\s",
     "^Across ",
-    "^Any",
+    "^Any(where|place|time|one|town|[^a-z]|$)",
     "^Beyond ",
     "^[a-zA-Z]$",
     "^Contract",
     "^Hybrid$",
-    "^Central ",
+    "^Central (?!(City|Falls|Islip|Point|Saanich)$)",
     "^LT -",
-    "^Greater "
+    "^Greater (?!(Noida|Noida West|Sudbury)$)",
+    "^(Africa|Americas|Antarctica|Asia|Caribbean|Central America|Europe|European Union)$",
+    "^(Latin America|Middle East|North America|Oceania|South America|UAE|UK|US|USA)$"
   ],
   "invalid_states": [
     "Any",

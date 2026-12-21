@@ -27,6 +27,27 @@ from pipeline.stages.cleanup.location.source_fields import normalize_source_loca
         (("Guwahati", "Assam", "in"), ("Guwahati", "Assam", "India")),
         (("New York", "NY", "us"), ("New York", "New York", "United States")),
         (("Delhi", None, "in"), ("Delhi", None, "India")),
+        # A city named after a state or country is kept when the state says where it is.
+        (("Surrey", "BC", "ca"), ("Surrey", "British Columbia", "Canada")),
+        (("Victoria", "BC", "ca"), ("Victoria", "British Columbia", "Canada")),
+        (("Kent", "WA", "us"), ("Kent", "Washington", "United States")),
+        (("Ontario", "CA", "us"), ("Ontario", "California", "United States")),
+        (("Lebanon", "NH", "us"), ("Lebanon", "New Hampshire", "United States")),
+        (("Peru", "IN", "us"), ("Peru", "Indiana", "United States")),
+        # ...and dropped when it only repeats the state or the country.
+        (("Ontario", "ON", "ca"), (None, "Ontario", "Canada")),
+        (("Bavaria", "Bayern", "de"), (None, "Bavaria", "Germany")),
+        (("India", "KA", "in"), (None, "Karnataka", "India")),
+        (("USA", "CA", "us"), (None, "California", "United States")),
+        (("Asia", "CA", "us"), (None, "California", "United States")),
+        # An unexpanded region code says nothing about the city being another place.
+        (("Queensland", "QLD", "au"), (None, "QLD", "Australia")),
+        (("Bavaria", "BY", "de"), (None, "BY", "Germany")),
+        (("Texas", "US-TX", "us"), (None, "Us-Tx", "United States")),
+        (("Central Islip", "NY", "us"), ("Central Islip", "New York", "United States")),
+        (("Greater Noida", "UP", "in"), ("Greater Noida", "Uttar Pradesh", "India")),
+        (("Anyang", None, "kr"), ("Anyang", None, "South Korea")),
+        (("Milano", "MI", "it"), ("Milano", "MI", "Italy")),
     ],
 )
 def test_normalize_source_location(fields, expected) -> None:
@@ -44,6 +65,9 @@ def test_normalize_source_location(fields, expected) -> None:
         ("Singapore", None, "sg"),
         ("Remote", None, "us"),
         ("UK", None, "UK"),
+        # A state or county name without a state to tell it apart.
+        ("Ontario", None, "ca"),
+        ("Kent", None, "gb"),
     ],
 )
 def test_unusable_fields_fall_back_to_parsing(fields) -> None:

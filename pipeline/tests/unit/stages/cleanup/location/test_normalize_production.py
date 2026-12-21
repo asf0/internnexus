@@ -87,6 +87,46 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("Remote; Remote - US", (None, None, None)),
         ("Hybrid; Remote", (None, None, None)),
         ("Anywhere; Remote", (None, None, None)),
+        # Another country's region code is not a US state or Canadian province.
+        ("Milano, MI, Italy", ("Milano", None, "Italy")),  # was Michigan
+        ("Florianópolis, SC, Brazil", ("Florianópolis", None, "Brazil")),  # was South Carolina
+        ("Perth, WA, Australia", ("Perth", None, "Australia")),  # was Washington
+        ("Perth, WA (Australia)", ("Perth", None, "Australia")),
+        ("Catania, CT, Italy", ("Catania", None, "Italy")),  # was Connecticut
+        ("Bogota, DC, Colombia", ("Bogota", None, "Colombia")),
+        # ...but region names, and codes with no or a North American country, still parse.
+        ("Milan, Lombardy, Italy", ("Milan", "Lombardy", "Italy")),
+        ("Sydney, NSW, Australia", ("Sydney", "New South Wales", "Australia")),
+        ("Vancouver, WA, USA", ("Vancouver", "Washington", "United States")),
+        ("Vancouver, BC, Canada", ("Vancouver", "British Columbia", "Canada")),
+        ("Bangalore, KA, India", ("Bangalore", "Karnataka", "India")),
+        # A US or Canadian town sharing a foreign city's name keeps its state:
+        # the country guessed from the city is not a country hint.
+        ("London, ON", ("London", "Ontario", "Canada")),
+        ("Paris, TX", ("Paris", "Texas", "United States")),
+        ("Paris TX", ("Paris", "Texas", "United States")),
+        ("Birmingham AL", ("Birmingham", "Alabama", "United States")),
+        ("Vancouver, WA", ("Vancouver", "Washington", "United States")),
+        ("Vancouver WA", ("Vancouver", "Washington", "United States")),
+        # Without commas, a refused code must not turn the whole text into a city.
+        ("Perth WA Australia", (None, None, "Australia")),
+        ("Australia - WA - Perth", (None, None, "Australia")),
+        ("Bangalore KA India", (None, "Karnataka", "India")),
+        # "Lebanon" is the town here, not the country the code belongs to.
+        ("Lebanon NH", ("Lebanon", "New Hampshire", "United States")),
+        ("Peru IN", ("Peru", "Indiana", "United States")),
+        ("Holland MI", ("Holland", "Michigan", "United States")),
+        # Continents and non-city regions are not cities, whatever the state.
+        ("Americas, New York", (None, "New York", "United States")),
+        ("Greater Manchester, NH", (None, "New Hampshire", "United States")),
+        # A country written first is not the city.
+        ("Italy, Lombardy", (None, "Lombardy", "Italy")),
+        ("Spain, Catalonia", (None, "Catalonia", "Spain")),
+        # Real places the invalid-city patterns used to drop.
+        ("Central Islip, NY", ("Central Islip", "New York", "United States")),
+        ("Greater Noida, India", ("Greater Noida", None, "India")),
+        ("Greater Noida, Uttar Pradesh, India", ("Greater Noida", "Uttar Pradesh", "India")),
+        ("Anyang, South Korea", ("Anyang", None, "South Korea")),
     ],
 )
 def test_production_location(location: str, expected) -> None:

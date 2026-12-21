@@ -69,6 +69,9 @@ INVALID_CITY_PATTERN_STRINGS: Final[list[str]] = list(_required("invalid_city_pa
 INVALID_CITY_PATTERNS: Final[list[Pattern[str]]] = [
     re.compile(pattern, re.IGNORECASE) for pattern in INVALID_CITY_PATTERN_STRINGS
 ]
+#: A region code nothing expanded ("QLD", "BY", "US-TX"). It cannot show that a
+#: city named after a region is a different place. Used by Python and PostgreSQL.
+STATE_CODE_PATTERN: Final[str] = "^([A-Za-z]{2}-)?[A-Za-z0-9]{1,3}$"
 INVALID_STATES: Final[frozenset[str]] = _frozenset("invalid_states")
 CITIES_AS_STATES: Final[dict[str, str]] = _dict("cities_as_states")
 COUNTRIES_AS_STATES: Final[dict[str, str]] = _dict("countries_as_states")

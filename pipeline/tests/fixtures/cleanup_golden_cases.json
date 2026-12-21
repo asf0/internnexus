@@ -332,15 +332,21 @@
       {"id": "B", "city": "  Columbus  ", "state": "  Bayern  ", "country": "  United States  "},
       {"id": "C", "city": null, "state": "Canada", "country": null},
       {"id": "D", "city": null, "state": "Abu Dhabi", "country": null},
-      {"id": "E", "city": "United Kingdom", "state": "Europe", "country": null}
+      {"id": "E", "city": "United Kingdom", "state": "Europe", "country": null},
+      {"id": "F", "city": "Victoria", "state": "British Columbia", "country": "Canada"},
+      {"id": "G", "city": "Ontario", "state": null, "country": "Canada"},
+      {"id": "H", "city": "Italy", "state": "Lombardy", "country": "Italy"}
     ],
     "expected_rows": [
       {"id": "A", "city": "Cleveland", "state": "Ohio", "country": "United States"},
       {"id": "B", "city": "Columbus", "state": "Bavaria", "country": "United States"},
       {"id": "C", "city": null, "state": null, "country": "Canada"},
       {"id": "D", "city": null, "state": null, "country": null},
-      {"id": "E", "city": null, "state": null, "country": null}
+      {"id": "E", "city": null, "state": null, "country": null},
+      {"id": "F", "city": "Victoria", "state": "British Columbia", "country": "Canada"},
+      {"id": "G", "city": null, "state": null, "country": "Canada"},
+      {"id": "H", "city": null, "state": "Lombardy", "country": "Italy"}
     ],
-    "expected_total": 8
+    "expected_total": 10
   }
 }

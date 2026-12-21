@@ -894,9 +894,9 @@
     {
       "input": "DE",
       "expected": {
-        "full": "Delaware, Germany",
+        "full": "Germany",
         "city": null,
-        "state": "Delaware",
+        "state": null,
         "country": "Germany",
         "all_cities": null,
         "is_remote": false,
@@ -918,9 +918,9 @@
     {
       "input": "IN",
       "expected": {
-        "full": "Indiana, India",
+        "full": "India",
         "city": null,
-        "state": "Indiana",
+        "state": null,
         "country": "India",
         "all_cities": null,
         "is_remote": false,

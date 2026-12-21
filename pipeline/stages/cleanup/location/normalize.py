@@ -24,7 +24,9 @@ from pipeline.stages.cleanup.location.city_parser import (
     is_street_address,
 )
 from pipeline.stages.cleanup.location.constants import (
+    COUNTRY_INDIA,
     COUNTRY_UNITED_STATES,
+    INVALID_CITY_PATTERNS,
     SINGLE_PART_COUNTRY_NAMES,
 )
 from pipeline.stages.cleanup.location.country_parser import (
@@ -88,11 +90,11 @@ def _detect_remote(location_clean: str, location_lower: str) -> dict[str, Any] |
     """Detect remote-only and remote-with-country location forms."""
     if has_multiple_remote_locations(location_clean):
         return {"is_remote": True, "is_multi_location": True}
-    if location_lower == "remote":
-        return {"is_remote": True}
     if _has_remote_segment(location_clean):
         # "Remote - US; New York, NY": the place beside the remote segment is parsed.
         return None
+    if location_lower == "remote":
+        return {"is_remote": True}
     if location_lower.startswith("remote") and is_remote_pattern(location_clean):
         return {"country": extract_country_from_text(location_clean), "is_remote": True}
     return None
@@ -153,8 +155,7 @@ def _parse_one_part(first_part: str, country: str | None) -> tuple[str | None, s
         city = extract_city_from_street_address(first_part)
         if not city:
             city = extract_city_before_state(first_part)
-        state = extract_state(first_part)
-        return city, state, country
+        return city, extract_state(first_part, country), country
 
     if is_fake_city(first_part):
         return None, None, country
@@ -168,18 +169,32 @@ def _parse_one_part(first_part: str, country: str | None) -> tuple[str | None, s
         potential_city, state_abbr = city_state
         if not is_fake_city(potential_city):
             city = potential_city
-            inferred_country = infer_country_from_city(potential_city)
-            state = expand_state_abbreviation(state_abbr, inferred_country)
+            # A country found here is the city's own name ("Lebanon NH"), not a hint.
+            state = expand_state_abbreviation(state_abbr, _guessed_state_hint(potential_city))
+            if country:
+                country = infer_country_from_state(state) or country
         return city, state, country
 
     inferred_country = infer_country_from_city(first_part)
     if inferred_country:
         return first_part, None, inferred_country
 
-    if extract_state(first_part):
-        return None, extract_state(first_part), country
+    state = extract_state(first_part, country)
+    if state or extract_state(first_part):
+        # The second test catches a code of another country ("Perth WA Australia"):
+        # no state, but the text is not a plain city name either.
+        return None, state, country
 
     return first_part, None, country
+
+
+def _guessed_state_hint(city: str) -> str | None:
+    """Country to read a state code with, guessed from the city name alone.
+
+    Only India: "Chennai, TN" is Tamil Nadu, not Tennessee. For any other
+    country the code outweighs the guess ("London, ON", "Paris, TX").
+    """
+    return COUNTRY_INDIA if infer_country_from_city(city) == COUNTRY_INDIA else None
 
 
 def _split_city_state(text: str) -> tuple[str, str] | None:
@@ -197,10 +212,9 @@ def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str 
     """Parse a two-part location into city/state/country."""
     second_country = country_from_part(second, first)
     city_country = infer_country_from_city(first)
+    state_hint = second_country or country or _guessed_state_hint(first)
     # A known city is a city even when a state shares its name (Berlin,
-    # Mexico City, Washington): use its country to read the state code
-    # ("Chennai, TN" is Tamil Nadu, not Tennessee).
-    state_hint = second_country or city_country
+    # Mexico City, Washington).
     first_state = None if city_country else extract_state(first, state_hint)
     # A part that is the country itself ("Mexico", "DE") is not a state.
     second_is_country = second_country is not None and _names_country(second, second_country)
@@ -242,14 +256,15 @@ def _parse_three_or_more(parts: list[str], country: str | None) -> tuple[str | N
     """Parse a three-or-more-part location into city/state/country."""
     street = is_street_address(parts[0])
     detected_country = country_from_part(parts[-1], parts[1] if street else parts[0])
+    state_hint = detected_country or country
 
     if street:
         city = parts[1] if not is_fake_city(parts[1]) else None
-        state = extract_state(parts[2], detected_country) if len(parts) > 2 else None
+        state = extract_state(parts[2], state_hint) if len(parts) > 2 else None
         return city, state, detected_country or country
 
     city = parts[0] if not is_fake_city(parts[0]) else None
-    potential_state = extract_state(parts[1], detected_country)
+    potential_state = extract_state(parts[1], state_hint)
     if potential_state and city and potential_state.lower() == city.lower():
         state = None
     else:
@@ -276,7 +291,7 @@ def _infer_and_validate_country(
     if not country and city:
         inferred_from_city = infer_country_from_city(city)
 
-    if city and _is_country_or_state_city(city) and not (state and _is_state_named_city(city, state)):
+    if city and _is_country_or_state_city(city) and not (state and _is_state_named_city(city, state, country)):
         country = inferred_from_city or country
         city = None
 
@@ -286,17 +301,20 @@ def _infer_and_validate_country(
     return country, city
 
 
-def _is_state_named_city(city: str, state: str) -> bool:
+def _is_state_named_city(city: str, state: str, country: str | None) -> bool:
     """A real city named after another state or a country, given its own state.
 
     "Washington, DC", "Victoria, BC" and "Lebanon, NH" name a city: the
     explicit state is a different place from the one the city is named after.
+    "Italy, Lombardy" is not one: it repeats the location's own country.
     """
     city_clean = city.strip()
     if city_clean.lower() == state.lower() or not is_country_or_state_name(city_clean):
         return False
+    if any(pattern.search(city_clean) for pattern in INVALID_CITY_PATTERNS):
+        return False
     named_country = canonical_country(city_clean, allow_iso2=False)
-    return named_country is None or named_country != infer_country_from_state(state)
+    return named_country is None or named_country not in (country, infer_country_from_state(state))
 
 
 def _is_country_or_state_city(city: str) -> bool:
@@ -350,7 +368,7 @@ def normalize_location(location: str | None) -> dict[str, Any]:
     if city:
         raw_city = city
         city = clean_city_name(city)
-        if city is None and state and _is_state_named_city(raw_city, state):
+        if city is None and state and _is_state_named_city(raw_city, state, country):
             city = raw_city.strip()
         if city and city.lower() not in location_lower:
             city = None

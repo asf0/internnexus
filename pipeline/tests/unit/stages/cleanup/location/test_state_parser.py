@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from pipeline.stages.cleanup.location.constants import CANADIAN_PROVINCE_ABBREVIATIONS, US_STATE_ABBREVIATIONS
 from pipeline.stages.cleanup.location.state_parser import (
     _lookup_special_state_mapping,
     _lookup_state_abbreviation,
@@ -22,6 +23,16 @@ from pipeline.stages.cleanup.location.state_parser import (
         ("ZZ", None, None),
         ("", None, None),
         ("ca", None, "California"),
+        ("MI", "United States", "Michigan"),
+        ("ON", "Canada", "Ontario"),
+        # The US and Canadian codes are disjoint, so a contradicting country
+        # does not make them ambiguous.
+        ("ON", "United States", "Ontario"),
+        ("NY", "Canada", "New York"),
+        # Any other country has its own codes, which are not expanded.
+        ("MI", "Italy", None),
+        ("SC", "Brazil", None),
+        ("WA", "Australia", None),
     ],
 )
 def test_expand_state_abbreviation(
@@ -30,6 +41,10 @@ def test_expand_state_abbreviation(
     expected: str | None,
 ) -> None:
     assert expand_state_abbreviation(abbreviation, country_hint) == expected
+
+
+def test_us_and_canadian_codes_are_disjoint() -> None:
+    assert not US_STATE_ABBREVIATIONS & set(CANADIAN_PROVINCE_ABBREVIATIONS)
 
 
 @pytest.mark.parametrize(
