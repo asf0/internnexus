@@ -14,6 +14,8 @@ import type { JobSummary } from '@/lib/types/job';
  */
 function pushSelected(slug: string | null) {
   const params = new URLSearchParams(window.location.search);
+  // Already there: unlike router.push, pushState would add a duplicate entry.
+  if (params.get('selected') === slug) return;
   if (slug) params.set('selected', slug);
   else params.delete('selected');
   const query = params.toString();

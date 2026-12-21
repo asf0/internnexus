@@ -52,4 +52,17 @@ describe('useJobSelection', () => {
 
     expect(window.location.search).toBe(`?search=design&selected=${slug}`);
   });
+
+  it('adds no history entry when the job is already open or already closed', () => {
+    const { result } = renderHook(() => useJobSelection([job]));
+    act(() => result.current.handleJobClick(job));
+    const entries = window.history.length;
+
+    act(() => result.current.handleJobClick(job));
+    expect(window.history.length).toBe(entries);
+
+    act(() => result.current.handleClose());
+    act(() => result.current.handleClose());
+    expect(window.history.length).toBe(entries + 1);
+  });
 });
