@@ -78,6 +78,11 @@ class RequestRejectedError(ClassificationError):
 
 #: Reason given for a job whose own request the endpoint refused.
 REQUEST_REFUSED = "request_refused"
+#: A harmless job sent after several refusals in a row, to tell a bad key or
+#: model name (refused too) from a cluster of refused postings (answered).
+_CHECK_JOB = ("Software Engineer", "Build and maintain web applications.")
+#: Its request label. Not its title, which real postings share.
+_CHECK_LABEL = "check:endpoint"
 
 
 #: Requests in a row that may fail (each after its own retries) before the
@@ -204,7 +209,9 @@ class ClassificationClient:
                 raise
             except RequestRejectedError as e:
                 logger.warning("Classification refused for '%s': %s", title, e)
-                about_the_job = self._refusals_in_a_row < MAX_CONSECUTIVE_FAILURES
+                about_the_job = (
+                    self._refusals_in_a_row < MAX_CONSECUTIVE_FAILURES or await self._answers_check_job()
+                )
                 return None, REQUEST_REFUSED if about_the_job else "http_or_timeout_error", ""
             except ClassificationError as e:
                 logger.warning("Classification failed for '%s': %s", title, e)
@@ -215,6 +222,20 @@ class ClassificationClient:
             if result[0] is not None:
                 return result
         return result
+
+    async def _answers_check_job(self) -> bool:
+        """Whether the endpoint still answers a harmless job; a 403 to it means bad credentials."""
+        system_prompt, user_prompt = _build_classification_prompts(*_CHECK_JOB)
+        try:
+            await self._request_text(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                request_label=_CHECK_LABEL,
+                token_budget=self._openai_max_tokens,
+            )
+        except Exception:  # noqa: BLE001  # no usable answer, whatever the reason
+            return False
+        return True
 
     async def _classify_openai_compatible(self, title: str, description: str) -> tuple[str | None, str, str]:
         system_prompt, user_prompt = _build_classification_prompts(title, description)
@@ -400,10 +421,10 @@ class ClassificationClient:
                 retry_after=retry_after,
             ) from exc
         # Gateways and moderation layers also answer 403 to a single prompt, so
-        # it means bad credentials only after several refusals in a row.
+        # it means bad credentials only when the check job gets one too.
         if status_code in (400, 403, 413, 422) and not title.startswith("batch:"):
             self._refusals_in_a_row += 1
-        if status_code == 401 or (status_code == 403 and self._refusals_in_a_row >= MAX_CONSECUTIVE_FAILURES):
+        if status_code == 401 or (status_code == 403 and title == _CHECK_LABEL):
             # No response body: a gateway may echo the presented credential, and
             # this message is stored in pipeline_runs.error_message.
             hint = "check CLASSIFICATION_API_KEY" if self._headers else "no CLASSIFICATION_API_KEY is set"

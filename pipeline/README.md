@@ -269,9 +269,9 @@ incremented; after `classify.max_attempts` (3) such runs it is parked and no
 longer sent, and each classify run logs how many are parked. A run counts at most
 once per job, however many background sweeps it makes during ingest (a `--resume` in
 a new process may count once more). A job whose own request the endpoint refuses
-(400/403/413/422) also counts, unless the endpoint never answered anything or
-refused five jobs in a row: then the problem is not the job.
-Transport errors and
+(400/403/413/422) also counts, unless the endpoint never answered anything. After
+five refusals in a row a harmless check job is sent first: if that is refused too, the
+problem is not the job and nothing is counted. Transport errors and
 jobs the model left out of a batch reply do not count. The count resets when the
 title or description changes. After fixing a mapping or model problem, re-queue
 every parked job with
@@ -283,7 +283,7 @@ others follow if that gets an answer. After any other failure (its own retries i
 honoured up to 60 s) the whole batch stays pending. After 5 failed requests in a
 row, requests wait behind one probe every 10 s, so a restart of the model server
 costs only a few batches. Once the endpoint has looked down for 180 s, or after one
-401 (or five jobs in a row refused, the last with a 403), no more requests are sent: during ingest, the background
+401 (or a 403 to the check job), no more requests are sent: during ingest, the background
 sweeps go on with the local classifier only, and the `classify` step tries the
 LLM again. In the `classify` step itself, the local classifier finishes the
 backlog (without embedding more jobs if embeddings come from the same server), jobs that need the LLM stay pending, and the step and the run are then

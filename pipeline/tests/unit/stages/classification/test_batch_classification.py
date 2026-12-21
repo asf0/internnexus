@@ -548,7 +548,7 @@ async def test_failures_that_are_not_consecutive_do_not_stop_classification(endp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "sent"), [(401, 4), (403, (MAX_CONSECUTIVE_FAILURES + 3) * 2)])
+@pytest.mark.parametrize(("status", "sent"), [(401, 4), (403, (MAX_CONSECUTIVE_FAILURES + 3) * 3)])
 async def test_rejected_credentials_stop_classification(endpoint, status, sent):
     classifier, requests, _sleeps = endpoint(lambda *_: httpx.Response(status, text="bad key s3cret"))
 
@@ -583,6 +583,33 @@ async def test_an_endpoint_that_refuses_everything_counts_against_no_job(endpoin
     result = await classifier.classify_batch_with_reasons(_jobs(100))
 
     assert {reason for _category, reason in result} == {"http_or_timeout_error"} <= _TRANSIENT_REASONS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
+async def test_a_cluster_of_refused_jobs_is_not_mistaken_for_a_bad_key(endpoint, status):
+    """Refused jobs pile up next to each other once the healthy ones are classified."""
+    # Every job is refused; only a prompt that is not one of ours gets an answer.
+    classifier, _requests, _sleeps = endpoint(
+        lambda _request, batch: httpx.Response(status) if batch else _reply(batch)
+    )
+
+    result = await classifier.classify_batch_with_reasons(_jobs(40))
+
+    assert classifier.stop_error is None
+    assert result == [(None, "request_refused")] * 40  # counted, so they are parked after three runs
+
+
+@pytest.mark.asyncio
+async def test_a_refused_job_titled_like_the_check_job_stops_nothing(endpoint):
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, _batch: httpx.Response(403) if b"flagged posting" in request.content else _reply([0])
+    )
+
+    result = await classifier.classify_batch_with_reasons([("Software Engineer", "flagged posting")] * 12)
+
+    assert classifier.stop_error is None
+    assert result == [(None, "request_refused")] * 12
 
 
 @pytest.mark.asyncio
@@ -642,7 +669,8 @@ async def test_an_endpoint_that_starts_refusing_everything_mid_run_parks_no_back
     assert sum(reason == "request_refused" for _category, reason in result) < MAX_CONSECUTIVE_FAILURES
     assert isinstance(classifier.stop_error, ClassificationAuthError) is stops
     if stops:
-        assert len(requests) <= 10 + (MAX_CONSECUTIVE_FAILURES + 3) * 2
+        # Each lone job beyond the fourth sends a check job before giving up.
+        assert len(requests) <= 10 + (MAX_CONSECUTIVE_FAILURES + 3) * 3
 
 
 @pytest.mark.asyncio
