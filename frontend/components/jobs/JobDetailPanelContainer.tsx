@@ -5,6 +5,11 @@ import JobDetailPanel from './JobDetailPanel';
 import type { JobSummary } from '@/lib/types';
 import type { JobDetailView } from './fetchJobDetail';
 
+const FOCUSABLE_SELECTOR =
+  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+/** Tailwind `lg`: from here the job opens in the side panel, not the dialog. */
+const DESKTOP_MIN_WIDTH = 1024;
+
 interface JobDetailPanelContainerProps {
   readonly job: JobSummary | null;
   readonly detail: JobDetailView | null;
@@ -35,16 +40,17 @@ export function JobDetailPanelContainer({
   triggerRef,
 }: JobDetailPanelContainerProps) {
   const modalRef = useRef<HTMLDialogElement>(null);
-  const previousActiveElement = useRef<HTMLElement | null>(null);
+  const sidePanelRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const handleClose = useCallback(() => {
     onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!job) return;
+  const isOpen = job !== null;
 
-    previousActiveElement.current = document.activeElement as HTMLElement;
+  useEffect(() => {
+    if (!isOpen) return;
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -55,9 +61,7 @@ export function JobDetailPanelContainer({
     const handleTab = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !modalRef.current) return;
 
-      const focusableElements = modalRef.current.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
+      const focusableElements = modalRef.current.querySelectorAll(FOCUSABLE_SELECTOR);
       const firstElement = focusableElements[0] as HTMLElement;
       const lastElement = focusableElements[focusableElements.length - 1] as HTMLElement;
 
@@ -72,30 +76,60 @@ export function JobDetailPanelContainer({
 
     document.addEventListener('keydown', handleEscape);
     document.addEventListener('keydown', handleTab);
-
-    // Only lock scroll on mobile
-    const isMobile = window.innerWidth < 1024;
-    if (isMobile) {
-      document.body.style.overflow = 'hidden';
-    }
-
-    setTimeout(() => {
-      const focusableElements = modalRef.current?.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-      );
-      (focusableElements?.[0] as HTMLElement)?.focus();
-    }, 0);
-
     return () => {
       document.removeEventListener('keydown', handleEscape);
       document.removeEventListener('keydown', handleTab);
-      if (isMobile) {
-        document.body.style.overflow = '';
-      }
-      previousActiveElement.current?.focus();
-      triggerRef?.current?.focus();
     };
-  }, [handleClose, job, triggerRef]);
+  }, [handleClose, isOpen]);
+
+  // Only the mobile dialog covers the page, so only it locks the scroll and
+  // takes focus, and only on open and close: switching jobs must leave both alone.
+  useEffect(() => {
+    if (!isOpen || window.innerWidth >= DESKTOP_MIN_WIDTH) return;
+
+    const previousActiveElement = document.activeElement as HTMLElement | null;
+    const trigger = triggerRef?.current;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = setTimeout(() => {
+      modalRef.current
+        ?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+        ?.focus({ preventScroll: true });
+    }, 0);
+
+    return () => {
+      clearTimeout(focusTimer);
+      document.body.style.overflow = '';
+      (trigger ?? previousActiveElement)?.focus({ preventScroll: true });
+    };
+  }, [isOpen, triggerRef]);
+
+  // The desktop panel never takes focus, but a keyboard user can tab into it.
+  // Remember the card that opened the current job...
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!isOpen || window.innerWidth < DESKTOP_MIN_WIDTH) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !sidePanelRef.current?.contains(active)
+    ) {
+      openerRef.current = active;
+    }
+  }, [isOpen, jobId]);
+
+  // ...and go back to it only if removing the panel dropped the focus.
+  useEffect(() => {
+    if (!isOpen) return;
+    return () => {
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (window.innerWidth >= DESKTOP_MIN_WIDTH && document.activeElement === document.body) {
+        opener?.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
 
   if (!job && !isLoading) {
     return null;
@@ -133,7 +167,10 @@ export function JobDetailPanelContainer({
       </dialog>
 
       {/* --toolbar-height is published by components/toolbar/Toolbar.tsx. */}
-      <div className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block">
+      <div
+        ref={sidePanelRef}
+        className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block"
+      >
         <JobDetailPanel
           job={job}
           detail={detail}

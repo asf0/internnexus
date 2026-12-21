@@ -85,21 +85,26 @@ export default function RunPipelineModal({ isOpen, onClose, onQueued }: RunPipel
     if (limitInvalid) return;
     setSubmitting(true);
     setError(null);
-    const result = await triggerPipelineRun({
-      step: scope === FULL_RUN ? null : scope,
-      dry_run: dryRun,
-      // The clean-up step is the only one these options affect (pipeline/cli/args.py).
-      process_all: processAll && cleanupRuns,
-      test_mode: false,
-      limit: limitValue,
-    });
-    setSubmitting(false);
-    if (result.error || !result.data) {
-      setError(result.error || 'The run could not be queued.');
-      return;
+    try {
+      const result = await triggerPipelineRun({
+        step: scope === FULL_RUN ? null : scope,
+        dry_run: dryRun,
+        // The clean-up step is the only one these options affect (pipeline/cli/args.py).
+        process_all: processAll && cleanupRuns,
+        test_mode: false,
+        limit: limitValue,
+      });
+      if (result.error || !result.data) {
+        setError(result.error || 'The run could not be queued.');
+        return;
+      }
+      reset();
+      onQueued();
+    } catch {
+      setError('The run could not be queued. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
-    reset();
-    onQueued();
   };
 
   return (

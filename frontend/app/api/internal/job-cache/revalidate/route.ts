@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { revalidateTag } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
@@ -20,6 +19,12 @@ function hasValidAuthorization(request: Request): boolean {
   return expected.length === received.length && timingSafeEqual(expected, received);
 }
 
+/**
+ * Acknowledges the ids the pipeline and backend report as changed. There is
+ * nothing to revalidate: job pages are rendered from uncached backend calls
+ * (lib/public-job-detail.ts). The route stays because both callers still post
+ * to it and log a warning on any other answer.
+ */
 export async function POST(request: Request): Promise<NextResponse> {
   if (!hasValidAuthorization(request)) {
     return NextResponse.json({ detail: 'Unauthorized' }, { status: 401 });
@@ -30,8 +35,5 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ detail: 'Invalid job_ids' }, { status: 400 });
   }
 
-  for (const jobId of new Set(parsed.data.job_ids)) {
-    revalidateTag(`job:${jobId}`, 'max');
-  }
   return NextResponse.json({ revalidated: parsed.data.job_ids.length });
 }

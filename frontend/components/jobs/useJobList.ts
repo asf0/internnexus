@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo } from 'react';
 import { useMatchState } from '@/lib/hooks/useMatchState';
 import { useJobListData } from './useJobListData';
 import { useJobSelection } from './useJobSelection';
@@ -30,7 +31,7 @@ export function useJobList({
 }: UseJobListProps) {
   const {
     sessionId,
-    matchScores: matchScoresMap,
+    matchScores: storedScores,
     clearMatches,
     isLoading: isMatchStateLoading,
   } = useMatchState();
@@ -60,18 +61,32 @@ export function useJobList({
     handleApply,
   } = useJobActions({ isAuthenticated, initialSavedJobIds, initialAppliedJobIds });
 
-  const { jobs, total, totalPagesComputed, isLoading, isLoadingMore, listError, handleLoadMore } =
-    useJobListData({
-      serverJobs,
-      serverTotal,
-      serverTotalPages,
-      currentPage,
-      matched,
-      savedJobIds,
-      sessionId,
-      isMatchStateLoading,
-      clearMatches,
-    });
+  const {
+    jobs,
+    pageScores,
+    total,
+    totalPagesComputed,
+    isLoading,
+    isLoadingMore,
+    listError,
+    handleLoadMore,
+  } = useJobListData({
+    serverJobs,
+    serverTotal,
+    serverTotalPages,
+    currentPage,
+    matched,
+    savedJobIds,
+    sessionId,
+    isMatchStateLoading,
+    clearMatches,
+  });
+
+  // Storage only holds the first page of the original match.
+  const matchScoresMap = useMemo(
+    () => new Map([...storedScores, ...pageScores]),
+    [storedScores, pageScores]
+  );
 
   const { selectedSlug, selectedJob, handleJobClick, handleClose, buildPageUrl } =
     useJobSelection(jobs);

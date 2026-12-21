@@ -103,6 +103,17 @@ describe('bounded fetch caching', () => {
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
     expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('next');
   });
+
+  it.each([
+    ['the request is refused', () => Promise.reject(new TypeError('fetch failed'))],
+    ['the backend fails', async () => new Response(null, { status: 503 })],
+    ['the payload is invalid', async () => json({ items: 'nope' })],
+    ['the body is not JSON', async () => new Response('<html>', { status: 200 })],
+  ])('renders no related jobs when %s', async (_name, answer) => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(answer));
+
+    await expect(fetchRelatedJobs('job-1')).resolves.toEqual([]);
+  });
 });
 
 describe('visitor attribution', () => {

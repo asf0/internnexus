@@ -98,16 +98,20 @@ export default function CreateJobModal({ isOpen, onClose, onSuccess }: CreateJob
       work_mode: formData.work_mode || undefined,
     };
 
-    const result = await createJob(jobData);
+    try {
+      const result = await createJob(jobData);
 
-    if (result.data) {
-      onClose();
-      onSuccess();
-    } else {
-      setError(result.error || 'Failed to create job');
+      if (result.data) {
+        onClose();
+        onSuccess();
+      } else {
+        setError(result.error || 'Failed to create job');
+      }
+    } catch {
+      setError('Failed to create job. Please try again.');
+    } finally {
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   const handleClose = () => {

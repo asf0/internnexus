@@ -100,4 +100,16 @@ describe('SettingsForm', () => {
       expect(mocks.signOut).toHaveBeenCalledWith({ redirectTo: '/?auth=required' })
     );
   });
+
+  it('recovers when the save request itself fails', async () => {
+    const user = userEvent.setup();
+    mocks.updateUserProfile.mockRejectedValue(new Error('network down'));
+    render(<SettingsForm profile={profile} />);
+
+    await user.type(screen.getByLabelText('Full Name'), ' X');
+    await user.click(screen.getByRole('button', { name: /save all changes/i }));
+
+    expect(await screen.findByText(/failed to save profile changes/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save all changes/i })).toBeEnabled();
+  });
 });

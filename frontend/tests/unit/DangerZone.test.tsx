@@ -85,4 +85,17 @@ describe('DangerZone', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
   });
+
+  it('recovers when the request itself fails', async () => {
+    deleteAccount.mockRejectedValue(new Error('network down'));
+    const user = userEvent.setup();
+    render(<DangerZone />);
+
+    const { confirm } = await openAndConfirm(user);
+    await user.click(confirm);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to delete account');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
 });

@@ -26,20 +26,29 @@ export function AgentAccessSection({ initialKeys, mcpEndpoint }: AgentAccessSect
     setBusy(true);
     setError(null);
     setSecret(null);
-    const result = await createMCPApiKey(name.trim(), days);
-    if (result.success && result.data) {
-      setKeys((current) => [result.data!, ...current]);
-      setSecret(result.data.secret);
-    } else setError(result.error || 'Failed to create key');
-    setBusy(false);
+    try {
+      const result = await createMCPApiKey(name.trim(), days);
+      if (result.success && result.data) {
+        setKeys((current) => [result.data!, ...current]);
+        setSecret(result.data.secret);
+      } else setError(result.error || 'Failed to create key');
+    } catch {
+      setError('Failed to create key. Please try again.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const revokeKey = async (id: string) => {
     if (!window.confirm('Revoke this MCP key? Connected agents will immediately lose access.'))
       return;
-    const result = await revokeMCPApiKey(id);
-    if (result.success) setKeys((current) => current.filter((key) => key.id !== id));
-    else setError(result.error || 'Failed to revoke key');
+    try {
+      const result = await revokeMCPApiKey(id);
+      if (result.success) setKeys((current) => current.filter((key) => key.id !== id));
+      else setError(result.error || 'Failed to revoke key');
+    } catch {
+      setError('Failed to revoke key. Please try again.');
+    }
   };
 
   return (

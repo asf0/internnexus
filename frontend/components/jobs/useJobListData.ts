@@ -35,6 +35,7 @@ export function useJobListData({
   const [clientJobs, setClientJobs] = useState<JobSummary[]>([]);
   const [isLoading, setIsLoading] = useState(matched);
   const [clientTotal, setClientTotal] = useState(0);
+  const [pageScores, setPageScores] = useState<Map<string, number>>(new Map());
   // False when a saved-only match page came back holding jobs that are not
   // saved, i.e. a backend that ignores `saved_only`. Fixed at fetch time so a
   // later unsave (which keeps the card until the next fetch) cannot flip it.
@@ -144,6 +145,7 @@ export function useJobListData({
             !savedOnly || jobsFromMatches.every((job) => savedJobIdsRef.current.has(job.id))
           );
           setClientJobs(jobsFromMatches);
+          setPageScores(new Map(data.matches.map((m) => [m.job_id, m.match_percentage])));
           setClientTotal(data.total);
         }
       } catch {
@@ -262,6 +264,7 @@ export function useJobListData({
 
   return {
     jobs,
+    pageScores,
     total,
     totalPagesComputed,
     isLoading,

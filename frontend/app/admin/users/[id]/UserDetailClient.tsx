@@ -65,13 +65,18 @@ export default function UserDetailClient({
   const fetchClicks = useCallback(
     async (page: number) => {
       setClicksLoading(true);
-      const result = await getUserClicks(userId, page, clicksPageSize);
-      if (result.data) {
-        setClicksData(result.data);
+      try {
+        const result = await getUserClicks(userId, page, clicksPageSize);
+        if (result.data) {
+          setClicksData(result.data);
+        }
+      } catch {
+        message.error('Failed to load the click history. Please try again.');
+      } finally {
+        setClicksLoading(false);
       }
-      setClicksLoading(false);
     },
-    [userId]
+    [userId, message]
   );
 
   useEffect(() => {
@@ -84,10 +89,14 @@ export default function UserDetailClient({
   // cache (which Back/Forward restores) holds the new data, not the old.
   const refreshUser = async () => {
     router.refresh();
-    const userResult = await fetchUser(userId);
-    if (userResult.data) {
-      setUser(userResult.data);
-      setNotes(userResult.data.notes || '');
+    try {
+      const userResult = await fetchUser(userId);
+      if (userResult.data) {
+        setUser(userResult.data);
+        setNotes(userResult.data.notes || '');
+      }
+    } catch {
+      // The change itself worked; only this page's copy of the user is stale.
     }
   };
 
@@ -105,99 +114,125 @@ export default function UserDetailClient({
     setIsActionLoading(true);
     setActionError(null);
 
-    const result = await grantAdmin(
-      userId,
-      grantRole as 'admin' | 'super_admin',
-      grantNotes || undefined
-    );
+    try {
+      const result = await grantAdmin(
+        userId,
+        grantRole as 'admin' | 'super_admin',
+        grantNotes || undefined
+      );
 
-    if (result.data || ('success' in result && result.success)) {
-      setShowGrantAdminModal(false);
-      setGrantRole('admin');
-      setGrantNotes('');
-      message.success('Admin access granted successfully');
-      await refreshUser();
-    } else {
-      setActionError(result.error || 'An error occurred');
+      if (result.data || ('success' in result && result.success)) {
+        setShowGrantAdminModal(false);
+        setGrantRole('admin');
+        setGrantNotes('');
+        message.success('Admin access granted successfully');
+        await refreshUser();
+      } else {
+        setActionError(result.error || 'An error occurred');
+      }
+    } catch {
+      setActionError('An error occurred. Please try again.');
+    } finally {
+      setIsActionLoading(false);
     }
-
-    setIsActionLoading(false);
   };
 
   const handleRevokeAdmin = async () => {
     setIsActionLoading(true);
     setActionError(null);
 
-    const result = await revokeAdmin(userId);
+    try {
+      const result = await revokeAdmin(userId);
 
-    if ('success' in result && result.success) {
-      setShowRevokeAdminModal(false);
-      message.success('Admin access revoked successfully');
-      await refreshUser();
-    } else {
-      setActionError(result.error || 'An error occurred');
+      if ('success' in result && result.success) {
+        setShowRevokeAdminModal(false);
+        message.success('Admin access revoked successfully');
+        await refreshUser();
+      } else {
+        setActionError(result.error || 'An error occurred');
+      }
+    } catch {
+      setActionError('An error occurred. Please try again.');
+    } finally {
+      setIsActionLoading(false);
     }
-
-    setIsActionLoading(false);
   };
 
   const handleDeactivate = async () => {
     setIsActionLoading(true);
     setActionError(null);
 
-    const result = await deactivateUser(userId);
+    try {
+      const result = await deactivateUser(userId);
 
-    if ('success' in result && result.success) {
-      setShowDeactivateModal(false);
-      message.success('User deactivated successfully');
-      await refreshUser();
-    } else {
-      setActionError(result.error || 'An error occurred');
+      if ('success' in result && result.success) {
+        setShowDeactivateModal(false);
+        message.success('User deactivated successfully');
+        await refreshUser();
+      } else {
+        setActionError(result.error || 'An error occurred');
+      }
+    } catch {
+      setActionError('An error occurred. Please try again.');
+    } finally {
+      setIsActionLoading(false);
     }
-
-    setIsActionLoading(false);
   };
 
   const handleReactivate = async () => {
     setIsActionLoading(true);
     setActionError(null);
 
-    const result = await reactivateUser(userId);
+    try {
+      const result = await reactivateUser(userId);
 
-    if ('success' in result && result.success) {
-      setShowReactivateModal(false);
-      message.success('User reactivated successfully');
-      await refreshUser();
-    } else {
-      setActionError(result.error || 'An error occurred');
+      if ('success' in result && result.success) {
+        setShowReactivateModal(false);
+        message.success('User reactivated successfully');
+        await refreshUser();
+      } else {
+        setActionError(result.error || 'An error occurred');
+      }
+    } catch {
+      setActionError('An error occurred. Please try again.');
+    } finally {
+      setIsActionLoading(false);
     }
-
-    setIsActionLoading(false);
   };
 
   const handleSaveNotes = async () => {
     setIsNotesLoading(true);
-    const result = await updateUserNotes(userId, notes || null);
-    if (result.success) {
-      message.success('Notes saved successfully');
-      await refreshUser();
-    } else {
-      message.error(result.error || 'Failed to save notes');
+    try {
+      const result = await updateUserNotes(userId, notes || null);
+      if (result.success) {
+        message.success('Notes saved successfully');
+        await refreshUser();
+      } else {
+        message.error(result.error || 'Failed to save notes');
+      }
+    } catch {
+      message.error('Failed to save notes. Please try again.');
+    } finally {
+      setIsNotesLoading(false);
     }
-    setIsNotesLoading(false);
   };
 
   const handleDeleteUser = async () => {
     setIsActionLoading(true);
-    const result = await deleteUser(userId);
-    if (result.success) {
-      message.success('User deleted successfully');
-      // Replace, so Back can't return to the deleted user.
-      router.replace('/admin/users');
-    } else {
-      message.error(result.error || 'Failed to delete user');
+    try {
+      const result = await deleteUser(userId);
+      if (result.success) {
+        message.success('User deleted successfully');
+        // Replace, so Back can't return to the deleted user.
+        router.replace('/admin/users');
+      } else {
+        message.error(result.error || 'Failed to delete user');
+      }
+    } catch {
+      message.error('Failed to delete user. Please try again.');
+    } finally {
+      setIsActionLoading(false);
     }
-    setIsActionLoading(false);
   };
 
   const handleClicksPageChange = (page: number) => {

@@ -29,7 +29,12 @@ export const userProfileSchema = z.object({
     z.string().min(2, 'Name must be at least 2 characters').max(100, 'Name is too long')
   ),
   bio: optionalText(z.string().max(500, 'Bio must be less than 500 characters')),
-  phone: optionalText(z.string().regex(/^\+?[\d\s\-().]+$/, 'Invalid phone number format')),
+  phone: optionalText(
+    z
+      .string()
+      .max(32, 'Phone number must be at most 32 characters')
+      .regex(/^\+?[\d\s\-().]+$/, 'Invalid phone number format')
+  ),
   location: optionalText(z.string().max(100, 'Location must be less than 100 characters')),
   job_title: optionalText(z.string().max(100, 'Job title must be less than 100 characters')),
   company: optionalText(z.string().max(100, 'Company must be less than 100 characters')),

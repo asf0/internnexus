@@ -1,3 +1,5 @@
+import { isJobGoneStatus } from '@/lib/utils';
+
 export type JobDetailView = { description_html: string; description_truncated?: boolean };
 
 function isJobDetailView(value: unknown): value is JobDetailView {
@@ -14,7 +16,7 @@ export async function fetchJobDetail(
   signal?: AbortSignal
 ): Promise<JobDetailView | null> {
   const response = await fetch(`/api/jobs/${id}`, { cache: 'no-store', signal });
-  if (response.status >= 400 && response.status < 500) return null;
+  if (isJobGoneStatus(response.status)) return null;
   if (!response.ok) throw new Error(`Unable to load job details (${response.status})`);
   const payload: unknown = await response.json();
   if (!isJobDetailView(payload)) throw new Error('Invalid job detail response');

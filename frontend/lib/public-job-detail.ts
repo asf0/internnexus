@@ -1,48 +1,54 @@
 import 'server-only';
 
+import { cache } from 'react';
 import { BACKEND_URL } from './config';
+import { getClientForwardHeaders } from './client-forward-headers';
 import { JobDetailSchema } from './schemas';
 import { fetchRelatedJobs } from './api';
-import { isUuid } from './utils';
+import { isJobGoneStatus, isUuid } from './utils';
 import type { JobDetail } from './types/job';
 
-const JOB_DETAIL_REVALIDATE_SECONDS = 30 * 60;
-const BACKEND_ERROR_RETRY_DELAY_MS = 250;
+/** About 2.5 s in total, to ride out a short backend restart. */
+const BACKEND_ERROR_RETRY_DELAYS_MS = [250, 750, 1500];
 
 /**
- * Fetches the anonymous public representation of one job. This intentionally
- * has no request-specific inputs, which makes its Data Cache entry safe to
- * share between visitors.
+ * Fetches the anonymous public representation of one job, once per request:
+ * `generateMetadata` and the page share the call through `cache()`.
+ *
+ * Deliberately no-store. Next's fetch cache replaces a stored 200 only with
+ * another 200, so once a job was deactivated (410) its page kept rendering the
+ * old entry forever, and the on-disk cache has no size limit. The backend
+ * already caches this response for five minutes.
  */
-export async function fetchPublicJobDetail(jobId: string): Promise<JobDetail | null> {
-  // Malformed IDs can never exist; skip the backend (and its cache entry).
+export const fetchPublicJobDetail = cache(async (jobId: string): Promise<JobDetail | null> => {
+  // Malformed IDs can never exist; skip the backend.
   if (!isUuid(jobId)) return null;
 
-  const load = async (): Promise<Response> =>
-    fetch(`${BACKEND_URL}/jobs/${jobId}`, {
-      next: {
-        revalidate: JOB_DETAIL_REVALIDATE_SECONDS,
-        tags: [`job:${jobId}`],
-      },
-    });
+  const load = (headers?: Record<string, string>): Promise<Response> =>
+    fetch(`${BACKEND_URL}/jobs/${jobId}`, { cache: 'no-store', ...(headers && { headers }) });
 
-  let response = await load();
-
-  // A backend 5xx is usually a transient deploy/restart, not a content
-  // verdict. One quick retry keeps the render from surfacing an error shell
+  // A 5xx or a refused connection is usually a transient deploy/restart, not a
+  // content verdict. Retrying keeps the render from surfacing an error shell
   // that crawlers record as a soft 404.
-  if (response.status >= 500) {
-    await new Promise((resolve) => setTimeout(resolve, BACKEND_ERROR_RETRY_DELAY_MS));
-    response = await load();
+  let response: Response | null = null;
+  for (const delay of BACKEND_ERROR_RETRY_DELAYS_MS) {
+    response = await load().catch(() => null);
+    if (response && response.status < 500) break;
+    response = null;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  response ??= await load();
+
+  if (response.status === 429) {
+    // Calls without a visitor address share one rate-limit bucket per job. When
+    // a busy posting empties it, spend the visitor's own allowance instead.
+    response = await load(await getClientForwardHeaders());
   }
 
-  // Invalid and unavailable job URLs should continue to render as 404s. Do
-  // not cache failure responses: an admin/pipeline change may make the job
-  // available before the next request.
-  if (response.status >= 400 && response.status < 500) return null;
+  if (isJobGoneStatus(response.status)) return null;
   if (!response.ok) throw new Error(`Unable to load job details (${response.status})`);
 
   return JobDetailSchema.parse(await response.json());
-}
+});
 
 export { fetchRelatedJobs };

@@ -20,14 +20,11 @@ interface JobPageProps {
   params: Promise<{ id: string }>;
 }
 
-// This deduplicates the metadata and page fetch during a single render. The
-// tagged fetch beneath it retains successful public responses across requests.
-const getJob = cache(fetchPublicJobDetail);
 const getRelated = cache(fetchRelatedJobs);
 
 export async function generateMetadata({ params }: JobPageProps): Promise<Metadata> {
   const { id } = await params;
-  const job = await getJob(id);
+  const job = await fetchPublicJobDetail(id);
   if (!job) {
     return {
       title: 'Job not found',
@@ -74,7 +71,7 @@ export async function generateMetadata({ params }: JobPageProps): Promise<Metada
 export default async function JobDetailPage({ params }: Readonly<JobPageProps>) {
   const { id } = await params;
   const nonce = (await headers()).get('x-nonce') ?? undefined;
-  const job = await getJob(id);
+  const job = await fetchPublicJobDetail(id);
 
   if (!job) {
     notFound();

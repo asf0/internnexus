@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, ChevronDown } from 'lucide-react';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   SelectEmpty,
   SelectFooter,
@@ -14,6 +14,9 @@ import {
   selectDoneButtonClass,
   useSelectPopover,
 } from '@/components/ui/SelectPopover';
+
+/** Rendered rows; past this the list asks the visitor to type instead. */
+const MAX_ROWS = 100;
 
 interface MultiSelectProps {
   readonly options: string[];
@@ -39,6 +42,7 @@ export default function MultiSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+  const hintId = useId();
   const ref = useSelectPopover({
     isOpen,
     onOpenChange: setIsOpen,
@@ -48,20 +52,36 @@ export default function MultiSelect({
 
   const getLabel = (option: string) => labelMap?.[option] || option;
 
-  const filteredOptions = useMemo(() => {
-    const matching = options.filter((option) =>
-      getLabel(option).toLowerCase().includes(search.toLowerCase())
-    );
+  // Sorted apart from the filter below: with ~9,000 companies the sort is too
+  // slow to repeat for every keystroke and toggle.
+  const sortedOptions = useMemo(() => {
+    const label = (option: string) => labelMap?.[option] || option;
+    return [...options].sort((a, b) => label(a).localeCompare(label(b)));
+  }, [options, labelMap]);
 
-    return matching.sort((a, b) => {
-      const aSelected = selected.includes(a);
-      const bSelected = selected.includes(b);
-      if (aSelected !== bSelected) {
-        return aSelected ? -1 : 1;
-      }
-      return getLabel(a).localeCompare(getLabel(b));
-    });
-  }, [options, search, selected]);
+  const { rows, matchCount } = useMemo(() => {
+    const query = search.toLowerCase();
+    const matching = sortedOptions.filter((option) =>
+      (labelMap?.[option] || option).toLowerCase().includes(query)
+    );
+    const selectedSet = new Set(selected);
+    const checked = matching.filter((option) => selectedSet.has(option));
+    const unchecked = matching.filter((option) => !selectedSet.has(option));
+    // Selected rows always render, so they can be removed; the rest fill up.
+    return {
+      rows: [...checked, ...unchecked.slice(0, Math.max(0, MAX_ROWS - checked.length))],
+      matchCount: matching.length,
+    };
+  }, [sortedOptions, labelMap, search, selected]);
+  const isTruncated = rows.length < matchCount;
+
+  // A deselected row can fall outside the cap and unmount. If the keyboard was
+  // on it, continue from the search field instead of losing the focus.
+  const toggledRowRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (toggledRowRef.current?.isConnected === false) searchInputRef.current?.focus();
+    toggledRowRef.current = null;
+  }, [rows]);
 
   const selectedPreview = selected.slice(0, 2);
   const hiddenSelectedCount = Math.max(0, selected.length - selectedPreview.length);
@@ -118,18 +138,23 @@ export default function MultiSelect({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onClick={(e) => e.stopPropagation()}
+              aria-describedby={isTruncated ? hintId : undefined}
             />
           </div>
           <SelectList id={listboxId} className="max-h-52" role="menu" aria-label={placeholder}>
-            {filteredOptions.length === 0 ? (
+            {rows.length === 0 ? (
               <SelectEmpty>{loading ? 'Loading...' : 'No results found'}</SelectEmpty>
             ) : (
-              filteredOptions.map((option) => (
+              rows.map((option) => (
                 <SelectOption
                   key={option}
                   selected={selected.includes(option)}
                   selectionMode="multiple"
-                  onClick={() => toggleOption(option)}
+                  onClick={(e) => {
+                    // detail is 0 for a key press, so a tap never opens the keyboard.
+                    toggledRowRef.current = e.detail === 0 ? e.currentTarget : null;
+                    toggleOption(option);
+                  }}
                 >
                   <span>{getLabel(option)}</span>
                   {selected.includes(option) && <Check size={16} className="text-accent" />}
@@ -137,6 +162,15 @@ export default function MultiSelect({
               ))
             )}
           </SelectList>
+          {/* Outside the menu, which may only contain menu items. */}
+          <p id={hintId} role="status" className="text-foreground-muted px-3 text-xs">
+            {isTruncated && (
+              <span className="block py-2">
+                Showing {rows.length} of {matchCount.toLocaleString('en-US')}. Keep typing to narrow
+                the list.
+              </span>
+            )}
+          </p>
           <SelectFooter>
             <button
               type="button"
