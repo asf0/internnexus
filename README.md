@@ -324,8 +324,9 @@ CPU, memory, PostgreSQL WAL/buffer, and log-retention defaults are documented
 in `.env.example`. The shipped memory-conscious production profile uses a 2 GiB
 database container cap with `shared_buffers=512MB`, `work_mem=8MB`, and
 `maintenance_work_mem=128MB`; `effective_cache_size=2GB` is only a query-planner
-estimate, not an allocation. Apply these values to the protected host
-`/opt/internjobs/production.env` during the next deployment. Measure database
+estimate, not an allocation. Set these values in
+`/srv/internnexus/.env` on the server and redeploy; when raising
+`POSTGRES_SHARED_BUFFERS`, raise `DB_MEMORY_LIMIT` with it. Measure database
 latency, cache-hit ratio, and `docker stats` before raising them.
 
 The services remain intentionally separate: PgBouncer has negligible steady-state

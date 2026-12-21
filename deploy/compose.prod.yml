@@ -133,7 +133,7 @@ services:
     stop_grace_period: 2m
     # pgvector HNSW builds with parallel workers need more than Docker's 64 MB.
     shm_size: ${DB_SHM_SIZE:-512mb}
-    mem_limit: 2g
+    mem_limit: ${DB_MEMORY_LIMIT:-2g}
     cpus: ${DB_CPU_LIMIT:-2.0}
     logging: *logging
 
@@ -173,7 +173,7 @@ services:
       retries: 5
       start_period: 30s
       start_interval: 2s
-    mem_limit: 64m
+    mem_limit: ${PGBOUNCER_MEMORY_LIMIT:-64m}
     cpus: ${PGBOUNCER_CPU_LIMIT:-0.5}
     logging: *logging
 
@@ -220,7 +220,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    mem_limit: 512m
+    mem_limit: ${BACKEND_MEMORY_LIMIT:-512m}
     cpus: ${BACKEND_CPU_LIMIT:-1.0}
 
   backend:
@@ -259,13 +259,15 @@ services:
       pgbouncer:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      # /ready queries the database through pgbouncer; /health does not. A bad
+      # role, password or pool must fail `up --wait` so the deploy rolls back.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/ready"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
       start_interval: 2s
-    mem_limit: 512m
+    mem_limit: ${BACKEND_MEMORY_LIMIT:-512m}
     cpus: ${BACKEND_CPU_LIMIT:-1.0}
 
   mcp:
@@ -294,13 +296,19 @@ services:
       pgbouncer:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8001/health"]
+      # Like the backend's. Images built before /ready existed answer 404: fall
+      # back to /health there, or a rollback to one of them would never pass.
+      test:
+        - CMD-SHELL
+        - >-
+          code=$$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8001/ready);
+          [ "$$code" = 200 ] || { [ "$$code" = 404 ] && curl -fsS http://localhost:8001/health; }
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
       start_interval: 2s
-    mem_limit: 384m
+    mem_limit: ${MCP_MEMORY_LIMIT:-384m}
     cpus: ${MCP_CPU_LIMIT:-0.75}
 
   frontend:
@@ -317,7 +325,8 @@ services:
       default:
     environment:
       HOSTNAME: 0.0.0.0
-      # Size V8's heap from the container limit, not host RAM.
+      # Size V8's heap from the container limit, not host RAM. Fixed: keep
+      # FRONTEND_MEMORY_LIMIT well above it (512m by default).
       NODE_OPTIONS: --max-old-space-size=384
       # BACKEND_URL and NEXT_PUBLIC_* are also baked in at image build time
       # (Next.js rewrites and client bundles); keep these in step with ci.yml.
@@ -341,7 +350,7 @@ services:
       retries: 3
       start_period: 60s
       start_interval: 2s
-    mem_limit: 512m
+    mem_limit: ${FRONTEND_MEMORY_LIMIT:-512m}
     cpus: ${FRONTEND_CPU_LIMIT:-1.0}
 
   # Job ingestion. Not started by `up` (profile); run on demand with

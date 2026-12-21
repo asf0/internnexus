@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,6 +8,7 @@ from uuid import uuid4
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from sqlalchemy.exc import MissingGreenlet
+from starlette.testclient import TestClient
 
 from app import mcp_server
 from app.mcp_server import _error_category, _job_detail_dict, _search_result_dict, mcp, tracked_tool
@@ -366,3 +368,43 @@ def test_next_page_stops_at_the_deepest_page_search_serves():
     small = _search_result_dict(JobListResponse(items=[], total=120, page=2, page_size=page_size))
     assert (small["has_more"], small["next_page"]) == (True, 3)
     assert _search_result_dict(JobListResponse(items=[], total=120, page=3, page_size=page_size))["next_page"] is None
+
+
+def _get_ready(client_host: str):
+    app = mcp_server.mcp.streamable_http_app()
+    return TestClient(app, client=(client_host, 50000)).get("/ready")
+
+
+class _FakeEngine:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.connects = 0
+
+    @asynccontextmanager
+    async def connect(self):
+        self.connects += 1
+        if self.error:
+            raise self.error
+        yield SimpleNamespace(execute=AsyncMock())
+
+
+def test_ready_reports_a_working_database(monkeypatch):
+    engine = _FakeEngine()
+    monkeypatch.setattr(mcp_server.db_runtime, "async_engine", engine, raising=False)
+    assert _get_ready("127.0.0.1").status_code == 200
+    assert engine.connects == 1
+
+
+def test_ready_fails_without_leaking_details_when_the_database_is_down(monkeypatch):
+    engine = _FakeEngine(OSError("password authentication failed for internnexus_app"))
+    monkeypatch.setattr(mcp_server.db_runtime, "async_engine", engine, raising=False)
+    response = _get_ready("127.0.0.1")
+    assert response.status_code == 503
+    assert "internnexus_app" not in response.text
+
+
+def test_ready_is_hidden_from_other_hosts_and_never_opens_a_connection(monkeypatch):
+    engine = _FakeEngine()
+    monkeypatch.setattr(mcp_server.db_runtime, "async_engine", engine, raising=False)
+    assert _get_ready("172.18.0.5").status_code == 404
+    assert engine.connects == 0

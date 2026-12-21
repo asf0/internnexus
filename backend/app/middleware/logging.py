@@ -15,7 +15,7 @@ from app.infra.rate_limiter import get_real_client_ip
 
 logger = logging.getLogger("internnexus.access")
 
-EXCLUDED_PATHS = {"/health", "/docs", "/redoc", "/openapi.json"}
+EXCLUDED_PATHS = {"/health", "/ready", "/docs", "/redoc", "/openapi.json"}
 
 
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
