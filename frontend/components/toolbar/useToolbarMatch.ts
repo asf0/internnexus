@@ -26,7 +26,8 @@ export function useToolbarMatch() {
   const [facets, setFacets] = useState<MatchFacetsResponse | null>(null);
   const [isLoadingFacets, setIsLoadingFacets] = useState(false);
 
-  const isFetchingFacets = useRef(false);
+  // Only the newest facet request may update the state.
+  const latestFacetRequest = useRef(0);
   const lastFetchedFiltersRef = useRef<string | null>(null);
 
   const openResumeParam = searchParams.get('open_resume') === '1';
@@ -50,7 +51,9 @@ export function useToolbarMatch() {
     isMatched: boolean
   ) => {
     if (!isMatched || !sessionId) {
+      latestFacetRequest.current += 1;
       setFacets(null);
+      setIsLoadingFacets(false);
       lastFetchedFiltersRef.current = null;
       return;
     }
@@ -67,9 +70,8 @@ export function useToolbarMatch() {
     });
 
     if (lastFetchedFiltersRef.current === filterKey) return;
-    if (isFetchingFacets.current) return;
 
-    isFetchingFacets.current = true;
+    const request = ++latestFacetRequest.current;
     lastFetchedFiltersRef.current = filterKey;
     setIsLoadingFacets(true);
     try {
@@ -82,12 +84,13 @@ export function useToolbarMatch() {
         work_mode: debouncedFilters.workModes.join('|'),
         posted_within: debouncedFilters.postedWithin,
       });
-      setFacets(data);
+      if (request === latestFacetRequest.current) setFacets(data);
     } catch {
+      if (request !== latestFacetRequest.current) return;
+      setFacets(null);
       lastFetchedFiltersRef.current = null;
     } finally {
-      setIsLoadingFacets(false);
-      isFetchingFacets.current = false;
+      if (request === latestFacetRequest.current) setIsLoadingFacets(false);
     }
   };
 

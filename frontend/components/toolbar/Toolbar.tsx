@@ -79,6 +79,7 @@ export default function Toolbar({
   } = useToolbarFilters();
 
   const {
+    sessionId,
     showResume,
     setShowResume,
     matchResult,
@@ -93,7 +94,7 @@ export default function Toolbar({
 
   useEffect(() => {
     loadFacets(debouncedFilters, isMatched);
-  }, [isMatched, debouncedFilters]);
+  }, [isMatched, debouncedFilters, sessionId]);
 
   // The desktop job detail pane sticks below this toolbar, whose height
   // changes with the filter panel and active filters: publish it.
