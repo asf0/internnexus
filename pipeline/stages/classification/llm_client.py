@@ -227,7 +227,7 @@ class ClassificationClient:
         """Whether the endpoint still answers a harmless job; a 403 to it means bad credentials."""
         system_prompt, user_prompt = _build_classification_prompts(*_CHECK_JOB)
         try:
-            await self._request_text(
+            text = await self._request_text(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 request_label=_CHECK_LABEL,
@@ -235,7 +235,7 @@ class ClassificationClient:
             )
         except Exception:  # noqa: BLE001  # no usable answer, whatever the reason
             return False
-        return True
+        return text is not None
 
     async def _classify_openai_compatible(self, title: str, description: str) -> tuple[str | None, str, str]:
         system_prompt, user_prompt = _build_classification_prompts(title, description)
