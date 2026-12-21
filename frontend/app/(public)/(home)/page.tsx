@@ -9,12 +9,22 @@ import { auth } from '@/auth';
 import { headers } from 'next/headers';
 import { toSafeJsonLd } from '@/lib/security/jsonld';
 import { loadHomeState } from '@/lib/home-state.server';
+import { BackendError } from '@/lib/api.server';
 import { getBackendToken } from '@/lib/auth.server';
+import { sessionExpiredUrl } from '@/lib/session-expired';
 import { redirect } from 'next/navigation';
 import { normalizeSearchParams, parsePageParam, sanitizeSavedOnly } from '@/lib/search-params';
 
 interface HomePageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+function toQueryString(params: Record<string, string | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value) query.set(key, value);
+  }
+  return query.toString();
 }
 
 export async function generateMetadata({
@@ -30,10 +40,17 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
   const savedOnly = sanitizeSavedOnly(params.saved_only);
   const isMatched = params.matched === 'true';
   const session = await auth();
+
+  // Saved jobs need an account. The sign-in URL carries no saved_only itself,
+  // so neither redirect below can loop, whatever the backend answers.
+  const signInUrl = `/?auth=required&callbackUrl=${encodeURIComponent(`/?${toQueryString(params)}`)}`;
+  if (savedOnly && !session?.user) redirect(signInUrl);
+  const expiredReturnTo = savedOnly ? signInUrl : '/';
+
   const tokenResult = session?.user ? await getBackendToken() : null;
   const backendToken = tokenResult?.ok ? tokenResult.token : undefined;
   const [homeState, data, locations, categories] = await Promise.all([
-    session?.user ? loadHomeState() : Promise.resolve(null),
+    session?.user ? loadHomeState(expiredReturnTo) : Promise.resolve(null),
     isMatched
       ? Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 })
       : fetchJobs(
@@ -49,7 +66,13 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
             saved_only: savedOnly,
           },
           backendToken
-        ),
+        ).catch((error: unknown) => {
+          // The backend revoked or no longer accepts this session.
+          if (savedOnly && error instanceof BackendError && error.status === 401) {
+            redirect(sessionExpiredUrl(expiredReturnTo));
+          }
+          throw error;
+        }),
     fetchLocations(
       {
         search: params.search,
@@ -72,12 +95,7 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
   const totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
 
   if (data.total > 0 && currentPage > totalPages) {
-    const normalizedParams = new URLSearchParams();
-    for (const [key, value] of Object.entries(params)) {
-      if (value) normalizedParams.set(key, value);
-    }
-    normalizedParams.set('page', totalPages.toString());
-    redirect(`/?${normalizedParams.toString()}`);
+    redirect(`/?${toQueryString({ ...params, page: totalPages.toString() })}`);
   }
 
   // WebSite + Organization only on the clean homepage, never on filtered variants.

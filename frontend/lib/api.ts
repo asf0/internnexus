@@ -2,6 +2,7 @@ import { z } from 'zod';
 import 'server-only';
 import { BACKEND_URL } from './config';
 import { getClientForwardHeaders } from './client-forward-headers';
+import { BackendError } from './api.server';
 import { createOptionalAuthHeaders } from './http';
 import {
   JobDetailSchema,
@@ -43,7 +44,7 @@ export async function fetchJobs(
     headers: await visitorHeaders(backendToken),
   });
   if (!response.ok) {
-    throw new Error(`Unable to load jobs (${response.status})`);
+    throw new BackendError(response.status, `Unable to load jobs (${response.status})`);
   }
   return JobListResponseSchema.parse(await response.json());
 }

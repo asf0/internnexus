@@ -11,14 +11,14 @@ const EMPTY_HOME_STATE: HomeState = { unread_count: 0, saved_job_ids: [], applie
 /**
  * Homepage bootstrap for a signed-in user: unread count, saved ids and applied
  * ids in one request. A revoked backend session (401) clears the stale
- * sign-in instead of showing it.
+ * sign-in instead of showing it, then opens `returnTo`.
  */
-export const loadHomeState = cache(async (): Promise<HomeState> => {
+export const loadHomeState = cache(async (returnTo = '/'): Promise<HomeState> => {
   try {
     return await backendFetch('/users/me/home-state', { cache: 'no-store' }, HomeStateSchema);
   } catch (error) {
     if (error instanceof BackendError && error.status === 401) {
-      redirect(sessionExpiredUrl('/'));
+      redirect(sessionExpiredUrl(returnTo));
     }
     return EMPTY_HOME_STATE;
   }
