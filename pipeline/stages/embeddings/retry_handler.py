@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from internnexus_core.embedding import MAX_RETRY_AFTER_SECONDS
 from pipeline.infra.async_retry import RetryPolicy, delay_for_attempt
 from pipeline.stages.embeddings.batch_records import RetryItem, classify_failures
 from pipeline.stages.embeddings.batch_embedder import (
@@ -38,7 +39,8 @@ def _provider_retry_after(retry_queue: list[tuple[UUID, str, str, int]]) -> floa
         match = re.search(r"Retry-After:\s*(\d+(?:\.\d+)?)", message, re.IGNORECASE)
         if match:
             delays.append(float(match.group(1)))
-    return max(delays) if delays else None
+    # A provider may ask for hours; the step (and the run) would sleep that long.
+    return min(max(delays), MAX_RETRY_AFTER_SECONDS) if delays else None
 
 
 def _retry_delay(

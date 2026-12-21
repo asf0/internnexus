@@ -122,3 +122,9 @@ async def test_auth_error_during_retries_stops_instead_of_logging_jobs(monkeypat
             batch_size=1,
         )
     assert exhausted == []
+
+
+@pytest.mark.parametrize(("retry_after", "delay"), [("7", 7.0), ("86400", 60.0)])
+def test_retry_after_is_honoured_up_to_a_ceiling(retry_after, delay):
+    queue = [(uuid4(), "rate_limit", f"rate limited. Retry-After: {retry_after}", 0)]
+    assert retry_handler._retry_delay(queue, 1, lambda: 0.0) == delay
