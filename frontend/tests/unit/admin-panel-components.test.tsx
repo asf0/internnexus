@@ -121,7 +121,10 @@ describe('HealthStrip', () => {
 });
 
 describe('RunPipelineModal', () => {
-  beforeEach(() => triggerPipelineRun.mockReset());
+  // Braces: vitest would call a returned mock as this hook's teardown.
+  beforeEach(() => {
+    triggerPipelineRun.mockReset();
+  });
 
   it('queues a full run with the chosen options', async () => {
     triggerPipelineRun.mockResolvedValue({ data: { id: 'cmd-1' } });
@@ -140,6 +143,18 @@ describe('RunPipelineModal', () => {
       test_mode: false,
       limit: 50,
     });
+  });
+
+  it('recovers when the request itself fails', async () => {
+    triggerPipelineRun.mockRejectedValue(new Error('network down'));
+    const onQueued = vi.fn();
+    render(<RunPipelineModal isOpen onClose={vi.fn()} onQueued={onQueued} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Queue run' }));
+
+    expect(await screen.findByText(/could not be queued/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Queue run' })).toBeEnabled();
+    expect(onQueued).not.toHaveBeenCalled();
   });
 
   it('rejects a limit that is not a positive whole number', () => {

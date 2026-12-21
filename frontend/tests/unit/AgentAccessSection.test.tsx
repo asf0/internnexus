@@ -70,4 +70,28 @@ describe('AgentAccessSection', () => {
     await waitFor(() => expect(mocks.revokeMCPApiKey).toHaveBeenCalledWith('key-1'));
     expect(screen.queryByText('inx_mcp_preview…')).not.toBeInTheDocument();
   });
+
+  it('recovers when creating a key fails on the network', async () => {
+    const user = userEvent.setup();
+    mocks.createMCPApiKey.mockRejectedValue(new Error('network down'));
+    render(<AgentAccessSection initialKeys={[]} mcpEndpoint="https://mcp.example.com/mcp" />);
+
+    await user.click(screen.getByRole('button', { name: /create key/i }));
+
+    expect(await screen.findByText(/failed to create key/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /create key/i })).toBeEnabled();
+  });
+
+  it('reports a revocation that fails on the network', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(window, 'confirm', { configurable: true, value: () => true });
+    mocks.revokeMCPApiKey.mockRejectedValue(new Error('network down'));
+    render(
+      <AgentAccessSection initialKeys={[activeKey]} mcpEndpoint="https://mcp.example.com/mcp" />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Revoke Codex' }));
+
+    expect(await screen.findByText(/failed to revoke key/i)).toBeInTheDocument();
+  });
 });

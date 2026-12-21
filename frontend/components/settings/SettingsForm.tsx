@@ -108,37 +108,41 @@ export default function SettingsForm({
       return;
     }
 
-    const profileResult = await updateUserProfile(profileValidation.data);
-
-    if (profileResult.unauthorized) {
-      // The backend revoked this session; clear it and prompt to sign in again.
-      setIsLeaving(true);
-      try {
-        await signOut({ redirectTo: '/?auth=required' });
-      } finally {
-        setIsSaving(false);
-      }
-      return;
-    }
-
-    if (!profileResult.success) {
-      setMessage({ type: 'error', text: profileResult.error || 'Failed to save profile changes' });
-      setIsSaving(false);
-      return;
-    }
-
-    setSavedProfileSnapshot(JSON.stringify(profilePayload));
-
-    // Keep the toolbar identity current.
     try {
-      await updateSession({ name: profileResult.name });
-    } catch (err) {
-      console.error('Failed to refresh session after profile update', err);
-    }
+      const profileResult = await updateUserProfile(profileValidation.data);
 
-    setMessage({ type: 'success', text: 'All changes saved successfully!' });
-    router.refresh();
-    setIsSaving(false);
+      if (profileResult.unauthorized) {
+        // The backend revoked this session; clear it and prompt to sign in again.
+        setIsLeaving(true);
+        await signOut({ redirectTo: '/?auth=required' });
+        return;
+      }
+
+      if (!profileResult.success) {
+        setMessage({
+          type: 'error',
+          text: profileResult.error || 'Failed to save profile changes',
+        });
+        return;
+      }
+
+      setSavedProfileSnapshot(JSON.stringify(profilePayload));
+
+      // Keep the toolbar identity current.
+      try {
+        await updateSession({ name: profileResult.name });
+      } catch (err) {
+        console.error('Failed to refresh session after profile update', err);
+      }
+
+      setMessage({ type: 'success', text: 'All changes saved successfully!' });
+      router.refresh();
+    } catch {
+      setIsLeaving(false);
+      setMessage({ type: 'error', text: 'Failed to save profile changes. Please try again.' });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handlePersonalChange = (field: string, value: string) => {

@@ -24,15 +24,24 @@ export function DangerZone() {
     setDeleteConfirmText('');
   };
 
+  const showFailure = (message: string) => {
+    setIsDeleting(false);
+    setError(message);
+    setShowDeleteModal(false);
+    setDeleteConfirmText('');
+  };
+
   const handleDeleteAccount = async () => {
     setIsDeleting(true);
     setError(null);
-    const result = await deleteAccount();
-    if (!result.success) {
-      setIsDeleting(false);
-      setError(result.error || 'Failed to delete account');
-      setShowDeleteModal(false);
-      setDeleteConfirmText('');
+    try {
+      const result = await deleteAccount();
+      if (!result.success) {
+        showFailure(result.error || 'Failed to delete account');
+        return;
+      }
+    } catch {
+      showFailure('Failed to delete account. Please try again.');
       return;
     }
     // A full load, not a client navigation: nothing from the old session (the

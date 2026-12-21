@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ProfileExtras from '@/components/profile/ProfileExtras';
 
+const offline = vi.hoisted(() => () => vi.fn().mockRejectedValue(new Error('network down')));
 vi.mock('@/app/actions/user', () => ({
-  deleteUserResume: vi.fn(),
-  markAllNotificationsRead: vi.fn(),
-  markNotificationRead: vi.fn(),
+  deleteUserResume: offline(),
+  markAllNotificationsRead: offline(),
+  markNotificationRead: offline(),
+  deleteNotification: offline(),
+  clearAllNotifications: offline(),
   uploadUserResume: vi.fn(),
 }));
 
@@ -86,5 +89,30 @@ describe('ProfileExtras', () => {
       'href',
       '/?saved_only=1'
     );
+  });
+
+  it.each([
+    ['Remove Resume', /failed to delete resume/i],
+    ['Mark all as read', /failed to mark all notifications/i],
+    ['Mark as read', /failed to mark notification/i],
+    ['Delete', /failed to delete notification/i],
+    ['Clear all', /failed to clear notifications/i],
+  ])('reports a network failure of "%s"', async (name, expected) => {
+    render(
+      <ProfileExtras
+        initialResume={{ id: 'r', file_name: 'cv.pdf', status: 'ready' } as never}
+        initialNotifications={[
+          { id: 'n', type: 'x', payload: {}, is_read: false, created_at: '', read_at: null },
+        ]}
+        initialSavedJobs={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name }));
+    // "Clear all" asks first; its confirmation button has the same name.
+    if (name === 'Clear all') fireEvent.click(screen.getAllByRole('button', { name })[1]);
+
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove Resume' })).toBeEnabled();
   });
 });

@@ -107,54 +107,74 @@ export default function ProfileExtras({
   const onResumeDelete = async () => {
     setBusy(true);
     setMessage('');
-    const result = await deleteUserResume();
-    if (!result.success) {
-      setMessage(result.error || 'Failed to delete resume.');
+    try {
+      const result = await deleteUserResume();
+      if (!result.success) {
+        setMessage(result.error || 'Failed to delete resume.');
+        return;
+      }
+      setResume(null);
+      setMessage('Resume removed.');
+    } catch {
+      setMessage('Failed to delete resume. Please try again.');
+    } finally {
       setBusy(false);
-      return;
     }
-    setResume(null);
-    setMessage('Resume removed.');
-    setBusy(false);
   };
 
   const onReadNotification = async (id: string) => {
-    const result = await markNotificationRead(id);
-    if (!result.success) {
-      setMessage(result.error || 'Failed to mark notification.');
-      return;
+    try {
+      const result = await markNotificationRead(id);
+      if (!result.success) {
+        setMessage(result.error || 'Failed to mark notification.');
+        return;
+      }
+      setNotifications((prev) =>
+        prev.map((row) => (row.id === id ? { ...row, is_read: true } : row))
+      );
+    } catch {
+      setMessage('Failed to mark notification. Please try again.');
     }
-    setNotifications((prev) =>
-      prev.map((row) => (row.id === id ? { ...row, is_read: true } : row))
-    );
   };
 
   const onReadAll = async () => {
-    const result = await markAllNotificationsRead();
-    if (!result.success) {
-      setMessage(result.error || 'Failed to mark all notifications.');
-      return;
+    try {
+      const result = await markAllNotificationsRead();
+      if (!result.success) {
+        setMessage(result.error || 'Failed to mark all notifications.');
+        return;
+      }
+      setNotifications((prev) => prev.map((row) => ({ ...row, is_read: true })));
+    } catch {
+      setMessage('Failed to mark all notifications. Please try again.');
     }
-    setNotifications((prev) => prev.map((row) => ({ ...row, is_read: true })));
   };
 
   const onDeleteNotification = async (id: string) => {
-    const result = await deleteNotification(id);
-    if (!result.success) {
-      setMessage(result.error || 'Failed to delete notification.');
-      return;
+    try {
+      const result = await deleteNotification(id);
+      if (!result.success) {
+        setMessage(result.error || 'Failed to delete notification.');
+        return;
+      }
+      setNotifications((prev) => prev.filter((row) => row.id !== id));
+    } catch {
+      setMessage('Failed to delete notification. Please try again.');
     }
-    setNotifications((prev) => prev.filter((row) => row.id !== id));
   };
 
   const onClearAll = async () => {
     setShowClearAllConfirm(false);
-    const result = await clearAllNotifications();
-    if (!result.success) {
-      setMessage(result.error || 'Failed to clear notifications.');
-      return;
+    try {
+      const result = await clearAllNotifications();
+      if (!result.success) {
+        setMessage(result.error || 'Failed to clear notifications.');
+        return;
+      }
+      setNotifications([]);
+    } catch {
+      setMessage('Failed to clear notifications. Please try again.');
     }
-    setNotifications([]);
   };
 
   return (

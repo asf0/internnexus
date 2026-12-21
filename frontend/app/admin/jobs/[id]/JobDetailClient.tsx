@@ -117,61 +117,81 @@ export default function JobDetailClient({ jobId, initialJob }: JobDetailClientPr
       return;
     }
     setIsSaving(true);
-    const result = await updateJob(jobId, {
-      title: form.title.trim(),
-      company: form.company.trim(),
-      location: form.location,
-      job_category: form.job_category.trim() || null,
-      job_type: form.job_type || null,
-      work_mode: form.work_mode || null,
-    });
-    if (result.data) {
-      setJob(result.data);
-      setForm(toEditable(result.data));
-      // So the router cache (restored on Back/Forward) holds the saved job.
-      router.refresh();
-      message.success('Changes saved');
-    } else {
-      message.error(result.error || 'Failed to save changes');
+    try {
+      const result = await updateJob(jobId, {
+        title: form.title.trim(),
+        company: form.company.trim(),
+        location: form.location,
+        job_category: form.job_category.trim() || null,
+        job_type: form.job_type || null,
+        work_mode: form.work_mode || null,
+      });
+      if (result.data) {
+        setJob(result.data);
+        setForm(toEditable(result.data));
+        // So the router cache (restored on Back/Forward) holds the saved job.
+        router.refresh();
+        message.success('Changes saved');
+      } else {
+        message.error(result.error || 'Failed to save changes');
+      }
+    } catch {
+      message.error('Failed to save changes. Please try again.');
+    } finally {
+      setIsSaving(false);
     }
-    setIsSaving(false);
   };
 
   const handleDeactivate = async () => {
     setIsTogglingStatus(true);
-    const result = await deactivateJob(jobId);
-    if (result.success) {
-      setJob((prev) => (prev ? { ...prev, is_active: false } : prev));
-      router.refresh();
-      message.success('Job deactivated. It is hidden from the site.');
-    } else {
-      message.error(result.error || 'Failed to deactivate job');
+    try {
+      const result = await deactivateJob(jobId);
+      if (result.success) {
+        setJob((prev) => (prev ? { ...prev, is_active: false } : prev));
+        router.refresh();
+        message.success('Job deactivated. It is hidden from the site.');
+      } else {
+        message.error(result.error || 'Failed to deactivate job');
+      }
+    } catch {
+      message.error('Failed to deactivate job. Please try again.');
+    } finally {
+      setIsTogglingStatus(false);
     }
-    setIsTogglingStatus(false);
   };
 
   const handleReactivate = async () => {
     setIsTogglingStatus(true);
-    const result = await updateJob(jobId, { is_active: true });
-    if (result.data) {
-      setJob(result.data);
-      router.refresh();
-      message.success('Job reactivated. It is visible on the site again.');
-    } else {
-      message.error(result.error || 'Failed to reactivate job');
+    try {
+      const result = await updateJob(jobId, { is_active: true });
+      if (result.data) {
+        setJob(result.data);
+        router.refresh();
+        message.success('Job reactivated. It is visible on the site again.');
+      } else {
+        message.error(result.error || 'Failed to reactivate job');
+      }
+    } catch {
+      message.error('Failed to reactivate job. Please try again.');
+    } finally {
+      setIsTogglingStatus(false);
     }
-    setIsTogglingStatus(false);
   };
 
   const handleHardDelete = async () => {
     setIsHardDeleting(true);
-    const result = await hardDeleteJob(jobId);
-    if (result.success) {
-      message.success('Job deleted permanently');
-      // Replace, so Back can't return to the deleted job.
-      router.replace('/admin/jobs');
-    } else {
-      message.error(result.error || 'Failed to delete job');
+    try {
+      const result = await hardDeleteJob(jobId);
+      if (result.success) {
+        message.success('Job deleted permanently');
+        // Replace, so Back can't return to the deleted job.
+        router.replace('/admin/jobs');
+      } else {
+        message.error(result.error || 'Failed to delete job');
+        setIsHardDeleting(false);
+      }
+    } catch {
+      message.error('Failed to delete job. Please try again.');
       setIsHardDeleting(false);
     }
   };
