@@ -78,10 +78,10 @@ jobs:
                       packages/internnexus-core/uv.lock
 
             - name: Sync dependencies
-              run: cd backend && uv sync --frozen --group dev
+              run: cd backend && uv sync --locked --group dev
 
             - name: Type check (Pyright)
-              run: cd backend && uv run pyright --project pyproject.toml
+              run: cd backend && uv run --frozen pyright --project pyproject.toml
 
             - name: Audit locked Python dependencies
               run: |
@@ -89,16 +89,16 @@ jobs:
                     sh -c 'cd backend && uv audit --frozen --preview-features audit-command'
 
             - name: Lint (ruff)
-              run: cd backend && uv run ruff check app tests
+              run: cd backend && uv run --frozen ruff check app tests
 
             - name: Run unit tests
-              run: cd backend && uv run pytest tests/unit -q --tb=short --cov=app --cov-report=term-missing
+              run: cd backend && uv run --frozen pytest tests/unit -q --tb=short --cov=app --cov-report=term-missing
 
             - name: Run integration, E2E, and property tests
-              run: cd backend && uv run pytest tests/integration tests/e2e tests/property -q --tb=short
+              run: cd backend && uv run --frozen pytest tests/integration tests/e2e tests/property -q --tb=short
 
             - name: Validate imports
-              run: cd backend && uv run pytest tests/test_import_chains.py -q
+              run: cd backend && uv run --frozen pytest tests/test_import_chains.py -q
 
     pipeline:
         name: Pipeline Checks
@@ -150,10 +150,10 @@ jobs:
                       packages/internnexus-core/uv.lock
 
             - name: Sync dependencies
-              run: cd pipeline && uv sync --frozen --group dev
+              run: cd pipeline && uv sync --locked --group dev
 
             - name: Type check (Pyright)
-              run: cd pipeline && uv run pyright --project pyproject.toml
+              run: cd pipeline && uv run --frozen pyright --project pyproject.toml
 
             - name: Audit locked Python dependencies
               run: |
@@ -161,25 +161,25 @@ jobs:
                     sh -c 'cd pipeline && uv audit --frozen --preview-features audit-command'
 
             - name: Migrate integration database
-              run: cd backend && uv sync --frozen --no-dev && uv run alembic -c alembic.ini upgrade head
+              run: cd backend && uv sync --locked --no-dev && uv run --frozen alembic -c alembic.ini upgrade head
 
             - name: Lint (ruff)
-              run: cd pipeline && uv run ruff check .
+              run: cd pipeline && uv run --frozen ruff check .
 
             - name: Run unit tests
-              run: cd pipeline && uv run pytest tests/unit -q --tb=short --cov=pipeline --cov-report=term-missing
+              run: cd pipeline && uv run --frozen pytest tests/unit -q --tb=short --cov=pipeline --cov-report=term-missing
 
             - name: Run integration tests
-              run: cd pipeline && uv run pytest tests/integration -q --tb=short
+              run: cd pipeline && uv run --frozen pytest tests/integration -q --tb=short
 
             - name: Validate imports
-              run: cd pipeline && uv run pytest tests/test_import_chains.py -q
+              run: cd pipeline && uv run --frozen pytest tests/test_import_chains.py -q
 
             - name: Validate CLI entry points
               run: |
                   cd pipeline
-                  uv run internnexus-pipeline --help
-                  uv run internnexus-consolidate-categories --help
+                  uv run --frozen internnexus-pipeline --help
+                  uv run --frozen internnexus-consolidate-categories --help
 
     core:
         name: Shared Core Checks
@@ -196,7 +196,10 @@ jobs:
                   cache-dependency-glob: packages/internnexus-core/uv.lock
 
             - name: Sync dependencies
-              run: cd packages/internnexus-core && uv sync --frozen --group dev
+              run: cd packages/internnexus-core && uv sync --locked --group dev
+
+            - name: Check the root lockfile is current
+              run: uv lock --check
 
             - name: Audit locked Python dependencies
               run: |
@@ -204,13 +207,13 @@ jobs:
                     sh -c 'cd packages/internnexus-core && uv audit --frozen --preview-features audit-command'
 
             - name: Type check (Pyright)
-              run: cd packages/internnexus-core && uv run pyright --project pyproject.toml
+              run: cd packages/internnexus-core && uv run --frozen pyright --project pyproject.toml
 
             - name: Lint
-              run: cd packages/internnexus-core && uv run ruff check .
+              run: cd packages/internnexus-core && uv run --frozen ruff check .
 
             - name: Test
-              run: cd packages/internnexus-core && uv run pytest -q --tb=short
+              run: cd packages/internnexus-core && uv run --frozen pytest -q --tb=short
 
     frontend:
         name: Frontend Checks
@@ -430,6 +433,7 @@ jobs:
             group: deploy-production
             cancel-in-progress: false
         permissions:
+            actions: read
             contents: read
             packages: read
         steps:
@@ -446,6 +450,25 @@ jobs:
                   else
                     echo "current=false" >> "$GITHUB_OUTPUT"
                     echo "::notice::Skipping deploy: ${GITHUB_SHA} is no longer the head of main (${head_sha})."
+                  fi
+
+            # The server keeps its own copy of the compose file and the deploy only
+            # changes image tags, so an edited file has no effect until it is copied.
+            # Compared with the last successful main run, not just the previous push:
+            # that push's own deploy may have failed or been superseded.
+            - name: Warn when the production compose file changed
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  BEFORE_SHA: ${{ github.event.before }}
+              run: |
+                  blob() {
+                    gh api "repos/${GITHUB_REPOSITORY}/contents/deploy/compose.prod.yml?ref=$1" --jq .sha 2>/dev/null || echo "unknown-$1"
+                  }
+                  base="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                    --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null)" || base=""
+                  base="${base:-$BEFORE_SHA}"
+                  if [ "$(blob "$base")" != "$(blob "$GITHUB_SHA")" ]; then
+                    echo "::warning file=deploy/compose.prod.yml::deploy/compose.prod.yml changed since the last successful deploy (${base}), or could not be compared. The deploy does not update the server: copy it to /srv/internnexus/compose.yml by hand (see AGENTS.md, CI/CD Awareness)."
                   fi
 
             - name: Deploy to VPS
