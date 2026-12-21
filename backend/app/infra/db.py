@@ -50,8 +50,9 @@ _heavy_query_slots = asyncio.Semaphore(MAX_CONCURRENT_HEAVY_QUERIES)
 HEAVY_QUERY_TIMEOUT_SECONDS = 45
 _QUERY_CANCELED = "57014"
 
-# Below MAX_CONCURRENT_HEAVY_QUERIES, so no single client can hold every slot. A
-# filtered page load needs two: the listing and its location facet.
+# Below MAX_CONCURRENT_HEAVY_QUERIES, so no single address can hold every slot
+# (somebody with two addresses, such as IPv4 and IPv6, still can). A filtered
+# page load needs two: the listing and its location facet.
 MAX_HEAVY_REQUESTS_PER_CLIENT = 2
 _client_turns: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 

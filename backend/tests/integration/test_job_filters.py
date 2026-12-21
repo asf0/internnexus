@@ -387,3 +387,35 @@ async def test_one_visitor_cannot_take_every_slot(client, real_sessions, monkeyp
         release.set()
         responses = await asyncio.gather(*requests)
     assert {response.status_code for response in responses} == {200}
+
+
+async def test_one_visitor_cannot_take_every_slot_through_the_facet(client, real_sessions, monkeypatch) -> None:
+    from app.api import jobs as jobs_api
+    from app.services.jobs.location import LocationService
+
+    monkeypatch.setattr(jobs_api, "visitor_key", lambda request: request.headers.get("x-test-visitor"))
+    running, release = 0, asyncio.Event()
+
+    async def blocked(self, _stmt):
+        nonlocal running
+        running += 1
+        await release.wait()
+        return []
+
+    monkeypatch.setattr(LocationService, "get_location_hierarchy_from_filtered_jobs", blocked)
+
+    def facet(term: str, visitor: str) -> asyncio.Task:
+        path = f"/jobs/filters/locations?search={term}"
+        return asyncio.create_task(client.get(path, headers={"x-test-visitor": visitor}))
+
+    requests = [facet(f"mine{index}", "a") for index in range(4)]
+    await asyncio.sleep(0.05)
+    try:
+        assert running == 2
+        requests.append(facet("theirs", "b"))
+        await asyncio.sleep(0.05)
+        assert running == 3
+    finally:
+        release.set()
+        responses = await asyncio.gather(*requests)
+    assert {response.status_code for response in responses} == {200}

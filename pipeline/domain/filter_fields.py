@@ -18,7 +18,7 @@ from pipeline.domain.schemas import JobType, WorkMode
 # adapters import it. A word match ("_" separates words here): as a substring
 # "intern" also hits "International", "Internal" and "Internist". The backend's
 # filter (_INTERN_TITLE_REGEX in backend/app/services/jobs/search.py) looks for
-# the same words.
+# the same words, but counts "_" as a letter and so misses "intern_2027".
 INTERN_RE = re.compile(r"(?<![^\W_])interns?(?:hips?)?(?![^\W_])", re.IGNORECASE)
 
 #: Dutch and German titles in which a bare "intern" means "internal", not a
