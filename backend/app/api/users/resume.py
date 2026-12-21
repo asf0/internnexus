@@ -29,6 +29,7 @@ from app.services.users.resume import (
     map_resume_schema_commit_error,
     normalize_resume_text,
     read_resume_upload,
+    resume_processing_slot,
     resume_rejection,
 )
 from app.infra.commit import commit_or_500, rollback_or_500
@@ -109,18 +110,14 @@ async def upload_resume_metadata(
         )
 
     try:
-        file_content = await read_resume_upload(file)
-    except ResumeProcessingError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    file_hash = hashlib.sha256(file_content).hexdigest()
-
-    try:
-        resume_text = await extract_resume_text(filename, file_content)
+        with resume_processing_slot(user_id):
+            file_content = await read_resume_upload(file)
+            resume_text = await extract_resume_text(filename, file_content)
     except ResumeProcessingError as exc:
         logger.info("Resume upload rejected for user %s: %s", user_id, exc)
         raise resume_rejection(exc) from exc
 
+    file_hash = hashlib.sha256(file_content).hexdigest()
     normalized_text = normalize_resume_text(resume_text)
     if not normalized_text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resume text is empty")
@@ -152,6 +149,18 @@ async def upload_resume_metadata(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Embedding service returned an empty vector",
+        )
+
+    # The account can be deleted while the file is parsed and embedded. The lock
+    # keeps it from being deleted between this check and the commit.
+    active_user = await db.scalar(
+        select(User.id).where(User.id == user_id, User.is_deleted.is_(False)).with_for_update()
+    )
+    if active_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account has been deleted",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     try:

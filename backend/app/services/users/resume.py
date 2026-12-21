@@ -6,7 +6,10 @@ import hashlib
 import logging
 import multiprocessing
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from queue import Empty
+from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastapi import HTTPException, UploadFile
@@ -37,6 +40,10 @@ _MAX_CONCURRENT_PDF_PARSES = 1
 _PDF_SLOT_WAIT_SECONDS = 20.0
 _PDF_PARSER_BUSY = "The server is busy processing other resumes. Please try again in a moment."
 _pdf_slots: asyncio.Semaphore | None = None
+_RESUME_IN_PROGRESS = "Your previous resume is still being processed. Please try again in a moment."
+_users_processing: set[UUID] = set()
+# Strong references: the event loop keeps only weak ones to running tasks.
+_worker_cleanups: set[asyncio.Task[None]] = set()
 MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024
 _CANNOT_DECRYPT_EMPTY_RESUME_TEXT = "Cannot decrypt empty resume text"
 _FAILED_TO_DECRYPT_STORED_RESUME_TEXT = "Failed to decrypt stored resume text"
@@ -91,10 +98,36 @@ class ResumeParserBusyError(ResumeProcessingError):
         super().__init__(_PDF_PARSER_BUSY)
 
 
+class ResumeInProgressError(ResumeProcessingError):
+    """This user already has a resume being read and parsed."""
+
+    def __init__(self) -> None:
+        super().__init__(_RESUME_IN_PROGRESS)
+
+
+@contextmanager
+def resume_processing_slot(user_id: UUID) -> Iterator[None]:
+    """Allow one resume per user at a time through reading and parsing.
+
+    Parsing has a single slot for the whole server; without this, one user
+    sending several files could keep it from everyone else. Enter it before
+    reading the upload into memory, so a refused file never is.
+    """
+    if user_id in _users_processing:
+        raise ResumeInProgressError
+    _users_processing.add(user_id)
+    try:
+        yield
+    finally:
+        _users_processing.discard(user_id)
+
+
 def resume_rejection(error: ResumeProcessingError) -> HTTPException:
     """The HTTP error for a resume that could not be processed, with a user-safe message."""
     if isinstance(error, ResumeParserBusyError):
         return HTTPException(status_code=503, detail=_PDF_PARSER_BUSY, headers={"Retry-After": "20"})
+    if isinstance(error, ResumeInProgressError):
+        return HTTPException(status_code=429, detail=_RESUME_IN_PROGRESS, headers={"Retry-After": "10"})
     return HTTPException(status_code=400, detail=resume_processing_client_message(error))
 
 
@@ -229,9 +262,12 @@ async def _run_pdf_worker(file_content: bytes) -> str:
     context = multiprocessing.get_context("spawn")
     result_queue = context.Queue(maxsize=1)
     process = context.Process(target=_pdf_parse_worker, args=(file_content, result_queue))
-    process.start()
+    # start() writes the whole file to the child's pipe and so blocks until the
+    # new interpreter reads it; in a thread, that no longer stalls the event loop.
+    starting = asyncio.create_task(asyncio.to_thread(process.start))
 
     try:
+        await asyncio.shield(starting)
         try:
             status, payload = await asyncio.to_thread(
                 result_queue.get, True, _PDF_PARSE_TIMEOUT_SECONDS
@@ -246,10 +282,21 @@ async def _run_pdf_worker(file_content: bytes) -> str:
             return str(payload)
         raise ResumeProcessingError(str(payload))
     finally:
-        if process.is_alive():
-            await asyncio.to_thread(_terminate_worker, process)
-        result_queue.close()
-        result_queue.join_thread()
+        # Its own task: a request cancelled again while cleaning up must still
+        # not leave the child running.
+        cleanup = asyncio.create_task(_stop_pdf_worker(starting, process, result_queue))
+        _worker_cleanups.add(cleanup)
+        cleanup.add_done_callback(_worker_cleanups.discard)
+        await asyncio.shield(cleanup)
+
+
+async def _stop_pdf_worker(starting: asyncio.Task[None], process, result_queue) -> None:
+    """End the child, waiting first for a start that is still under way in its thread."""
+    await asyncio.wait({starting})
+    if process.is_alive():
+        await asyncio.to_thread(_terminate_worker, process)
+    result_queue.close()
+    result_queue.join_thread()
 
 
 async def extract_resume_text(file_name: str, file_content: bytes) -> str:

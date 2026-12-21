@@ -417,3 +417,115 @@ def test_busy_parser_is_a_retryable_503_not_a_bad_file() -> None:
     bad_file = resume_rejection(ResumeProcessingError("Could not extract text from PDF. pypdf parser failed"))
     assert bad_file.status_code == 400
     assert "pypdf" not in bad_file.detail
+
+
+def test_only_one_resume_per_user_is_processed_at_a_time() -> None:
+    from uuid import uuid4
+
+    from app.services.users.resume import ResumeInProgressError, resume_processing_slot, resume_rejection
+
+    user, other = uuid4(), uuid4()
+    with resume_processing_slot(user):
+        with pytest.raises(ResumeInProgressError) as refused:
+            with resume_processing_slot(user):
+                pass
+        with resume_processing_slot(other):
+            pass
+        # The refused attempt must not have released the running one's slot.
+        with pytest.raises(ResumeInProgressError):
+            with resume_processing_slot(user):
+                pass
+
+    response = resume_rejection(refused.value)
+    assert (response.status_code, response.headers) == (429, {"Retry-After": "10"})
+
+    with pytest.raises(ValueError):
+        with resume_processing_slot(user):
+            raise ValueError
+    with resume_processing_slot(user):
+        pass
+
+
+class _FakeWorker:
+    """A stand-in for the child process whose start takes as long as the test wants."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.may_start = threading.Event()
+        self.started_in: object = None
+        self.alive = False
+        self.terminated = False
+
+    def start(self) -> None:
+        import threading
+
+        self.started_in = threading.current_thread()
+        assert self.may_start.wait(5)
+        self.alive = True
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.alive = False
+
+    def join(self, _timeout: float | None = None) -> None:
+        pass
+
+
+@pytest.fixture
+def fake_worker(monkeypatch: pytest.MonkeyPatch) -> _FakeWorker:
+    import queue
+
+    worker = _FakeWorker()
+
+    class _Queue(queue.Queue):
+        def close(self) -> None:
+            pass
+
+        def join_thread(self) -> None:
+            pass
+
+    context = SimpleNamespace(Queue=lambda maxsize: _Queue(maxsize), Process=lambda target, args: worker)
+    monkeypatch.setattr(resume_service.multiprocessing, "get_context", lambda _method: context)
+    return worker
+
+
+async def test_starting_the_parser_does_not_block_the_event_loop(fake_worker: _FakeWorker) -> None:
+    import asyncio
+    import threading
+
+    parse = asyncio.create_task(resume_service._run_pdf_worker(b"%PDF"))
+    await asyncio.sleep(0.05)  # only returns if start() is not running on the loop
+    assert fake_worker.started_in is not None
+    assert fake_worker.started_in is not threading.main_thread()
+
+    fake_worker.may_start.set()
+    parse.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await parse
+
+
+@pytest.mark.parametrize("cancellations", [1, 2])
+async def test_a_request_cancelled_while_the_parser_starts_leaves_no_process(
+    fake_worker: _FakeWorker, cancellations: int
+) -> None:
+    import asyncio
+
+    parse = asyncio.create_task(resume_service._run_pdf_worker(b"%PDF"))
+    await asyncio.sleep(0.05)
+    for _ in range(cancellations):
+        parse.cancel()
+        await asyncio.sleep(0.01)
+    assert not fake_worker.terminated
+
+    fake_worker.may_start.set()
+    with pytest.raises(asyncio.CancelledError):
+        await parse
+    for _ in range(100):
+        if fake_worker.terminated:
+            break
+        await asyncio.sleep(0.01)
+    assert fake_worker.terminated and not fake_worker.alive
