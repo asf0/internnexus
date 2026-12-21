@@ -154,9 +154,7 @@ async def cleanup_locations(
 
         # Same scope as the raw normalization above. Ingest derives these fields
         # for every row it writes, so only rows from before that need filling.
-        filled = await fill_filter_fields(active_session, since=raw_update_since, batch_size=chunk_size, limit=limit)
-        if filled:
-            logger.info(f"Filled job type or work mode from the title or location of {filled} jobs")
+        await fill_filter_fields(active_session, since=raw_update_since, limit=limit)
 
         return await _process_production_mode_chunked(
             active_session,

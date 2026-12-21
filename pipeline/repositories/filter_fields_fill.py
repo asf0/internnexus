@@ -22,22 +22,29 @@ from pipeline.repositories.db_retry import with_db_retry
 
 logger = logging.getLogger(__name__)
 
+# Rows examined per transaction. Both columns are in an index, so a filled row
+# writes to every index of the table, the embedding (HNSW) and search (GIN) ones
+# included. Small transactions keep row locks short beside ingest and searches.
+FILL_BATCH_SIZE = 1000
+_PROGRESS_EVERY_BATCHES = 50
+
 
 async def fill_filter_fields(
-    session: AsyncSession, *, since: datetime | None, batch_size: int, limit: int | None = None
+    session: AsyncSession, *, since: datetime | None, batch_size: int = FILL_BATCH_SIZE, limit: int | None = None, dry_run: bool = False
 ) -> int:
     """Fill both columns on active jobs seen since ``since`` (every active job if None).
 
     Walks the table by id and commits each batch, so an interrupted run keeps
     what it did; running it again only re-reads those rows. ``limit`` caps the
-    rows examined. Returns the number of rows updated.
+    rows examined. ``dry_run`` only reads. Returns the number of rows updated
+    (or that would be).
     """
     last_id: UUID | None = None
     examined = updated = batches = 0
     while limit is None or examined < limit:
         size = batch_size if limit is None else min(batch_size, limit - examined)
         ids, changed_ids = await with_db_retry(
-            partial(_fill_batch, session, since=since, after=last_id, size=size), rollback=session.rollback
+            partial(_fill_batch, session, since=since, after=last_id, size=size, dry_run=dry_run), rollback=session.rollback
         )
         if not ids:
             break
@@ -45,17 +52,20 @@ async def fill_filter_fields(
         examined += len(ids)
         updated += len(changed_ids)
         batches += 1
-        if changed_ids:
+        if changed_ids and not dry_run:
             await invalidate_job_detail_cache(changed_ids)
-        if batches % 20 == 0:
-            logger.info("Job type and work mode: examined %d jobs, updated %d (up to id %s)", examined, updated, last_id)
+        if batches % _PROGRESS_EVERY_BATCHES == 0:
+            logger.info("Job type and work mode: %d jobs examined, %d to fill so far", examined, updated)
+    logger.info(
+        "Job type and work mode: %s %d of %d active jobs", "would update" if dry_run else "updated", updated, examined
+    )
     return updated
 
 
 async def _fill_batch(
-    session: AsyncSession, *, since: datetime | None, after: UUID | None, size: int
+    session: AsyncSession, *, since: datetime | None, after: UUID | None, size: int, dry_run: bool
 ) -> tuple[list[UUID], list[UUID]]:
-    """Process one page of ids; return (ids read, ids updated)."""
+    """Process one page of ids; return (ids read, ids updated or, in a dry run, to update)."""
     stmt = select(Job.id, Job.source, Job.title, Job.location, Job.job_type, Job.work_mode).where(
         Job.is_active.is_(True)
     )
@@ -87,7 +97,7 @@ async def _fill_batch(
                 }
             )
 
-    if updates:
+    if updates and not dry_run:
         table = cast(Table, Job.__table__)
         await session.execute(
             update(table)

@@ -12,6 +12,11 @@ from pipeline.domain.filter_fields import job_type_from_title, work_mode_from_te
     [
         ("Software Engineer Intern", "full_time", "internship"),
         ("Summer Internships 2027", None, "internship"),
+        # Dutch and German "intern" is "internal": what the source says goes first.
+        ("Intern Accountmanager", "full_time", "full_time"),
+        ("Vertriebsmitarbeiter intern (m/w/d)", "part_time", "part_time"),
+        ("Intern Accountmanager", None, "internship"),
+        ("Praktikant / Intern Mitarbeiter", "full_time", "internship"),
         ("International Sales Manager", None, None),
         ("Internal Tools Engineer", "full_time", "full_time"),
         ("Nurse (Full-Time)", None, "full_time"),
@@ -49,6 +54,14 @@ def test_work_mode_from_text(title, location, stored, expected) -> None:
 
 def test_rules_are_stable_when_applied_to_their_own_result() -> None:
     """Ingest and cleanup both apply them; neither may undo the other."""
-    for title in ("Data Intern (Full-time)", "Nurse Full/Part Time", "Clerk"):
+    for title in ("Data Intern (Full-time)", "Intern Accountmanager", "Nurse Full/Part Time", "Clerk"):
         first = job_type_from_title(title, None)
         assert job_type_from_title(title, first) == first
+
+
+def test_the_adapters_and_the_stored_columns_share_one_intern_rule() -> None:
+    from pipeline.stages.ingest.sources import utils
+
+    for title in ("Data Intern", "Intern Accountmanager", "Accountant", "Summer Internships", "intern_2027"):
+        for field, stored in (("Full-time", "full_time"), (None, None)):
+            assert utils.resolve_job_type(title, field) == job_type_from_title(title, stored), title

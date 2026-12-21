@@ -146,11 +146,20 @@ an admin took it down: `jobs.admin_hidden_at` is set by the admin panel, cleared
 only there, and keeps the job inactive however often it is listed.
 
 `job_type` and `work_mode` follow the rules in `domain/filter_fields.py`: an
-intern title always means `internship`; otherwise the title and location only
+intern title means `internship`, except where Dutch or German "intern" means
+"internal" and the source sent a type; otherwise the title and location only
 fill a value the source did not send. Ingest applies them to every row it
 writes, so cleanup finds work only in rows stored by an older release. Fill
-those once with `internnexus-pipeline --step cleanup --all`; it commits per
-batch, and running it again after an interruption is safe.
+those once, in a quiet period (no ingest running, few visitors):
+
+1. `internnexus-pipeline --step cleanup --all --dry-run` logs how many rows it
+   would update. It reads every active job and writes nothing.
+2. `internnexus-pipeline --step cleanup --all` updates them (and re-parses all
+   locations). Every updated row writes to all indexes of `jobs`, the embedding
+   and search ones included, so it is much slower than the dry run. It commits
+   every 1000 rows examined, and running it again after an interruption is safe.
+3. `VACUUM (ANALYZE) jobs;` as the owner. Until then the filters' index-only
+   scans still have to visit the table for the pages that changed.
 
 Inactive jobs are never deleted by the pipeline; retention is a separate,
 explicit decision.

@@ -18,6 +18,7 @@ from pipeline.stages.classification import (
 )
 from pipeline.stages.cleanup import cleanup_locations
 from pipeline.infra.db import AsyncSessionLocal
+from pipeline.repositories.filter_fields_fill import fill_filter_fields
 from pipeline.stages.embeddings import generate_embeddings
 from pipeline.stages.ingest import IngestResult, fetch_and_ingest, mark_stale_jobs_inactive
 from pipeline.infra.settings import get_settings
@@ -292,6 +293,10 @@ class StepsMixin(_Base):
 
         if self.dry_run:
             logger.info("[DRY RUN] Would normalize locations for jobs")
+            if self.process_all:
+                # Read-only. How much a one-time full fill would write.
+                async with AsyncSessionLocal() as session:
+                    await fill_filter_fields(session, since=None, limit=limit, dry_run=True)
             return 0
 
         # Bound the raw normalization UPDATEs to rows seen since the last

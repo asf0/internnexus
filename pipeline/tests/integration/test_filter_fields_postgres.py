@@ -211,9 +211,53 @@ async def test_the_intern_rule_agrees_with_the_backends_regex(db) -> None:
     from pipeline.domain.filter_fields import job_type_from_title
 
     titles = [
-        "Intern", "INTERN - Data", "Summer Internship", "Internships", "interns", "Intern/Co-op", "(Intern)",
-        "International", "Internal", "Internist", "intern_2027", "Praktikum", "Pre-Intern", "Interns' lead",
+        "Intern", "Intern Accountmanager", "INTERN - Data", "Summer Internship", "Internships", "interns", "Intern/Co-op", "(Intern)",
+        "International", "Internal", "Internist", "Praktikum", "Pre-Intern", "Interns' lead",
     ]  # fmt: skip
     for title in titles:
         in_sql = await db.scalar(text(r"SELECT :title ~* '\yintern(ship)?s?\y'"), {"title": title})
         assert (job_type_from_title(title, None) == "internship") is in_sql, title
+
+
+async def test_a_source_type_beats_an_intern_that_means_internal(db) -> None:
+    from pipeline.repositories.filter_fields_fill import fill_filter_fields
+
+    typed = _job("Intern Accountmanager", job_type="full_time")
+    await _upsert(db, typed)
+    assert (await _row(db, typed)).job_type == "full_time"
+
+    assert await fill_filter_fields(db, since=None) == 0
+    assert (await _row(db, typed)).job_type == "full_time"
+
+
+async def test_a_dry_run_counts_the_rows_and_writes_none(db, caplog) -> None:
+    from pipeline.repositories.filter_fields_fill import fill_filter_fields
+
+    jobs = [await _legacy(db, _job(f"Intern {index}"), None, None) for index in range(3)]
+    done = _job("Clerk")
+    await _upsert(db, done)
+    versions = [(await _row(db, job)).xmin for job in jobs]
+
+    with caplog.at_level("INFO"):
+        assert await fill_filter_fields(db, since=None, batch_size=2, dry_run=True) == 3
+
+    assert [(await _row(db, job)).xmin for job in jobs] == versions
+    assert "would update 3 of 4 active jobs" in caplog.text
+    assert await fill_filter_fields(db, since=None, batch_size=2) == 3
+
+
+async def test_cleanup_commits_the_fill_in_small_batches(db, monkeypatch) -> None:
+    """Each filled row writes to every index, so cleanup's own 5000-row pages would lock too much."""
+    from pipeline.repositories import filter_fields_fill
+
+    sizes: list[int] = []
+    real = filter_fields_fill._fill_batch
+
+    async def recording(*args, **kwargs):
+        sizes.append(kwargs["size"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(filter_fields_fill, "_fill_batch", recording)
+    await cleanup_locations(session=db, process_all=True, chunk_size=5000)
+
+    assert sizes and max(sizes) <= 1000

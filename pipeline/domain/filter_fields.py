@@ -14,8 +14,23 @@ import re
 
 from pipeline.domain.schemas import JobType, WorkMode
 
-# Same words as _INTERN_TITLE_REGEX in backend/app/services/jobs/search.py.
-_INTERN_RE = re.compile(r"\bintern(ship)?s?\b", re.IGNORECASE)
+# The one definition of "the title says intern" in the pipeline; the source
+# adapters import it. A word match ("_" separates words here): as a substring
+# "intern" also hits "International", "Internal" and "Internist". The backend's
+# filter (_INTERN_TITLE_REGEX in backend/app/services/jobs/search.py) looks for
+# the same words.
+INTERN_RE = re.compile(r"(?<![^\W_])interns?(?:hips?)?(?![^\W_])", re.IGNORECASE)
+
+#: Dutch and German titles in which a bare "intern" means "internal", not a
+#: trainee: "Intern Accountmanager", "Vertriebsmitarbeiter intern". Only clear
+#: job nouns of those languages count, and never beside a trainee word. Written
+#: so PostgreSQL (``~*``) reads it the same way.
+INTERNAL_ROLE_TITLE_PATTERN = (
+    r"^(?!.*(internship|praktik|stage|stagiair|student))"
+    r".*(medewerk(st)?er|mitarbeiter|begeleider|accountmanager|verkoper|adviseur|sachbearbeiter)(in|innen|s)?(?![a-z])"
+)
+_INTERNAL_ROLE_TITLE_RE = re.compile(INTERNAL_ROLE_TITLE_PATTERN, re.IGNORECASE)
+
 # "full-time", "Full Time", "full/part-time". Tighter than the backend's
 # '%full%time%', which also accepts "Full Stack Engineer (Part-time)".
 _FULL_TIME_RE = re.compile(r"\bfull[\W_]*(?:(?:or|and)?[\W_]*part[\W_]*)?time", re.IGNORECASE)
@@ -25,12 +40,24 @@ _PART_TIME_RE = re.compile(r"\bpart[\W_]*(?:(?:or|and)?[\W_]*full[\W_]*)?time", 
 _REMOTE_RE = re.compile(r"remote(?!\s+(?:sensing|control)\b)", re.IGNORECASE)
 
 
-def job_type_from_title(title: str, stored: JobType | None) -> JobType | None:
-    """An intern title wins over any stored type; the rest only fills a missing one."""
-    if _INTERN_RE.search(title):
+def apply_intern_title(title: str, stored: JobType | None) -> JobType | None:
+    """``stored``, unless the title says the job is an internship.
+
+    An intern title wins, because ATSs commonly label internships "Full-time".
+    Titles about internships ("Internship Program Manager") count too, as they
+    do in the backend's filter. Where "intern" means "internal"
+    (``INTERNAL_ROLE_TITLE_PATTERN``) it only fills a missing type.
+    """
+    if INTERN_RE.search(title) and (stored is None or not _INTERNAL_ROLE_TITLE_RE.search(title)):
         return "internship"
-    if stored is not None:
-        return stored
+    return stored
+
+
+def job_type_from_title(title: str, stored: JobType | None) -> JobType | None:
+    """``apply_intern_title``, then the rest of the title if the type is still missing."""
+    job_type = apply_intern_title(title, stored)
+    if job_type is not None:
+        return job_type
     if _FULL_TIME_RE.search(title):
         return "full_time"
     if _PART_TIME_RE.search(title):

@@ -1499,3 +1499,25 @@ def test_pipeline_yaml_sets_the_failed_board_ratio():
     from pipeline.infra.pipeline_config import get_config
 
     assert get_config().sync.max_failed_board_ratio == 0.9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("process_all", [True, False])
+async def test_cleanup_dry_run_counts_the_fill_only_for_a_full_pass(monkeypatch, process_all):
+    from pipeline.runtime.orchestrator import steps
+
+    calls = []
+
+    async def _fill(_session, **kwargs):
+        calls.append(kwargs)
+        return 7
+
+    async def _must_not_run(**_kwargs):
+        raise AssertionError("a dry run must not clean up")
+
+    monkeypatch.setattr(steps, "fill_filter_fields", _fill)
+    monkeypatch.setattr(steps, "cleanup_locations", _must_not_run)
+    runner = PipelineRunner(dry_run=True, process_all=process_all)
+
+    assert await runner.step_cleanup(None, limit=5) == 0
+    assert calls == ([{"since": None, "limit": 5, "dry_run": True}] if process_all else [])
