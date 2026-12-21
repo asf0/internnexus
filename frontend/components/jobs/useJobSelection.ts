@@ -1,14 +1,27 @@
 'use client';
 
 import { useMemo, useCallback } from 'react';
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { generateJobSlug, findJobBySlug } from '@/lib/utils';
 import type { JobSummary } from '@/lib/types/job';
 
+/**
+ * Opens or closes the detail panel as a history entry. The panel is rendered
+ * from the jobs already on the page, so this must not be a router navigation,
+ * which would render the whole home page on the server again. Next syncs
+ * pushState with useSearchParams. That sync is a transition, so the live URL,
+ * not the hook's value, is the one to build on.
+ */
+function pushSelected(slug: string | null) {
+  const params = new URLSearchParams(window.location.search);
+  if (slug) params.set('selected', slug);
+  else params.delete('selected');
+  const query = params.toString();
+  window.history.pushState(null, '', query ? `?${query}` : window.location.pathname);
+}
+
 export function useJobSelection(jobs: JobSummary[]) {
   const searchParams = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
 
   const selectedSlug = searchParams.get('selected');
 
@@ -17,22 +30,11 @@ export function useJobSelection(jobs: JobSummary[]) {
     return findJobBySlug(jobs, selectedSlug) || null;
   }, [selectedSlug, jobs]);
 
-  const handleJobClick = useCallback(
-    (job: JobSummary) => {
-      const slug = generateJobSlug(job.title, job.company, job.id);
-      const params = new URLSearchParams(searchParams.toString());
-      params.set('selected', slug);
-      router.push(`${pathname}?${params.toString()}`, { scroll: false });
-    },
-    [searchParams, router, pathname]
-  );
+  const handleJobClick = useCallback((job: JobSummary) => {
+    pushSelected(generateJobSlug(job.title, job.company, job.id));
+  }, []);
 
-  const handleClose = useCallback(() => {
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete('selected');
-    const newUrl = params.toString() ? `${pathname}?${params.toString()}` : pathname;
-    router.push(newUrl, { scroll: false });
-  }, [searchParams, router, pathname]);
+  const handleClose = useCallback(() => pushSelected(null), []);
 
   const buildPageUrl = useCallback(
     (page: number) => {
