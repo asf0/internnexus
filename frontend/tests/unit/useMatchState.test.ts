@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useMatchState } from '@/lib/hooks/useMatchState';
 import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@/lib/constants';
@@ -142,5 +142,42 @@ describe('useMatchState', () => {
     // Act & Assert
     expect(result.current.getMatchPercentage('job-1')).toBe(85);
     expect(result.current.getMatchPercentage('non-existent')).toBeUndefined();
+  });
+
+  describe('when the browser blocks storage', () => {
+    const blocked = () => {
+      throw new DOMException('Access is denied', 'SecurityError');
+    };
+
+    beforeEach(() => {
+      for (const storage of [localStorageMock, sessionStorageMock]) {
+        storage.getItem.mockImplementation(blocked);
+        storage.setItem.mockImplementation(blocked);
+        storage.removeItem.mockImplementation(blocked);
+      }
+    });
+    afterEach(() => {
+      for (const storage of [localStorageMock, sessionStorageMock]) {
+        storage.setItem.mockReset();
+        storage.removeItem.mockReset();
+      }
+    });
+
+    it('starts empty instead of crashing the page', () => {
+      const { result } = renderHook(() => useMatchState());
+
+      expect(result.current).toMatchObject({ sessionId: null, isLoading: false });
+    });
+
+    it('keeps a match for the current page view and can clear it', () => {
+      const { result } = renderHook(() => useMatchState());
+      const other = renderHook(() => useMatchState());
+
+      act(() => void result.current.saveMatches({ matches: [], session_id: 's-1' } as never));
+      expect(other.result.current.sessionId).toBe('s-1');
+
+      act(() => result.current.clearMatches());
+      expect(other.result.current.sessionId).toBeNull();
+    });
   });
 });

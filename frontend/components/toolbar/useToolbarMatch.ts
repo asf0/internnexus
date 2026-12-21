@@ -5,10 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { matchProfileResume, matchResume, fetchMatchFacets } from '@/app/actions/match';
 import { resumeSizeError } from '@/lib/resume-upload';
 import { useMatchState } from '@/lib/hooks/useMatchState';
-import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@/lib/constants';
+import { clearStoredMatch, storeMatch } from '@/lib/match-storage';
 import type { MatchResponse, MatchFacetsResponse } from '@/lib/types/job';
 
-const MATCH_STATE_UPDATED_EVENT = 'internnexus:match-state-updated';
 const MATCH_FAILED_MESSAGE = 'Unable to match your resume. Please try again.';
 
 function failedMatch(error: string): MatchResponse {
@@ -96,15 +95,9 @@ export function useToolbarMatch() {
     setMatchResult(response);
     const params = new URLSearchParams(searchParams.toString());
 
-    const resetMatchStorage = () => {
-      localStorage.removeItem(LOCAL_STORAGE_KEYS.MATCH_SCORES);
-      sessionStorage.removeItem(SESSION_STORAGE_KEYS.MATCH_SESSION);
-      window.dispatchEvent(new Event(MATCH_STATE_UPDATED_EVENT));
-    };
-
     if (response.error) {
       params.delete('matched');
-      resetMatchStorage();
+      clearStoredMatch();
       params.delete('page');
       startTransition(() => {
         router.push(`/?${params.toString()}`);
@@ -121,7 +114,7 @@ export function useToolbarMatch() {
         error: 'Matches were found but the session could not be created. Please try again.',
       });
       params.delete('matched');
-      resetMatchStorage();
+      clearStoredMatch();
       params.delete('page');
       startTransition(() => {
         router.push(`/?${params.toString()}`);
@@ -135,13 +128,11 @@ export function useToolbarMatch() {
     });
 
     if (matchIds.length > 0) {
-      localStorage.setItem(LOCAL_STORAGE_KEYS.MATCH_SCORES, JSON.stringify(scoresMap));
-      sessionStorage.setItem(SESSION_STORAGE_KEYS.MATCH_SESSION, response.session_id);
-      window.dispatchEvent(new Event(MATCH_STATE_UPDATED_EVENT));
+      storeMatch(response.session_id, scoresMap);
       params.set('matched', 'true');
     } else {
       params.delete('matched');
-      resetMatchStorage();
+      clearStoredMatch();
     }
 
     params.delete('page');
@@ -195,9 +186,7 @@ export function useToolbarMatch() {
     const params = new URLSearchParams(searchParams.toString());
     params.delete('matched');
     params.delete('page');
-    localStorage.removeItem(LOCAL_STORAGE_KEYS.MATCH_SCORES);
-    sessionStorage.removeItem(SESSION_STORAGE_KEYS.MATCH_SESSION);
-    window.dispatchEvent(new Event(MATCH_STATE_UPDATED_EVENT));
+    clearStoredMatch();
     startTransition(() => {
       router.push(`/?${params.toString()}`);
     });

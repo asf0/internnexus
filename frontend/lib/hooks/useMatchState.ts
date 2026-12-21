@@ -1,8 +1,12 @@
 import { useState, useCallback, useEffect } from 'react';
-import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@/lib/constants';
+import { LOCAL_STORAGE_KEYS } from '@/lib/constants';
+import {
+  MATCH_STATE_UPDATED_EVENT,
+  clearStoredMatch,
+  readStoredMatch,
+  storeMatch,
+} from '@/lib/match-storage';
 import type { MatchResponse } from '@/lib/types/job';
-
-const MATCH_STATE_UPDATED_EVENT = 'internnexus:match-state-updated';
 
 interface MatchState {
   sessionId: string | null;
@@ -18,21 +22,9 @@ export function useMatchState() {
   });
 
   const loadFromStorage = useCallback(() => {
-    const storedSessionId = sessionStorage.getItem(SESSION_STORAGE_KEYS.MATCH_SESSION);
-    const storedScores = localStorage.getItem(LOCAL_STORAGE_KEYS.MATCH_SCORES);
-    let scores: Record<string, number> = {};
-
-    if (storedScores) {
-      try {
-        const parsed = JSON.parse(storedScores) as Record<string, number>;
-        scores = parsed && typeof parsed === 'object' ? parsed : {};
-      } catch {
-        scores = {};
-      }
-    }
-
+    const { sessionId, scores } = readStoredMatch();
     setState({
-      sessionId: storedSessionId || null,
+      sessionId: sessionId || null,
       matchScores: new Map(Object.entries(scores)),
       isLoading: false,
     });
@@ -62,9 +54,7 @@ export function useMatchState() {
       scoresMap[match.job_id] = match.match_percentage;
     });
 
-    sessionStorage.setItem(SESSION_STORAGE_KEYS.MATCH_SESSION, response.session_id);
-    localStorage.setItem(LOCAL_STORAGE_KEYS.MATCH_SCORES, JSON.stringify(scoresMap));
-    window.dispatchEvent(new Event(MATCH_STATE_UPDATED_EVENT));
+    storeMatch(response.session_id, scoresMap);
 
     setState({
       sessionId: response.session_id,
@@ -76,9 +66,7 @@ export function useMatchState() {
   }, []);
 
   const clearMatches = useCallback(() => {
-    localStorage.removeItem(LOCAL_STORAGE_KEYS.MATCH_SCORES);
-    sessionStorage.removeItem(SESSION_STORAGE_KEYS.MATCH_SESSION);
-    window.dispatchEvent(new Event(MATCH_STATE_UPDATED_EVENT));
+    clearStoredMatch();
     setState({
       sessionId: null,
       matchScores: new Map(),
