@@ -74,6 +74,19 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("Hybrid - Berlin", ("Berlin", None, "Germany")),
         ("Berlin, Germany (Hybrid)", ("Berlin", None, "Germany")),
         ("Hybrid | London", ("London", None, "United Kingdom")),
+        # A remote segment does not hide the real places listed beside it.
+        ("San Francisco, CA; New York, NY; Remote", ("San Francisco", "California", "United States")),
+        ("London, UK | Remote", ("London", None, "United Kingdom")),
+        ("Toronto, ON, Canada; Remote", ("Toronto", "Ontario", "Canada")),
+        ("Remote - US; New York, NY", ("New York", "New York", "United States")),
+        ("Remote, US | New York, NY", ("New York", "New York", "United States")),
+        ("US Remote; London, UK", ("London", None, "United Kingdom")),
+        ("Remote; London, UK", ("London", None, "United Kingdom")),
+        ("Hybrid | London | Remote", ("London", None, "United Kingdom")),
+        ("NYC | Remote", ("New York", "New York", "United States")),
+        ("Remote; Remote - US", (None, None, None)),
+        ("Hybrid; Remote", (None, None, None)),
+        ("Anywhere; Remote", (None, None, None)),
     ],
 )
 def test_production_location(location: str, expected) -> None:

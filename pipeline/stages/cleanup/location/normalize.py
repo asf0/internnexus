@@ -50,15 +50,25 @@ def is_remote_pattern(location: str) -> bool:
     return False
 
 
+def _segments(location: str) -> list[str]:
+    """Split a multi-location string ("A, NY; B, CA") into its non-empty parts."""
+    return [segment.strip() for segment in _MULTI_LOC_DELIMITERS.split(location) if segment.strip()]
+
+
+def _names_a_place(segment: str) -> bool:
+    """Whether a segment is more than a work arrangement ("Hybrid", "Remote - US")."""
+    return segment.lower() not in _ARRANGEMENT_PART_WORDS and not is_remote_pattern(segment)
+
+
+def _has_remote_segment(location: str) -> bool:
+    """Whether one of several listed locations is remote ("London; Remote")."""
+    segments = _segments(location)
+    return len(segments) > 1 and any(is_remote_pattern(segment) for segment in segments)
+
+
 def has_multiple_remote_locations(location: str) -> bool:
-    """Check if location has multiple remote locations using pre-compiled patterns."""
-    if ";" not in location and "|" not in location:
-        return False
-
-    parts = _MULTI_LOC_DELIMITERS.split(location)
-    remote_count = sum(1 for part in parts if is_remote_pattern(part.strip()))
-
-    return remote_count > 1 or (len(parts) > 1 and is_remote_pattern(location))
+    """Whether a multi-location string is remote and names no place ("Remote; Remote - US")."""
+    return _has_remote_segment(location) and not any(_names_a_place(segment) for segment in _segments(location))
 
 
 def _build_empty_result(location: str | None) -> dict[str, Any]:
@@ -80,6 +90,9 @@ def _detect_remote(location_clean: str, location_lower: str) -> dict[str, Any] |
         return {"is_remote": True, "is_multi_location": True}
     if location_lower == "remote":
         return {"is_remote": True}
+    if _has_remote_segment(location_clean):
+        # "Remote - US; New York, NY": the place beside the remote segment is parsed.
+        return None
     if location_lower.startswith("remote") and is_remote_pattern(location_clean):
         return {"country": extract_country_from_text(location_clean), "is_remote": True}
     return None
@@ -99,16 +112,18 @@ _ARRANGEMENT_DECORATION = re.compile(
 )
 
 
-def _first_location(location: str) -> str:
+def first_location(location: str) -> str:
     """The first place of a multi-location string ("A, NY; B, CA" -> "A, NY").
 
-    Segments that only name the work arrangement ("Hybrid | London") are
-    skipped; if every segment does, the first one is returned.
+    Segments that only name the work arrangement ("Hybrid | London",
+    "Remote - US; New York, NY") are skipped; if every segment does, the first
+    one is returned.
     """
-    segments = [segment.strip() for segment in _MULTI_LOC_DELIMITERS.split(location) if segment.strip()]
-    for segment in segments:
-        if segment.lower() not in _ARRANGEMENT_PART_WORDS:
-            return segment
+    segments = _segments(location)
+    if len(segments) > 1:
+        for segment in segments:
+            if _names_a_place(segment):
+                return segment
     return segments[0] if segments else location.strip()
 
 
@@ -309,7 +324,8 @@ def normalize_location(location: str | None) -> dict[str, Any]:
     # Only the first place of a multi-location string is stored, so its
     # country must come from that place too ("NY; San Francisco, CA" is not
     # Canada).
-    location_clean = _first_location(location_clean)
+    has_remote_segment = _has_remote_segment(location_clean)
+    location_clean = first_location(location_clean)
     country = extract_country_from_text(_ARRANGEMENT_DECORATION.sub("", location_clean))
     parts, is_remote_job = _split_and_clean_parts(location_clean)
 
@@ -350,6 +366,6 @@ def normalize_location(location: str | None) -> dict[str, Any]:
         "state": state,
         "country": country,
         "all_cities": city,
-        "is_remote": is_remote_job,
-        "is_multi_location": False,
+        "is_remote": is_remote_job or has_remote_segment,
+        "is_multi_location": has_remote_segment,
     }
