@@ -11,16 +11,23 @@ from app.infra.trusted_networks import parse_trusted_networks
 
 
 def _parse_ip(value: str | None) -> str | None:
-    """Return canonical IP string, or None if value is invalid."""
+    """Return canonical IP string, or None if value is invalid.
+
+    An IPv4-mapped IPv6 address (``::ffff:1.2.3.4``, what a dual-stack socket
+    reports) is the IPv4 host it names.
+    """
     if not value:
         return None
     candidate = value.strip()
     if not candidate:
         return None
     try:
-        return str(ipaddress.ip_address(candidate))
+        address = ipaddress.ip_address(candidate)
     except ValueError:
         return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return str(address.ipv4_mapped)
+    return str(address)
 
 
 @lru_cache
@@ -80,6 +87,26 @@ def get_real_client_ip(request):
     return source_ip
 
 
+def _caller_bucket(client_ip: str) -> str:
+    """The address one caller is counted under: the /64 for IPv6, else the address.
+
+    A /64 is the smallest block a provider hands to one customer, so counting
+    single IPv6 addresses gave anyone 2**64 separate allowances.
+    """
+    address = ipaddress.ip_address(client_ip)
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network((int(address), 64), strict=False))
+    return client_ip
+
+
+def visitor_key(request) -> str | None:
+    """Who is calling, or None for our own frontend calling without a visitor."""
+    client_ip = get_real_client_ip(request)
+    if client_ip == _request_source_ip(request) and _should_trust_proxy_headers(request):
+        return None
+    return _caller_bucket(client_ip)
+
+
 def rate_limit_key(request) -> str:
     """Bucket key for one caller.
 
@@ -93,10 +120,7 @@ def rate_limit_key(request) -> str:
     would 429 page renders as soon as a crawler walked the job pages. They
     keep a bucket per path instead.
     """
-    client_ip = get_real_client_ip(request)
-    if client_ip == _request_source_ip(request) and _should_trust_proxy_headers(request):
-        return f"internal:{request.url.path}"
-    return client_ip
+    return visitor_key(request) or f"internal:{request.url.path}"
 
 
 def _build_limiter() -> Limiter:

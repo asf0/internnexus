@@ -32,17 +32,20 @@ class UserProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+_MAX_PROFILE_URL_LENGTH = 2048
+
+
 class UpdateUserRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=100)
     bio: str | None = Field(default=None, max_length=500)
-    phone: str | None = Field(default=None, pattern=r"^\+?[\d\s\-().]+$")
+    phone: str | None = Field(default=None, max_length=32, pattern=r"^\+?[\d\s\-().]+$")
     location: str | None = Field(default=None, max_length=100)
     job_title: str | None = Field(default=None, max_length=100)
     company: str | None = Field(default=None, max_length=100)
     industry: str | None = Field(default=None, max_length=50)
     skills: list[str] = Field(default_factory=list, max_length=20)
-    linkedin_url: str | None = None
-    portfolio_url: str | None = None
+    linkedin_url: str | None = Field(default=None, max_length=_MAX_PROFILE_URL_LENGTH)
+    portfolio_url: str | None = Field(default=None, max_length=_MAX_PROFILE_URL_LENGTH)
     preferred_locations: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("name", "bio", "phone", "location", "job_title", "company", "industry", mode="before")

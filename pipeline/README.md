@@ -20,7 +20,7 @@ ingest ──> delete_inactive ──> cleanup ──> embed ──> classify
 |---|---|---|
 | `ingest` | Fetch postings, record sightings, upsert changed jobs | `stages/ingest/` |
 | `delete_inactive` | Finish the snapshot bootstrap, then sweep jobs no live board lists — **guarded** | `runtime/orchestrator/sync_safety.py`, `repositories/orphan_sweep.py` |
-| `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location | `stages/cleanup/` |
+| `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location; fill `job_type` / `work_mode` from the title and location | `stages/cleanup/`, `repositories/filter_fields_fill.py` |
 | `embed` | Vector embeddings for job matching (and local classification) | `stages/embeddings/` |
 | `classify` | Confidence-gated local embedding+title classifier with LLM fallback | `stages/classification/` |
 
@@ -160,7 +160,26 @@ suspicious follows the suspicious rules. If every detail request fails the
 board fails like any failed fetch. During the bootstrap a partial board is
 treated as a failed fetch.
 
-A deactivated job is reactivated by the normal upsert when it reappears.
+A deactivated job is reactivated by the normal upsert when it reappears, unless
+an admin took it down: `jobs.admin_hidden_at` is set by the admin panel, cleared
+only there, and keeps the job inactive however often it is listed.
+
+`job_type` and `work_mode` follow the rules in `domain/filter_fields.py`: an
+intern title means `internship`, except where Dutch or German "intern" means
+"internal" and the source sent a type; otherwise the title and location only
+fill a value the source did not send. Ingest applies them to every row it
+writes, so cleanup finds work only in rows stored by an older release. Fill
+those once, in a quiet period (no ingest running, few visitors):
+
+1. `internnexus-pipeline --step cleanup --all --dry-run` logs how many rows it
+   would update. It reads every active job and writes nothing.
+2. `internnexus-pipeline --step cleanup --all` updates them (and re-parses all
+   locations). Every updated row writes to all indexes of `jobs`, the embedding
+   and search ones included, so it is much slower than the dry run. It commits
+   every 1000 rows examined, and running it again after an interruption is safe.
+3. `VACUUM (ANALYZE) jobs;` as the owner. Until then the filters' index-only
+   scans still have to visit the table for the pages that changed.
+
 Inactive jobs are never deleted by the pipeline; retention is a separate,
 explicit decision.
 
@@ -203,6 +222,7 @@ Dependencies point downward: `cli → runtime → stages → {repositories, doma
 | An environment variable | `infra/settings.py` (pydantic, reads the repo-root `.env`) |
 | A new SQL query | `repositories/` — stages should not build their own statements |
 | A category alias | `data/category_mapping.json`, not Python |
+| A job-type or work-mode rule | `domain/filter_fields.py` — used by ingest and cleanup alike, so they never undo each other |
 | A location rule | `stages/cleanup/location/data/location_constants.json` where it is data; `*_parser.py` where it is behavior |
 
 ## Two rules worth knowing

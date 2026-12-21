@@ -321,6 +321,7 @@ async def test_reactivation_and_nullable_material_field_changes(postgres_session
     apply_url = f"https://example.invalid/io-test/{uuid4()}"
     original = _job(
         apply_url,
+        title="Database I/O Engineer",  # an intern title would override job_type
         description="A job used to test reactivation and nullable fields.",
         job_type="internship",
     )
@@ -335,6 +336,7 @@ async def test_reactivation_and_nullable_material_field_changes(postgres_session
     posted_at = datetime(2026, 6, 29, tzinfo=timezone.utc)
     changed = _job(
         apply_url,
+        title=original.title,
         description=original.description_text,
         job_type="full_time",
         posted_at=posted_at,
@@ -360,6 +362,7 @@ async def test_reactivation_and_nullable_material_field_changes(postgres_session
 
     cleared = _job(
         apply_url,
+        title=original.title,
         description=original.description_text,
         job_type=None,
         posted_at=None,

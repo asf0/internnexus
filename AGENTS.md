@@ -173,7 +173,8 @@ cd frontend && pnpm run lint && pnpm test
   `pipeline/repositories/orphan_sweep.py`, which retires boards unverified for
   `sync.board_stale_days` and deactivates jobs no live board lists. The sweep
   refuses to deactivate more than `sync.max_sweep_ratio` of active jobs
-  without `--allow-large-sweep`. The pipeline never deletes jobs.
+  without `--allow-large-sweep`. The pipeline never deletes jobs. Jobs an admin
+  took down (`jobs.admin_hidden_at`) are not reactivated by ingest.
 - Prefer `docker compose` commands; `docker-compose` is compatibility-only.
 
 
@@ -303,7 +304,9 @@ APP_DB_PASSWORD=<password>
 Check right away. The `/ready` healthchecks make `--wait` fail on a wrong role or
 password, but only once the server's compose file has them. Run
 `docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
-(it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 60 s `statement_timeout` also applies to the
+(it queries the database) and confirm the site still loads. Rollback is removing those two lines. Filtered listings and
+location facets stop earlier, at `HEAVY_QUERY_TIMEOUT_SECONDS` (45 s, `backend/app/infra/db.py`).
+The 60 s `statement_timeout` also applies to the
 one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the
 owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
 

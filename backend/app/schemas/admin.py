@@ -48,6 +48,7 @@ class AdminJobResponse(BaseModel):
     work_mode: str | None = None
     posted_at: datetime | None = None
     is_active: bool
+    admin_hidden_at: datetime | None = None
     click_count: int = 0
     created_at: datetime | None = None
 

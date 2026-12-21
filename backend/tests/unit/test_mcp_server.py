@@ -370,6 +370,48 @@ def test_next_page_stops_at_the_deepest_page_search_serves():
     assert _search_result_dict(JobListResponse(items=[], total=120, page=3, page_size=page_size))["next_page"] is None
 
 
+async def test_identical_searches_are_answered_from_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.infra.cache import InMemoryCacheService
+    from app.schemas.jobs import JobListResponse
+    from app.services.jobs.search import JobSearchService
+
+    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
+    cache = InMemoryCacheService()
+    monkeypatch.setattr(mcp_server, "get_cache_service", lambda: cache, raising=False)
+    executed: list[tuple[str | None, int]] = []
+
+    async def execute(self, params):
+        executed.append((params.search, params.page))
+        return JobListResponse(items=[], total=0, page=params.page, page_size=params.page_size)
+
+    monkeypatch.setattr(JobSearchService, "_execute_search", execute)
+
+    first = await mcp_server.search_jobs(keyword="python")
+    assert await mcp_server.search_jobs(keyword="python") == first
+    await mcp_server.search_jobs(keyword="python", page=2)
+    await mcp_server.search_jobs(keyword="rust")
+
+    assert executed == [("python", 1), ("python", 2), ("rust", 1)]
+
+
+async def test_a_busy_database_is_explained_to_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
+
+    @tracked_tool("busy_tool")
+    async def busy_tool():
+        raise HTTPException(status_code=503, detail="The server is busy. Please try again in a moment.")
+
+    with pytest.raises(ToolError, match="server is busy"):
+        await busy_tool()
+
+
 def _get_ready(client_host: str):
     app = mcp_server.mcp.streamable_http_app()
     return TestClient(app, client=(client_host, 50000)).get("/ready")

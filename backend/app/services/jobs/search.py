@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Collection
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -18,13 +20,16 @@ from sqlalchemy.sql import Select
 from app.schemas.mappers import job_to_summary
 from app.schemas.jobs import JobListResponse
 from app.infra.cache.cache_service import CacheService
-from app.models import Job
+from app.infra.cache.single_flight import get_or_compute
+from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
+from app.models import Job, JobType, WorkMode
+from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
+from app.services.jobs.location_filter import find_known_places, location_condition
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import (
     MAX_FILTER_LENGTH,
     ParsedSearch,
     SearchTerm,
-    escape_like,
     parse_search_query,
     split_pipe_values,
 )
@@ -51,6 +56,36 @@ MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
 
 # Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
 _INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
+
+
+# Words of a search. Text search stores "C++", "C#" and "F#" as the bare letter,
+# so those are looked up as that exact word: the usual prefix match would turn
+# them into "every word starting with c".
+_SEARCH_WORD_RE = re.compile(r"(\w+)([+#]+(?!\w))?")
+
+# Weight of each field in jobs.search_vector (update_job_search_vector, migration
+# 0005). "location" also covers the city, state, country and region.
+_FIELD_WEIGHTS = {"title": "A", "company": "B", "location": "C", "description": "D"}
+
+
+def _tsquery_word(word: str, symbol: str, weight: str = "") -> str:
+    flags = weight if symbol else f"*{weight}"
+    return f"{word}:{flags}" if flags else word
+
+
+def parse_match_ids(match_ids: str | None) -> list[UUID]:
+    """Parse match_ids parameter into list of UUIDs."""
+    if not match_ids:
+        return []
+    valid_ids = []
+    for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
+        raw_id = raw_id.strip()
+        if raw_id:
+            try:
+                valid_ids.append(UUID(raw_id))
+            except ValueError:
+                continue
+    return valid_ids
 
 
 @dataclass
@@ -90,15 +125,43 @@ class JobSearchParams:
                 setattr(self, name, value[:MAX_FILTER_LENGTH])
         if self.match_ids and len(self.match_ids) > MAX_MATCH_IDS_LENGTH:
             self.match_ids = self.match_ids[:MAX_MATCH_IDS_LENGTH]
+        # One spelling per filter, so "full-time" and "full_time" share cache entries.
+        self.job_type = canonical_filter(job_types_in(self.job_type))
+        self.work_mode = canonical_filter(work_modes_in(self.work_mode))
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
+
+    @property
+    def _selects_by_id(self) -> bool:
+        return self.saved_only or bool(parse_match_ids(self.match_ids))
+
+    @property
+    def may_scan(self) -> bool:
+        """Whether listing or counting these jobs can mean reading much of the table.
+
+        The rest (no filter, company, category, given ids) is answered from an
+        index, so it must not queue behind the slow ones.
+        """
+        return not self._selects_by_id and bool(self.search or self.location or self.job_type or self.work_mode)
+
+    @property
+    def facet_may_scan(self) -> bool:
+        """``may_scan`` for the location facet, which ignores ``location``.
+
+        Its covering index holds no category, and a category can have many rows.
+        """
+        return not self._selects_by_id and bool(self.search or self.category or self.job_type or self.work_mode)
 
 
 class JobSearchService:
-    """Service for job search with full-text search."""
+    """Service for job search with full-text search.
 
-    def __init__(self, session: AsyncSession, cache: CacheService | None = None):
-        self.session = session
+    It opens its own sessions and never takes the request's: concurrent callers
+    share one computation, which can outlive the request that started it.
+    """
+
+    def __init__(self, cache: CacheService | None = None, session_factory: SessionFactory | None = None):
         self.cache = cache
+        self._session_factory = session_factory
 
     def _filter_cache_parts(self, params: JobSearchParams) -> list[str]:
         """Return the filter-only key parts shared by lists and counts.
@@ -142,25 +205,25 @@ class JobSearchService:
             "|".join(self._filter_cache_parts(params)).encode()
         ).hexdigest()
 
-    async def search(self, params: JobSearchParams) -> JobListResponse:
-        """Execute job search with given parameters."""
-        cache_key = self._cache_key(params)
+    async def search(self, params: JobSearchParams, client: str | None = None) -> JobListResponse:
+        """Execute job search with given parameters.
 
-        if self.cache:
-            cached = await self.cache.get(cache_key)
-            if cached is not None:
-                return JobListResponse(**cached)
+        ``client`` identifies the caller, who gets only a few slow searches at a time.
+        """
+        if self.cache is None:
+            return await self._execute_search(params)
 
-        result = await self._execute_search(params)
+        async def compute() -> dict[str, Any]:
+            return (await self._execute_search(params)).model_dump()
 
-        if self.cache:
-            await self.cache.set(cache_key, result.model_dump(), ttl=300)
-
-        return result
+        turns = heavy_request_turns(client) if client and params.may_scan else None
+        return JobListResponse(
+            **await get_or_compute(self.cache, self._cache_key(params), compute, ttl=300, turns=turns)
+        )
 
     async def _execute_search(self, params: JobSearchParams) -> JobListResponse:
         """Execute the actual search query."""
-        stmt, valid_ids = self.build_filtered_stmt(params)
+        stmt, valid_ids = self.build_filtered_stmt(params, known_places=await self._known_places(params.location))
         stmt = self._apply_ordering(stmt, valid_ids)
 
         total = await self._get_total_count(stmt, params)
@@ -182,7 +245,9 @@ class JobSearchService:
                 Job.is_active,
             )
         )
-        items = await self._paginate(summary_stmt, params.page, params.page_size)
+        # Looking for a page that cannot exist can cost another pass over the table.
+        has_page = total > (params.page - 1) * params.page_size
+        items = await self._paginate(summary_stmt, params) if has_page else []
 
         return JobListResponse(
             items=[job_to_summary(job) for job in items],
@@ -191,18 +256,31 @@ class JobSearchService:
             page_size=params.page_size,
         )
 
+    def _open_session(self) -> AbstractAsyncContextManager[AsyncSession]:
+        return (self._session_factory or get_session_factory())()
+
+    def _read_session(self, params: JobSearchParams) -> AbstractAsyncContextManager[AsyncSession]:
+        return heavy_query_session(self._session_factory) if params.may_scan else self._open_session()
+
+    async def _known_places(self, location: str | None) -> frozenset[str]:
+        if not location:
+            return frozenset()
+        async with self._open_session() as session:
+            return await find_known_places(session, location)
+
     def build_filtered_stmt(
-        self, params: JobSearchParams, include_location: bool = True
+        self, params: JobSearchParams, include_location: bool = True, known_places: Collection[str] = ()
     ) -> tuple[JobSelect, list[UUID]]:
         """Build the filtered base statement used by list and facet endpoints.
 
         Args:
             params: Search parameters
             include_location: Whether to apply the location filter (False for location facets)
+            known_places: Location values to compare by equality (see ``location_filter``)
         """
         base_stmt: JobSelect = select(Job)
 
-        valid_ids = self._parse_match_ids(params.match_ids)
+        valid_ids = parse_match_ids(params.match_ids)
         saved_job_ids = params.saved_job_ids or []
 
         if params.saved_only:
@@ -231,24 +309,11 @@ class JobSearchService:
             params,
             valid_ids,
             include_location=include_location,
+            known_places=known_places,
         )
         if search_ordering and not valid_ids:
             stmt = stmt.order_by(*search_ordering)
         return stmt, valid_ids
-
-    def _parse_match_ids(self, match_ids: str | None) -> list[UUID]:
-        """Parse match_ids parameter into list of UUIDs."""
-        if not match_ids:
-            return []
-        valid_ids = []
-        for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
-            raw_id = raw_id.strip()
-            if raw_id:
-                try:
-                    valid_ids.append(UUID(raw_id))
-                except ValueError:
-                    continue
-        return valid_ids
 
     def _apply_keyword_search(
         self,
@@ -287,21 +352,20 @@ class JobSearchService:
 
     def _build_fulltext_query(self, search: str, match_mode: str = "all") -> str:
         """Convert search terms to PostgreSQL tsquery format."""
-        terms = re.findall(r"\w+", search.lower())
+        terms = _SEARCH_WORD_RE.findall(search.lower())
         if not terms:
             return ""
         operator = " | " if match_mode == "any" else " & "
-        return operator.join(f"{term}:*" for term in terms[:10])
+        return operator.join(_tsquery_word(word, symbol) for word, symbol in terms[:10])
 
     def _build_term_tsquery(self, term: SearchTerm) -> str:
-        value = term.value.lower().strip()
-        value = re.sub(r"[&|!():*<>\"]", " ", value)
-        words = [w for w in re.findall(r"\w+", value) if w][:5]
+        words = _SEARCH_WORD_RE.findall(term.value.lower())[:5]
         if not words:
             return ""
+        weight = _FIELD_WEIGHTS.get(term.field or "", "")
         if term.is_exact:
-            return "(" + " <-> ".join(words) + ")"
-        return " & ".join(f"{w}:*" for w in words)
+            return "(" + " <-> ".join(f"{word}:{weight}" if weight else word for word, _ in words) + ")"
+        return " & ".join(_tsquery_word(word, symbol, weight) for word, symbol in words)
 
     def _build_expr_tsquery(self, expr: Any) -> str:
         if isinstance(expr, SearchTerm):
@@ -328,6 +392,7 @@ class JobSearchService:
         params: JobSearchParams,
         valid_ids: list[UUID],
         include_location: bool = True,
+        known_places: Collection[str] = (),
     ) -> JobSelect:
         """Apply filters to the query."""
         if params.active_only:
@@ -340,7 +405,9 @@ class JobSearchService:
             stmt = stmt.where(Job.company.in_(companies))
 
         if include_location and params.location:
-            stmt = self._apply_location_filter(stmt, params.location)
+            location = location_condition(params.location, known_places)
+            if location is not None:
+                stmt = stmt.where(location)
 
         if params.category:
             categories = split_pipe_values(params.category, drop_empty=False)
@@ -362,68 +429,51 @@ class JobSearchService:
 
         return stmt
 
-    def _apply_location_filter(self, stmt: JobSelect, location: str) -> JobSelect:
-        """Apply location filter."""
-        locations = split_pipe_values(location, drop_empty=True)
-        if not locations:
-            return stmt
-
-        conditions = []
-        for loc in locations:
-            conditions.append(
-                or_(
-                    Job.location.ilike(f"%{escape_like(loc)}%", escape="\\"),
-                    Job.city.ilike(f"%{escape_like(loc)}%", escape="\\"),
-                    Job.state.ilike(f"%{escape_like(loc)}%", escape="\\"),
-                    Job.country == loc,
-                )
-            )
-
-        return stmt.where(or_(*conditions)) if conditions else stmt
-
     def _apply_job_type_filter(self, stmt: JobSelect, job_type: str) -> JobSelect:
         """Apply job type filter."""
-        job_types = split_pipe_values(job_type, drop_empty=False)
+        job_types = job_types_in(job_type)
+        if job_types is None:
+            return stmt
+        # The title fallbacks stay until the pipeline has filled job_type on
+        # every row that needs one. Dropping them also applies its exception for
+        # Dutch and German titles where "intern" means "internal"
+        # (pipeline/domain/filter_fields.py): "Intern Accountmanager" with a
+        # full-time type then leaves the internship filter.
         conditions = []
-        for jt in job_types:
-            if jt == "internship":
-                conditions.append(or_(Job.job_type == "internship", Job.title.regexp_match(_INTERN_TITLE_REGEX, flags="i")))
-            elif jt == "full-time":
-                conditions.append(or_(Job.job_type == "full_time", Job.title.ilike("%full%time%")))
-            elif jt == "part-time":
-                conditions.append(or_(Job.job_type == "part_time", Job.title.ilike("%part%time%")))
-        return stmt.where(or_(*conditions)) if conditions else stmt
+        if JobType.internship in job_types:
+            conditions.append(
+                or_(Job.job_type == JobType.internship, Job.title.regexp_match(_INTERN_TITLE_REGEX, flags="i"))
+            )
+        if JobType.full_time in job_types:
+            conditions.append(or_(Job.job_type == JobType.full_time, Job.title.ilike("%full%time%")))
+        if JobType.part_time in job_types:
+            conditions.append(or_(Job.job_type == JobType.part_time, Job.title.ilike("%part%time%")))
+        return stmt.where(or_(false(), *conditions))
 
     def _apply_work_mode_filter(self, stmt: JobSelect, work_mode: str) -> JobSelect:
         """Apply work mode filter."""
-        modes = split_pipe_values(work_mode, drop_empty=False)
+        work_modes = work_modes_in(work_mode)
+        if work_modes is None:
+            return stmt
+        # Same as above for work_mode and the title and location.
         conditions = []
-        for wm in modes:
-            if wm == "remote":
-                conditions.append(
-                    or_(
-                        Job.work_mode == "remote",
-                        Job.title.ilike("%remote%"),
-                        Job.location.ilike("%remote%"),
-                    )
+        if WorkMode.remote in work_modes:
+            conditions.append(
+                or_(Job.work_mode == WorkMode.remote, Job.title.ilike("%remote%"), Job.location.ilike("%remote%"))
+            )
+        if WorkMode.hybrid in work_modes:
+            conditions.append(
+                or_(Job.work_mode == WorkMode.hybrid, Job.title.ilike("%hybrid%"), Job.location.ilike("%hybrid%"))
+            )
+        if WorkMode.on_site in work_modes:
+            conditions.append(
+                or_(
+                    Job.work_mode == WorkMode.on_site,
+                    Job.title.ilike("%on-site%"),
+                    Job.location.ilike("%in-office%"),
                 )
-            elif wm == "hybrid":
-                conditions.append(
-                    or_(
-                        Job.work_mode == "hybrid",
-                        Job.title.ilike("%hybrid%"),
-                        Job.location.ilike("%hybrid%"),
-                    )
-                )
-            elif wm == "on-site":
-                conditions.append(
-                    or_(
-                        Job.work_mode == "on_site",
-                        Job.title.ilike("%on-site%"),
-                        Job.location.ilike("%in-office%"),
-                    )
-                )
-        return stmt.where(or_(*conditions)) if conditions else stmt
+            )
+        return stmt.where(or_(false(), *conditions))
 
     def _apply_ordering(
         self,
@@ -461,18 +511,15 @@ class JobSearchService:
     async def _get_total_count(self, stmt: JobSelect, params: JobSearchParams) -> int:
         """Return the filtered count, sharing it across pages when cached."""
         if self.cache is None:
-            return await self._count_results(stmt)
+            return await self._count_results(stmt, params)
 
-        count_key = self._count_cache_key(params)
-        cached_total = await self.cache.get(count_key)
-        if cached_total is not None:
-            return int(cached_total)
+        return int(
+            await get_or_compute(
+                self.cache, self._count_cache_key(params), lambda: self._count_results(stmt, params), ttl=300
+            )
+        )
 
-        total = await self._count_results(stmt)
-        await self.cache.set(count_key, total, ttl=300)
-        return total
-
-    async def _count_results(self, stmt: JobSelect) -> int:
+    async def _count_results(self, stmt: JobSelect, params: JobSearchParams) -> int:
         """Count total results.
 
         Swaps the column list for `count(*)` rather than wrapping the statement
@@ -490,11 +537,13 @@ class JobSearchService:
             stmt.order_by(None)
             .with_only_columns(func.count(), maintain_column_froms=True)
         )
-        result = await self.session.execute(count_stmt)
-        return result.scalar() or 0
+        async with self._read_session(params) as session:
+            result = await session.execute(count_stmt)
+            return result.scalar() or 0
 
-    async def _paginate(self, stmt: JobSelect, page: int, page_size: int) -> list[Job]:
+    async def _paginate(self, stmt: JobSelect, params: JobSearchParams) -> list[Job]:
         """Paginate results."""
-        stmt = stmt.offset((page - 1) * page_size).limit(page_size)
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        stmt = stmt.offset((params.page - 1) * params.page_size).limit(params.page_size)
+        async with self._read_session(params) as session:
+            result = await session.execute(stmt)
+            return list(result.scalars().all())

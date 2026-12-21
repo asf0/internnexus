@@ -50,6 +50,19 @@ def _parse_enum[E: enum.Enum](enum_cls: type[E], value: str | None, name: str) -
         )
 
 
+def _set_active(job: Job, is_active: bool) -> None:
+    """Activate or take down a job on an admin's behalf.
+
+    ``admin_hidden_at`` is what stops the pipeline from reactivating a taken-down
+    job that is still listed upstream.
+    """
+    job.is_active = is_active
+    if is_active:
+        job.admin_hidden_at = None
+    elif job.admin_hidden_at is None:
+        job.admin_hidden_at = datetime.now(timezone.utc)
+
+
 async def _get_job_or_404(db: AsyncSession, job_id: UUID) -> Job:
     """Fetch a job by id or raise the admin 404."""
     job = (await db.execute(select(Job).where(Job.id == job_id))).scalar_one_or_none()
@@ -290,7 +303,12 @@ async def update_job(
     # Update only provided fields
     update_fields = update_data.model_dump(exclude_unset=True)
     for field, value in update_fields.items():
-        setattr(job, field, value)
+        if field != "is_active":
+            setattr(job, field, value)
+        elif value != job.is_active:
+            # Only an actual change: saving a form that echoes "inactive" for a
+            # job the pipeline retired is not an admin take-down.
+            _set_active(job, value)
 
     await _add_admin_audit_log(
         db,
@@ -337,7 +355,7 @@ async def delete_job(
     job = await _get_job_or_404(db, job_id)
 
     # Soft delete
-    job.is_active = False
+    _set_active(job, False)
     await _add_admin_audit_log(
         db,
         actor_user_id=admin.user_id,
@@ -459,6 +477,11 @@ async def hard_delete_job(
     Only allows hard delete if job is already soft-deleted (is_active = False).
     Only super admins can hard delete jobs.
 
+    This also deletes the record that an admin took the job down
+    (``admin_hidden_at``): if the posting is still listed upstream and changes,
+    the pipeline adds it again as a new, active job. To keep a job off the site,
+    leave it deactivated.
+
     Args:
         request: FastAPI request object for rate limiting
         job_id: UUID of the job to permanently delete
@@ -539,7 +562,7 @@ async def bulk_job_action(
 
     affected_ids = [job.id for job in jobs]  # read before commit expires the instances
     for job in jobs:
-        job.is_active = new_is_active
+        _set_active(job, new_is_active)
 
     await _add_admin_audit_log(
         db,

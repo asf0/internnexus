@@ -16,6 +16,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
 
+from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
@@ -30,7 +31,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.infra import db as db_runtime
-from app.infra.cache.cache_service import get_redis
+from app.infra.cache.cache_service import get_cache_service, get_redis
 from app.infra.config import get_settings
 from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
@@ -190,6 +191,8 @@ def _client_error(exc: BaseException) -> ToolError | None:
         return ToolError("Authentication failed: the InternNexus MCP API key is missing, expired or revoked.")
     if isinstance(exc, (_RateLimitExceeded, _ClientVisibleError)):
         return ToolError(str(exc))
+    if isinstance(exc, HTTPException) and exc.status_code in (429, 503):
+        return ToolError(exc.detail)
     return None
 
 
@@ -455,24 +458,24 @@ async def search_jobs(
     Pipe-separate multiple filter values. Ordinary keywords use all/any matching; explicit Boolean operators
     take precedence. Follow next_page, and broaden sparse searches with any, fewer filters, or posted_within=all.
     """
-    await _current_user()
-    async with db_runtime.AsyncSessionLocal() as session:
-        result = await JobSearchService(session).search(
-            JobSearchParams(
-                page=page,
-                page_size=min(page_size, 50),
-                search=keyword,
-                company=company,
-                location=location,
-                category=category,
-                job_type=job_type,
-                work_mode=work_mode,
-                posted_within=posted_within,
-                active_only=True,
-                match_mode=match_mode,
-            )
-        )
-        return _search_result_dict(result)
+    user = await _current_user()
+    result = await JobSearchService(get_cache_service()).search(
+        JobSearchParams(
+            page=page,
+            page_size=min(page_size, 50),
+            search=keyword,
+            company=company,
+            location=location,
+            category=category,
+            job_type=job_type,
+            work_mode=work_mode,
+            posted_within=posted_within,
+            active_only=True,
+            match_mode=match_mode,
+        ),
+        client=str(user.id),
+    )
+    return _search_result_dict(result)
 
 
 @mcp.tool(annotations=READ_ONLY)

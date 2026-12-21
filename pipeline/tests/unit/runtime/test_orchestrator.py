@@ -1502,6 +1502,28 @@ def test_pipeline_yaml_sets_the_failed_board_ratio():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("process_all", [True, False])
+async def test_cleanup_dry_run_counts_the_fill_only_for_a_full_pass(monkeypatch, process_all):
+    from pipeline.runtime.orchestrator import steps
+
+    calls = []
+
+    async def _fill(_session, **kwargs):
+        calls.append(kwargs)
+        return 7
+
+    async def _must_not_run(**_kwargs):
+        raise AssertionError("a dry run must not clean up")
+
+    monkeypatch.setattr(steps, "fill_filter_fields", _fill)
+    monkeypatch.setattr(steps, "cleanup_locations", _must_not_run)
+    runner = PipelineRunner(dry_run=True, process_all=process_all)
+
+    assert await runner.step_cleanup(None, limit=5) == 0
+    assert calls == ([{"since": None, "limit": 5, "dry_run": True}] if process_all else [])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("next_run_id", "kept"), [("run-1", True), ("run-2", False)])
 async def test_rejected_jobs_are_remembered_only_while_the_same_run_is_resumed(next_run_id, kept):
     """A classify step that failed on an outage and is resumed must not count a second rejection."""

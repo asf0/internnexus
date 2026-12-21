@@ -15,6 +15,7 @@ from sqlalchemy import case, literal_column, or_
 from sqlalchemy.dialects.postgresql import insert
 
 from internnexus_core.text import clean_job_description, embedding_input_hash, job_embedding_text, strip_control_chars
+from pipeline.domain.filter_fields import job_type_from_title, work_mode_from_text
 from pipeline.domain.job_identity import fingerprint_for
 from pipeline.domain.schemas import JobSchema
 from pipeline.infra.models import Job, JobSource
@@ -29,13 +30,14 @@ def build_job_rows(jobs: list[JobSchema]) -> tuple[list[dict], list[dict]]:
         source = JobSource(job.source)
         description_text = clean_job_description(job.description_text) or ""
         title = strip_control_chars(job.title) or ""
+        location = strip_control_chars(job.location)
         job_rows.append(
             {
                 "fingerprint": fingerprint,
                 "source": source,
                 "title": title,
                 "company": strip_control_chars(job.company) or "",
-                "location": strip_control_chars(job.location),
+                "location": location,
                 # Set only when the ATS sent a structured location; otherwise
                 # None, and cleanup derives them from ``location``.
                 "city": strip_control_chars(job.city),
@@ -46,8 +48,12 @@ def build_job_rows(jobs: list[JobSchema]) -> tuple[list[dict], list[dict]]:
                 "description_embedding": job.description_embedding,
                 "embedding_input_hash": embedding_input_hash(job_embedding_text(title, description_text)),
                 "job_category": job.job_category,
-                "job_type": job.job_type,
-                "work_mode": job.work_mode,
+                # Derived here as well as in cleanup's fill of older rows.
+                # Writing what the source sent would empty those columns again
+                # on every change to the posting. The content hash covers only
+                # the source's own values, so this does not change it.
+                "job_type": job_type_from_title(title, job.job_type),
+                "work_mode": work_mode_from_text(title, location or "", job.work_mode),
                 "posted_at": job.posted_at,
                 "is_active": True,
             }
@@ -99,7 +105,7 @@ _CHANGE_REASON_SQL: dict[str, str] = {
     "posted_at": "old.id IS NOT NULL AND old.posted_at IS DISTINCT FROM new.posted_at",
     "job_type": "old.id IS NOT NULL AND old.job_type IS DISTINCT FROM new.job_type",
     "work_mode": "old.id IS NOT NULL AND old.work_mode IS DISTINCT FROM new.work_mode",
-    "reactivated": "old.id IS NOT NULL AND old.is_active IS NOT TRUE",
+    "reactivated": "old.id IS NOT NULL AND old.is_active IS NOT TRUE AND new.is_active IS TRUE",
 }
 
 
@@ -131,7 +137,9 @@ def changed_only_job_upsert(rows: list[dict]):
     posted_at_changed = Job.posted_at.is_distinct_from(excluded.posted_at)
     job_type_changed = Job.job_type.is_distinct_from(excluded.job_type)
     work_mode_changed = Job.work_mode.is_distinct_from(excluded.work_mode)
-    reactivated = Job.is_active.is_not(True)
+    # A job an admin took down stays down, however often it is listed again.
+    not_hidden = Job.admin_hidden_at.is_(None)
+    reactivated = Job.is_active.is_not(True) & not_hidden
     # The ATS sent a structured location: it is authoritative and replaces
     # whatever cleanup derived. Without one, cleanup's values are kept unless
     # the free-text location changed, which clears them for re-parsing.
@@ -209,7 +217,7 @@ def changed_only_job_upsert(rows: list[dict]):
             "work_mode": excluded.work_mode,
             "posted_at": excluded.posted_at,
             "last_seen": datetime.now(timezone.utc),
-            "is_active": True,
+            "is_active": not_hidden,
         },
         where=or_(
             title_changed,
