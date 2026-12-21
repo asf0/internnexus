@@ -25,4 +25,9 @@ describe('userProfileSchema', () => {
       userProfileSchema.safeParse({ linkedin_url: 'https://www.linkedin.com/in/person' }).success
     ).toBe(true);
   });
+
+  it('limits phone numbers to 32 characters', () => {
+    expect(userProfileSchema.safeParse({ phone: '1'.repeat(32) }).success).toBe(true);
+    expect(userProfileSchema.safeParse({ phone: '1'.repeat(33) }).success).toBe(false);
+  });
 });
