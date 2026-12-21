@@ -11,7 +11,10 @@ from cryptography.fernet import Fernet
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.infra.commit import commit_or_500
 from app.infra.config import get_settings
+from app.infra.db import get_db
+from app.main import app
 from app.models import User, UserResume
 from app.services.users import resume as resume_service
 from app.services.users.user import UserService
@@ -163,6 +166,48 @@ async def test_account_deletion_waits_for_an_upload_and_removes_its_resume(engin
             await upload.commit()
             await deleting
 
+        async with factory() as check:
+            assert (await check.execute(select(UserResume.id).where(UserResume.user_id == user_id))).first() is None
+    finally:
+        async with factory() as cleanup:
+            await cleanup.execute(delete(User).where(User.id == user_id))
+            await cleanup.commit()
+
+
+async def test_the_upload_endpoint_blocks_account_deletion_until_it_commits(
+    client, engine, resume_key, monkeypatch
+) -> None:
+    """Real transactions: deletion starts after the endpoint's check, before its commit."""
+    factory = async_sessionmaker(engine, autoflush=False)
+    dim = UserResume.__table__.c.resume_embedding.type.dim
+    deletion_finished_early: list[bool] = []
+    deleting: list[asyncio.Task] = []
+
+    async def own_session():
+        async with factory() as session:
+            yield session
+
+    async def delete_account(user_id: UUID) -> None:
+        async with factory() as session:
+            await UserService(session).delete_account(await session.get(User, user_id))
+
+    async def delete_then_commit(db, **kwargs) -> None:
+        deleting.append(asyncio.create_task(delete_account(user_id)))
+        await asyncio.sleep(0.2)
+        deletion_finished_early.append(deleting[0].done())
+        await commit_or_500(db, **kwargs)
+
+    app.dependency_overrides[get_db] = own_session
+    headers, user_id = await _sign_in(client)
+    monkeypatch.setattr("app.api.users.resume.commit_or_500", delete_then_commit)
+    try:
+        with _embedder([0.1] * dim):
+            await client.post(
+                "/users/me/resume", headers=headers, files={"file": ("cv.txt", b"Python developer", "text/plain")}
+            )
+        await deleting[0]
+
+        assert deletion_finished_early == [False]
         async with factory() as check:
             assert (await check.execute(select(UserResume.id).where(UserResume.user_id == user_id))).first() is None
     finally:

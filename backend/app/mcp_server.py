@@ -16,6 +16,7 @@ from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
 
+from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
@@ -168,6 +169,8 @@ def _client_error(exc: BaseException) -> ToolError | None:
         return ToolError("Authentication failed: the InternNexus MCP API key is missing, expired or revoked.")
     if isinstance(exc, (_RateLimitExceeded, _ClientVisibleError)):
         return ToolError(str(exc))
+    if isinstance(exc, HTTPException) and exc.status_code == 503:
+        return ToolError(exc.detail)
     return None
 
 

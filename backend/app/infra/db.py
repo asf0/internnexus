@@ -35,8 +35,7 @@ __all__ = [
     "recreate_session_safely",
 ]
 
-# Slow reads (listing counts and pages, location facets) at once in this
-# process. The pool holds 5+5 connections and pgbouncer 10 for the API and the
+# Slow reads (filtered listings and location facets) at once in this process. The pool holds 5+5 connections and pgbouncer 10 for the API and the
 # MCP server together, so two processes at this limit still leave some free
 # for sign-ins, job pages and health checks.
 MAX_CONCURRENT_HEAVY_QUERIES = 3

@@ -392,3 +392,19 @@ async def test_identical_searches_are_answered_from_the_cache(monkeypatch: pytes
     await mcp_server.search_jobs(keyword="rust")
 
     assert executed == [("python", 1), ("python", 2), ("rust", 1)]
+
+
+async def test_a_busy_database_is_explained_to_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import HTTPException
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
+
+    @tracked_tool("busy_tool")
+    async def busy_tool():
+        raise HTTPException(status_code=503, detail="The server is busy. Please try again in a moment.")
+
+    with pytest.raises(ToolError, match="server is busy"):
+        await busy_tool()

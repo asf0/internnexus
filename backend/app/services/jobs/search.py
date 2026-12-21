@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Collection
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -12,6 +13,7 @@ from uuid import UUID
 
 from sqlalchemy import any_, bindparam, false, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from sqlalchemy.sql import Select
 
@@ -113,6 +115,15 @@ class JobSearchParams:
         self.work_mode = canonical_filter(work_modes_in(self.work_mode))
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
 
+    @property
+    def may_scan(self) -> bool:
+        """Whether listing or counting these jobs can mean reading much of the table.
+
+        The rest (no filter, company, category, given ids) is answered from an
+        index, so it must not queue behind the slow ones.
+        """
+        return bool(self.search or self.location or self.job_type or self.work_mode)
+
 
 class JobSearchService:
     """Service for job search with full-text search.
@@ -201,7 +212,7 @@ class JobSearchService:
                 Job.is_active,
             )
         )
-        items = await self._paginate(summary_stmt, params.page, params.page_size)
+        items = await self._paginate(summary_stmt, params)
 
         return JobListResponse(
             items=[job_to_summary(job) for job in items],
@@ -210,10 +221,16 @@ class JobSearchService:
             page_size=params.page_size,
         )
 
+    def _open_session(self) -> AbstractAsyncContextManager[AsyncSession]:
+        return (self._session_factory or get_session_factory())()
+
+    def _read_session(self, params: JobSearchParams) -> AbstractAsyncContextManager[AsyncSession]:
+        return heavy_query_session(self._session_factory) if params.may_scan else self._open_session()
+
     async def _known_places(self, location: str | None) -> frozenset[str]:
         if not location:
             return frozenset()
-        async with (self._session_factory or get_session_factory())() as session:
+        async with self._open_session() as session:
             return await find_known_places(session, location)
 
     def build_filtered_stmt(
@@ -470,15 +487,15 @@ class JobSearchService:
     async def _get_total_count(self, stmt: JobSelect, params: JobSearchParams) -> int:
         """Return the filtered count, sharing it across pages when cached."""
         if self.cache is None:
-            return await self._count_results(stmt)
+            return await self._count_results(stmt, params)
 
         return int(
             await get_or_compute(
-                self.cache, self._count_cache_key(params), lambda: self._count_results(stmt), ttl=300
+                self.cache, self._count_cache_key(params), lambda: self._count_results(stmt, params), ttl=300
             )
         )
 
-    async def _count_results(self, stmt: JobSelect) -> int:
+    async def _count_results(self, stmt: JobSelect, params: JobSearchParams) -> int:
         """Count total results.
 
         Swaps the column list for `count(*)` rather than wrapping the statement
@@ -496,13 +513,13 @@ class JobSearchService:
             stmt.order_by(None)
             .with_only_columns(func.count(), maintain_column_froms=True)
         )
-        async with heavy_query_session(self._session_factory) as session:
+        async with self._read_session(params) as session:
             result = await session.execute(count_stmt)
             return result.scalar() or 0
 
-    async def _paginate(self, stmt: JobSelect, page: int, page_size: int) -> list[Job]:
+    async def _paginate(self, stmt: JobSelect, params: JobSearchParams) -> list[Job]:
         """Paginate results."""
-        stmt = stmt.offset((page - 1) * page_size).limit(page_size)
-        async with heavy_query_session(self._session_factory) as session:
+        stmt = stmt.offset((params.page - 1) * params.page_size).limit(params.page_size)
+        async with self._read_session(params) as session:
             result = await session.execute(stmt)
             return list(result.scalars().all())

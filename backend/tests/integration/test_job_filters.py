@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.infra import db as db_runtime
 from app.infra.cache import InMemoryCacheService
 from app.infra.db import get_db, get_session_factory
 from app.main import app
@@ -260,3 +262,72 @@ async def test_concurrent_pages_share_one_count(client, real_sessions) -> None:
 
     assert sum("count(*)" in statement for statement in real_sessions) == 1
     assert len(real_sessions) == 4
+
+
+async def test_slow_queries_holding_every_slot_do_not_block_indexed_listings(client, real_sessions, monkeypatch) -> None:
+    """The home page is unfiltered; a few slow filters elsewhere must not turn it into a 503."""
+    monkeypatch.setattr(db_runtime, "_heavy_query_slots", asyncio.Semaphore(0))
+    monkeypatch.setattr(db_runtime, "HEAVY_QUERY_WAIT_SECONDS", 0.05)
+
+    async def status(path: str) -> int:
+        return (await client.get(path)).status_code
+
+    for indexed in ("/jobs", "/jobs?company=Nobody", "/jobs?category=none", "/jobs/filters/locations"):
+        assert await status(indexed) == 200, indexed
+    for slow in ("search=x", "location=x", "job_type=internship", "work_mode=remote"):
+        assert await status(f"/jobs?{slow}") == 503, slow
+    for slow in ("search=x", "category=none", "job_type=internship", "work_mode=remote"):
+        assert await status(f"/jobs/filters/locations?{slow}") == 503, slow
+
+
+async def test_a_filtered_search_takes_a_slot_for_the_count_and_for_the_page(client, monkeypatch) -> None:
+    from app.services.jobs import search
+
+    taken = 0
+
+    def counting(factory):
+        nonlocal taken
+        taken += 1
+        return db_runtime.heavy_query_session(factory)
+
+    monkeypatch.setattr(search, "heavy_query_session", counting)
+    assert await _titles(client, search="nothing") == []
+    assert taken == 2
+
+
+async def test_saved_only_search_does_not_hold_the_requests_connection(client, engine, real_sessions, monkeypatch) -> None:
+    """The search may wait for a slot; the request must not keep a connection meanwhile."""
+    from app.api import jobs as jobs_api
+    from app.schemas.jobs import JobListResponse
+    from app.services.jobs.search import JobSearchService
+
+    held: list[int] = []
+
+    async def search(self, params):
+        held.append(engine.pool.checkedout())
+        return JobListResponse(items=[], total=0, page=1, page_size=20)
+
+    async def signed_in(_credentials, db):
+        await db.execute(select(1))
+        return SimpleNamespace(id=uuid4())
+
+    class _SavedRow:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [uuid4()]
+
+    real_execute = AsyncSession.execute
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await real_execute(self, statement, *args, **kwargs)
+        return _SavedRow() if "saved_jobs" in str(statement) else result
+
+    monkeypatch.setattr(JobSearchService, "search", search)
+    monkeypatch.setattr(jobs_api, "get_optional_user", signed_in)
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+    before = engine.pool.checkedout()
+
+    assert (await client.get("/jobs?saved_only=true")).status_code == 200
+    assert held == [before]

@@ -65,7 +65,7 @@ async def test_search_page_projects_summary_columns_only() -> None:
     service._count_results = AsyncMock(return_value=0)
     captured: list[object] = []
 
-    async def capture(stmt, page, page_size):  # noqa: ANN001, ARG001
+    async def capture(stmt, params):  # noqa: ANN001, ARG001
         captured.append(stmt)
         return []
 
@@ -211,7 +211,7 @@ async def test_count_is_cached_across_pages() -> None:
     service._apply_ordering = Mock(side_effect=lambda stmt, valid_ids: stmt)  # type: ignore[method-assign]
     service._count_results = AsyncMock(return_value=42)  # type: ignore[method-assign]
 
-    async def fake_paginate(stmt, page, page_size):  # noqa: ANN001, ARG001
+    async def fake_paginate(stmt, params):  # noqa: ANN001, ARG001
         return []
 
     service._paginate = fake_paginate  # type: ignore[method-assign]

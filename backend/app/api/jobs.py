@@ -261,8 +261,12 @@ async def get_locations(
     )
     filtered_stmt, _ = JobSearchService().build_filtered_stmt(params, include_location=False)
 
+    # Unfiltered, the facet index answers it; every other filter but company
+    # (few rows each) can read much of the table.
+    may_scan = bool(params.search or params.category or params.job_type or params.work_mode)
+
     async def compute() -> list[dict]:
-        async with heavy_query_session(session_factory) as session:
+        async with heavy_query_session(session_factory) if may_scan else session_factory() as session:
             return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
 
     return await get_or_compute(cache, cache_key, compute, ttl=900)
