@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy.dialects import postgresql
 
 from pipeline.domain import JobSchema
+from pipeline.domain.board_snapshot import job_content_hash
 from pipeline.repositories.job_upsert import (
     CHANGE_REASONS,
     build_job_rows,
@@ -52,3 +53,23 @@ def test_count_change_reasons_tallies_flags() -> None:
 
 def test_count_change_reasons_ignores_id_only_rows() -> None:
     assert count_change_reasons([("id",), ("id2",)]) == {}
+
+
+def test_rows_carry_the_type_and_mode_the_title_and_location_imply() -> None:
+    job = JobSchema(
+        source="lever",
+        title="Data Intern",
+        company="Acme",
+        location="Remote, Germany",
+        apply_url="https://example.invalid/job",
+        description_text="A description long enough to be a job posting.",
+        job_type="full_time",
+    )
+    before = job_content_hash(job)
+
+    rows, _ = build_job_rows([job])
+
+    assert (rows[0]["job_type"], rows[0]["work_mode"]) == ("internship", "remote")
+    # The snapshot hash covers what the source sent, so no board looks changed.
+    assert job.job_type == "full_time"
+    assert job_content_hash(job) == before

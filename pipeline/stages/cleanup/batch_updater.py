@@ -13,6 +13,7 @@ from pipeline.stages.cleanup.loop import CleanupRecord, run_cleanup_loop
 from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 from pipeline.stages.cleanup.location_parser import _parse_location_only
 from pipeline.repositories import LocationUpdate
+from pipeline.repositories.filter_fields_fill import fill_filter_fields
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.repositories.sqlalchemy_repo import SQLAlchemyJobRepository
 from pipeline.infra.lru import LRUDict
@@ -150,6 +151,12 @@ async def cleanup_locations(
                 chunk_size=chunk_size,
                 location_cache_max_size=location_cache_max_size,
             )
+
+        # Same scope as the raw normalization above. Ingest derives these fields
+        # for every row it writes, so only rows from before that need filling.
+        filled = await fill_filter_fields(active_session, since=raw_update_since, batch_size=chunk_size, limit=limit)
+        if filled:
+            logger.info(f"Filled job type or work mode from the title or location of {filled} jobs")
 
         return await _process_production_mode_chunked(
             active_session,
