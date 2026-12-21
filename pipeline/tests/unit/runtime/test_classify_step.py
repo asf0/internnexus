@@ -8,9 +8,14 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from internnexus_core.embedding import EmbeddingError
 from pipeline.infra.pipeline_config import ClassifyConfig
 from pipeline.runtime.classify_step import ClassifyStepResult, run_classify_step
-from pipeline.stages.classification.llm_client import ClassificationAuthError, ClassificationUnavailableError
+from pipeline.stages.classification.llm_client import (
+    MAX_CONSECUTIVE_FAILURES,
+    ClassificationAuthError,
+    ClassificationUnavailableError,
+)
 
 
 class _FakeClassifier:
@@ -836,14 +841,17 @@ async def test_a_group_whose_jobs_are_all_gone_does_not_end_the_step():
 
 
 class _CountingEmbedder:
-    def __init__(self, vector=None):
+    def __init__(self, vector=None, failures=()):
         self.vector = vector
+        self.failures = list(failures)
         self.requests = 0
 
     async def embed_many(self, texts, batch_size):
         self.requests += 1
+        if self.failures:
+            raise self.failures.pop(0)
         if self.vector is None:
-            raise RuntimeError("connection refused")
+            raise EmbeddingError("connection refused", retryable=True)
         return [self.vector] * len(texts)
 
 
@@ -899,8 +907,32 @@ async def test_a_dead_embedding_endpoint_is_not_asked_for_every_remaining_group(
         ephemeral_embedder=embedder,
     )
 
-    assert embedder.requests <= 2  # the group that failed, and the one already prefetched
+    assert embedder.requests <= MAX_CONSECUTIVE_FAILURES + 1  # one more group was already prefetched
     assert (result.processed_count, result.local_count) == (22, 2)  # stored embeddings are still used
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failures",
+    [
+        [EmbeddingError("503", retryable=True)] * (MAX_CONSECUTIVE_FAILURES - 1),  # a blip
+        [EmbeddingError("text refused", retryable=False)] * 8,  # jobs that cannot be embedded
+    ],
+)
+async def test_a_few_failed_embeddings_do_not_end_embedding_for_the_step(failures):
+    failed = len(failures)
+    embedder = _CountingEmbedder(vector=[0.0], failures=failures)
+
+    result = await run_classify_step(
+        db=_db_with_groups([_embeddable(2) for _ in range(20)]),
+        classifier=None,
+        commit_batch_size=2,
+        local_classifier=_local(1.0),
+        ephemeral_embedder=embedder,
+    )
+
+    assert embedder.requests == 20
+    assert result.local_count == (20 - failed) * 2
 
 
 @pytest.mark.asyncio

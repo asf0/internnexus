@@ -152,9 +152,11 @@ class ClassificationClient:
         self._client: httpx.AsyncClient | None = None
         self._consecutive_failures = 0
         self._down_since = 0.0
-        self._forbidden_before_reply = 0
-        #: Whether the endpoint has answered any request: a refusal is then about
-        #: the request, not about our credentials, model name or parameters.
+        # Jobs refused in a row, each on its own, since the endpoint last answered
+        # one. A long streak is about our credentials, model name or parameters,
+        # not about those jobs.
+        self._refusals_in_a_row = 0
+        #: Whether the endpoint has answered any request.
         self.has_replied = False
         self._probe_lock = asyncio.Lock()
         #: Set once the endpoint rejected our credentials, or kept failing for
@@ -202,7 +204,8 @@ class ClassificationClient:
                 raise
             except RequestRejectedError as e:
                 logger.warning("Classification refused for '%s': %s", title, e)
-                return None, REQUEST_REFUSED, ""
+                about_the_job = self._refusals_in_a_row < MAX_CONSECUTIVE_FAILURES
+                return None, REQUEST_REFUSED if about_the_job else "http_or_timeout_error", ""
             except ClassificationError as e:
                 logger.warning("Classification failed for '%s': %s", title, e)
                 return None, "http_or_timeout_error", ""
@@ -309,12 +312,11 @@ class ClassificationClient:
             except asyncio.CancelledError:
                 raise
             except httpx.TimeoutException as exc:
-                # Not reaching the server says nothing about the size of the request.
-                error = ClassificationError if isinstance(exc, httpx.ConnectTimeout) else ClassificationTimeoutError
-                raise error(
-                    self._request_error_message(request_label, _TIMED_OUT, exc),
-                    retryable=True,
-                ) from exc
+                message = self._request_error_message(request_label, _TIMED_OUT, exc)
+                if isinstance(exc, httpx.ConnectTimeout):  # says nothing about the size of the request
+                    raise ClassificationError(message, retryable=True) from exc
+                # A batch is followed by one of its jobs instead of the same request again.
+                raise ClassificationTimeoutError(message, retryable=not request_label.startswith("batch:")) from exc
             except httpx.RequestError as exc:
                 raise ClassificationError(
                     self._request_error_message(request_label, "connection failed", exc),
@@ -365,7 +367,9 @@ class ClassificationClient:
                 )
             raise
         self._consecutive_failures = 0
-        self.has_replied = self.has_replied or text is not None
+        if text is not None:
+            self.has_replied = True
+            self._refusals_in_a_row = 0
         return text
 
     @staticmethod
@@ -396,12 +400,10 @@ class ClassificationClient:
                 retry_after=retry_after,
             ) from exc
         # Gateways and moderation layers also answer 403 to a single prompt, so
-        # it means bad credentials only once several jobs got one, each on its
-        # own, and nothing was answered.
-        if status_code == 403 and not self.has_replied and not title.startswith("batch:"):
-            self._forbidden_before_reply += 1
-        forbidden = status_code == 403 and not self.has_replied
-        if status_code == 401 or (forbidden and self._forbidden_before_reply >= MAX_CONSECUTIVE_FAILURES):
+        # it means bad credentials only after several refusals in a row.
+        if status_code in (400, 403, 413, 422) and not title.startswith("batch:"):
+            self._refusals_in_a_row += 1
+        if status_code == 401 or (status_code == 403 and self._refusals_in_a_row >= MAX_CONSECUTIVE_FAILURES):
             # No response body: a gateway may echo the presented credential, and
             # this message is stored in pipeline_runs.error_message.
             hint = "check CLASSIFICATION_API_KEY" if self._headers else "no CLASSIFICATION_API_KEY is set"

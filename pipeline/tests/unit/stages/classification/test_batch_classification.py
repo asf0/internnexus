@@ -605,8 +605,44 @@ async def test_a_batch_that_timed_out_tries_one_job_before_the_rest(endpoint):
 
     result = await classifier.classify_batch_with_reasons(_jobs(10))
 
-    assert requests == [10] * 3 + [1] * 3
+    # The batch itself is not sent again: it would only time out twice more first.
+    assert requests == [10] + [1] * 3
     assert result == [(None, "http_or_timeout_error")] * 10
+
+
+@pytest.mark.asyncio
+async def test_a_job_too_slow_even_alone_does_not_always_hold_back_its_batch(endpoint, monkeypatch):
+    """The job tried alone varies, so the others get their turn on a later run at the latest."""
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, batch: _timed_out(request, batch) if len(batch) > 1 or 0 in batch else _reply(batch)
+    )
+    monkeypatch.setattr(classifier_mod.random, "randrange", lambda count: count - 1)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert result == [(None, "http_or_timeout_error"), *[("finance", "ok")] * 9]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "stops"), [(403, True), (400, False)])
+async def test_an_endpoint_that_starts_refusing_everything_mid_run_parks_no_backlog(endpoint, status, stops):
+    """A revoked key or spent quota (403), or a model that was unloaded (400), after some good replies."""
+    answered = 0
+
+    def handler(_request, batch):
+        nonlocal answered
+        answered += 1
+        return _reply(batch) if answered <= 10 else httpx.Response(status)
+
+    classifier, requests, _sleeps = endpoint(handler)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    assert sum(category == "finance" for category, _reason in result) == 100
+    assert sum(reason == "request_refused" for _category, reason in result) < MAX_CONSECUTIVE_FAILURES
+    assert isinstance(classifier.stop_error, ClassificationAuthError) is stops
+    if stops:
+        assert len(requests) <= 10 + (MAX_CONSECUTIVE_FAILURES + 3) * 2
 
 
 @pytest.mark.asyncio

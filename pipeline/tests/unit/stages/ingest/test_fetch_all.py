@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -359,3 +360,42 @@ async def test_load_settled_dormant_boards_falls_back_on_error(monkeypatch) -> N
     )
     assert grouped == {}
     assert session.calls == ["rollback"]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_cadence_applies_whatever_the_case_of_its_source_name(monkeypatch) -> None:
+    """The sweep's grace ignores case, so the fetch has to as well."""
+    cadences: dict[str, int] = {}
+
+    async def _stream(*, source_name, dormant_board_refresh_days, **_kwargs):
+        cadences[source_name] = dormant_board_refresh_days
+        return
+        yield
+
+    async def _bootstrapped(_db) -> bool:
+        return True
+
+    async def _no_rows(_db, *_args, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(fetch_all.get_config().ingest, "source_board_refresh_days", {"Workable": 10})
+    monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrapped)
+    monkeypatch.setattr(fetch_all, "load_settled_empty_boards", _no_rows)
+    monkeypatch.setattr(fetch_all, "load_settled_dormant_boards", _no_rows)
+    monkeypatch.setattr(fetch_all, "load_response_cache", lambda: {})
+    monkeypatch.setattr(fetch_all, "save_response_cache", lambda _cache: None)
+    monkeypatch.setattr(fetch_all, "fetch_source_jobs_streamed", _stream)
+    for name in ("get_greenhouse_slugs", "get_lever_slugs", "get_lever_eu_slugs", "get_ashby_slugs"):
+        monkeypatch.setattr(fetch_all, name, lambda: [])
+    monkeypatch.setattr(fetch_all, "get_roster_slugs", lambda source: ["acme"] if source == "workable" else [])
+
+    await fetch_all.fetch_and_ingest_streamed(
+        _Session(),  # type: ignore[arg-type]
+        chunk_size=1,
+        upsert_batch_size=1,
+        api_fetch_concurrency=1,
+        not_found_cooldown_hours=1,
+        sync_id=uuid4(),
+    )
+
+    assert (cadences["Workable"], cadences["Greenhouse"]) == (10, 0)

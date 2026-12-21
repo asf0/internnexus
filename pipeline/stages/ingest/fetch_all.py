@@ -263,6 +263,7 @@ async def fetch_and_ingest_streamed(
 ) -> IngestResult:
     """Fetch and reconcile company boards with zero writes when unchanged."""
     ingest_config = get_config().ingest
+    board_refresh_days = ingest_config.board_refresh_days_by_source
     gh_slugs = get_greenhouse_slugs()
     lever_eu_slugs = get_lever_eu_slugs()
     # EU boards share the "lever" source; the client routes them to the EU API.
@@ -350,14 +351,9 @@ async def fetch_and_ingest_streamed(
             settled_empty_by_source = await _load_settled_empty_boards_by_source(
                 db, active_sources, refresh_days=ingest_config.empty_board_refresh_days
             )
-            dormant_config = {
-                src: int(days)
-                for src, days in ingest_config.source_board_refresh_days.items()
-                if src.lower() in active_sources and int(days) > 1
-            }
             settled_dormant_by_source = await _load_settled_dormant_boards_by_source(
                 db,
-                {src.lower(): days for src, days in dormant_config.items()},
+                {source: days for source, days in board_refresh_days.items() if source in active_sources},
                 active_window_days=ingest_config.source_board_active_window_days,
             )
         ingest_start = time.monotonic()
@@ -366,9 +362,7 @@ async def fetch_and_ingest_streamed(
             source_stats[source_key] = SourceFetchStats(source=source_key, configured_slugs=len(slugs))
             source_totals[source_name] = 0
             board_counts[source_name] = 0
-            source_refresh_days = (
-                0 if bootstrap else int(ingest_config.source_board_refresh_days.get(source_key, 0))
-            )
+            source_refresh_days = 0 if bootstrap else board_refresh_days.get(source_key, 0)
             stream = fetch_source_jobs_streamed(
                 source_name=source_name,
                 slugs=slugs,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from datetime import datetime, timezone
 
 from pipeline.stages.classification.llm_client import (
@@ -206,13 +207,17 @@ class JobClassifier:
                 except (ClassificationTimeoutError, RequestRejectedError) as exc:
                     # In the same slot: a new one would queue behind other
                     # batches, which would all fail the same way first.
+                    # A random one: if it fails too, the others must not wait for
+                    # the same job on every run.
                     logger.warning("Batch of %d jobs failed; trying one of them alone: %s", len(chunk), exc)
-                    trial = await self._classify_job_with_reason(*chunk[0])
+                    tried = random.randrange(len(chunk))
+                    trial = await self._classify_job_with_reason(*chunk[tried])
                     if trial[1] in {"http_or_timeout_error", "unexpected_error"}:
                         raise
                     chunk_results = None
             if chunk_results is None:
-                return [trial, *await self.classify_batch_individually_with_reasons(chunk[1:])]
+                rest = await self.classify_batch_individually_with_reasons(chunk[:tried] + chunk[tried + 1 :])
+                return [*rest[:tried], trial, *rest[tried:]]
             if any(
                 reason in {"invalid_json", "invalid_json_shape"}
                 for _category, reason, _raw in chunk_results

@@ -760,7 +760,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "internnexus_core.embedding",
       "imported_names": [
-        "EmbeddingAuthError"
+        "EmbeddingAuthError",
+        "EmbeddingError"
       ],
       "kind": "top-level"
     },
@@ -810,6 +811,7 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "pipeline.stages.classification.llm_client",
       "imported_names": [
+        "MAX_CONSECUTIVE_FAILURES",
         "ClassificationError",
         "ClassificationUnavailableError"
       ],
