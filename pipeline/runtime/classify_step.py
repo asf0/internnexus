@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast as type_cast
@@ -13,6 +13,7 @@ from uuid import UUID
 from internnexus_core.embedding import EmbeddingAuthError
 from internnexus_core.text import clean_text_for_embedding, job_embedding_text
 from pipeline.stages.classification import JobClassifier, LocalJobClassifier
+from pipeline.stages.classification.llm_client import ClassificationError
 from pipeline.infra.models import Job
 from pipeline.infra.job_cache import invalidate_job_detail_cache
 from sqlalchemy import String, and_, cast, column, func, or_, select, update, values
@@ -45,6 +46,10 @@ class ClassifyStepResult:
         error_count: Number of jobs that failed classification.
         processed_count: Total number of jobs processed.
         local_count: Subset of ``success_count`` classified by the local model.
+        rejected_count: Subset of ``error_count`` counted against the job
+            (see ``Job.classification_failures``); the rest were deferred.
+        stop_error: Set when the step ended early because the LLM endpoint is
+            down or rejects our credentials. The remaining jobs stay pending.
     """
 
     success_count: int
@@ -52,6 +57,8 @@ class ClassifyStepResult:
     processed_count: int
     local_count: int = 0
     ephemeral_embedded_count: int = 0
+    rejected_count: int = 0
+    stop_error: ClassificationError | None = None
 
 
 def _pending(max_attempts: int):
@@ -65,6 +72,7 @@ def _batch_query(
     max_attempts: int,
     *,
     include_embedding: bool = False,
+    only_ids: Sequence[UUID] | None = None,
 ):
     # embedding_input_hash is the text version the batch was read at; both writes
     # below only apply while it is unchanged (see _apply_batch_classifications).
@@ -77,6 +85,8 @@ def _batch_query(
         .order_by(Job.posted_at.desc().nulls_last(), Job.id.desc())
         .limit(batch_limit)
     )
+    if only_ids is not None:
+        return query.where(Job.id.in_(only_ids))
     if cursor_id is None:
         return query
     if cursor_posted_at is None:
@@ -91,6 +101,18 @@ def _batch_query(
             Job.posted_at.is_(None),
         )
     )
+
+
+async def _pending_ids_except(db: AsyncSession, excluded: Set[UUID], max_attempts: int) -> list[UUID]:
+    """Pending job ids in processing order, without ``excluded``.
+
+    Filtered here rather than with ``NOT IN``: after an LLM outage ``excluded``
+    can hold the whole backlog, far over the bind parameter limit.
+    """
+    result = await db.execute(
+        select(Job.id).where(_pending(max_attempts)).order_by(Job.posted_at.desc().nulls_last(), Job.id.desc())
+    )
+    return [job_id for job_id in result.scalars() if job_id not in excluded]
 
 
 async def _apply_batch_classifications(
@@ -341,6 +363,8 @@ async def run_classify_step(
     ephemeral_embed_batch_size: int = 32,
     quiet_when_empty: bool = False,
     stop_event: asyncio.Event | None = None,
+    rejected_ids: set[UUID] | None = None,
+    deferred_ids: set[UUID] | None = None,
 ) -> ClassifyStepResult:
     """Fetch uncategorized jobs, classify them in batches, and persist updates.
 
@@ -355,10 +379,26 @@ async def run_classify_step(
     When ``stop_event`` is set no further group is fetched: the step ends at the
     next batch boundary, leaving the rest pending. The background overlap with
     ingest uses this so it cannot hold the job sync lock for the whole backlog.
+
+    Jobs in ``rejected_ids`` and ``deferred_ids`` are skipped, and jobs this
+    call leaves unclassified are added: to the first when the rejection counted
+    against the job, to the second otherwise (outage, no answer). The caller
+    shares ``rejected_ids`` across a whole run, so one run uses up at most one
+    of a job's ``max_attempts``.
+
+    When the LLM endpoint is given up on (``JobClassifier.stop_error``), groups
+    already started are finished and committed, no further one is started, and
+    the reason is returned as ``stop_error``.
     """
-    total_query = select(func.count()).select_from(Job).where(_pending(max_attempts))
-    total_result = await db.execute(total_query)
-    total_available = int(total_result.scalar() or 0)
+    excluded = (rejected_ids or set()) | (deferred_ids or set())
+    candidate_ids: list[UUID] | None = None
+    if excluded:
+        candidate_ids = await _pending_ids_except(db, excluded, max_attempts)
+        total_available = len(candidate_ids)
+    else:
+        total_query = select(func.count()).select_from(Job).where(_pending(max_attempts))
+        total_result = await db.execute(total_query)
+        total_available = int(total_result.scalar() or 0)
     total_jobs = min(limit, total_available) if limit else total_available
 
     if quiet_when_empty and total_jobs == 0:
@@ -403,36 +443,52 @@ async def run_classify_step(
     local_success = 0
     ephemeral_embedded = 0
     errors = 0
+    rejected = 0
+
+    def llm_stop_error() -> ClassificationError | None:
+        return getattr(classifier, "stop_error", None)
 
     async def start_next_group() -> (
         tuple[Sequence[Any], asyncio.Task[tuple[list[tuple[str | None, str]], int]]] | None
     ):
         """Fetch the next group and start classifying it without waiting for the result."""
         nonlocal fetched, cursor_posted_at, cursor_id
-        if fetched >= total_jobs or (stop_event is not None and stop_event.is_set()):
-            return None
-        batch_limit = min(commit_batch_size, total_jobs - fetched)
-        batch_result = await db.execute(
-            _batch_query(
-                batch_limit,
-                cursor_posted_at,
-                cursor_id,
-                max_attempts,
-                include_embedding=local_classifier is not None,
+        rows: Sequence[Any] = []
+        while not rows:
+            if (
+                fetched >= total_jobs
+                or (stop_event is not None and stop_event.is_set())
+                or llm_stop_error() is not None
+            ):
+                return None
+            batch_limit = min(commit_batch_size, total_jobs - fetched)
+            only_ids = candidate_ids[fetched : fetched + batch_limit] if candidate_ids is not None else None
+            batch_result = await db.execute(
+                _batch_query(
+                    batch_limit,
+                    cursor_posted_at,
+                    cursor_id,
+                    max_attempts,
+                    include_embedding=local_classifier is not None,
+                    only_ids=only_ids,
+                )
             )
-        )
-        rows = batch_result.all()
-        if not rows:
-            logger.warning(
-                "Classification stopped early at %d/%d jobs; no more uncategorized rows after cursor %s",
-                fetched,
-                total_jobs,
-                cursor_id,
-            )
-            return None
-        # The keyset cursor moves on at fetch time, so the next group excludes
-        # these rows even before their results are committed.
-        fetched += len(rows)
+            rows = batch_result.all()
+            if only_ids is not None:
+                # Some may no longer be pending, even all of them: move on to the next ids.
+                fetched += len(only_ids)
+            elif not rows:
+                logger.warning(
+                    "Classification stopped early at %d/%d jobs; no more uncategorized rows after cursor %s",
+                    fetched,
+                    total_jobs,
+                    cursor_id,
+                )
+                return None
+            else:
+                # The keyset cursor moves on at fetch time, so the next group excludes
+                # these rows even before their results are committed.
+                fetched += len(rows)
         raw_posted_at = getattr(rows[-1], "posted_at", None)
         cursor_posted_at = raw_posted_at if isinstance(raw_posted_at, datetime) else None
         cursor_id = rows[-1].id
@@ -467,6 +523,12 @@ async def run_classify_step(
             success += batch_success
             local_success += batch_local
             errors += batch_errors
+            for job_id, reason in failed_entries:
+                counted = reason not in _TRANSIENT_REASONS
+                rejected += counted
+                attempted_ids = rejected_ids if counted else deferred_ids
+                if attempted_ids is not None:
+                    attempted_ids.add(type_cast(UUID, job_id))
             _log_batch_failures(failed_entries)
 
             await db.commit()
@@ -509,4 +571,6 @@ async def run_classify_step(
         processed_count=processed,
         local_count=local_success,
         ephemeral_embedded_count=ephemeral_embedded,
+        rejected_count=rejected,
+        stop_error=llm_stop_error(),
     )

@@ -43,6 +43,7 @@ class RunnerProtocol(Protocol):
     _bg_classify_success: int
     _bg_classify_local: int
     _bg_classify_errors: int
+    _classify_rejected_ids: set[UUID]
 
     async def step_mark_stale_jobs(self, state: Any, sync_id: UUID) -> int:
         """Defined by :class:`~.steps.StepsMixin`."""

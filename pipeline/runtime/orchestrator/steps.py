@@ -90,8 +90,14 @@ class StepsMixin(_Base):
 
         Best-effort background worker: never fails ingest. Any jobs remaining after
         ingest finishes are picked up by the normal post-ingest embed/classify steps.
+
+        Classification tries each job at most once during the overlap. Those
+        the LLM rejected are not tried again this run; those left without an
+        answer (e.g. an outage) are tried again by the classify step.
         """
         classifier = None
+        classifier_created = False
+        deferred_ids: set[UUID] = set()
         try:
             poll_seconds = float(self.config.pipeline.overlap_ai_poll_seconds)
             embed_url = _ai_base_url("embed")
@@ -114,7 +120,9 @@ class StepsMixin(_Base):
             ephemeral_embedder = (
                 _create_ephemeral_embedder() if (local_classifier is not None and embed_reachable) else None
             )
-            classifier = get_classifier() if llm_reachable else None
+            if llm_reachable:
+                classifier = get_classifier()
+                classifier_created = True
             embed_enabled = embed_reachable
             classify_enabled = llm_reachable or local_classifier is not None
 
@@ -151,7 +159,7 @@ class StepsMixin(_Base):
                         )
                         self._bg_embed_success += s
                         self._bg_embed_errors += e
-                        sweep_work += s + e
+                        sweep_work += s
                     except EmbeddingAuthError as exc:
                         logger.warning(
                             "Background embedding stopped due to auth error (final embed step will handle it): %s", exc
@@ -180,11 +188,21 @@ class StepsMixin(_Base):
                                 ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
                                 quiet_when_empty=True,
                                 stop_event=stop_event,
+                                rejected_ids=self._classify_rejected_ids,
+                                deferred_ids=deferred_ids,
                             )
                         self._bg_classify_success += c_res.success_count
                         self._bg_classify_local += c_res.local_count
-                        self._bg_classify_errors += c_res.error_count
-                        sweep_work += c_res.processed_count
+                        # Deferred jobs are not errors yet: the classify step tries them again.
+                        self._bg_classify_errors += c_res.rejected_count
+                        sweep_work += c_res.success_count
+                        if c_res.stop_error is not None:
+                            logger.warning(
+                                "Background LLM classification stopped (the final classify step will retry): %s",
+                                c_res.stop_error,
+                            )
+                            classifier = None
+                            classify_enabled = local_classifier is not None
                     except EmbeddingAuthError as exc:
                         logger.warning("Background ephemeral embedding hit auth error; disabling it: %s", exc)
                         ephemeral_embedder = None
@@ -204,7 +222,8 @@ class StepsMixin(_Base):
         except Exception:  # noqa: BLE001  # setup errors in background overlap must never fail ingest
             logger.exception("Background AI overlap failed to start; deferring AI work to post-ingest steps")
         finally:
-            if classifier is not None:
+            if classifier_created:
+                # Also drops a stopped client, so the classify step starts with a fresh one.
                 await reset_classifier_async()
             reset_local_classifier()
             if self._bg_embed_success or self._bg_classify_success:
@@ -416,11 +435,20 @@ class StepsMixin(_Base):
                     confidence_threshold=threshold,
                     ephemeral_embedder=ephemeral_embedder,
                     ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
+                    rejected_ids=self._classify_rejected_ids,
                 )
             finally:
                 if classifier is not None:
                     await reset_classifier_async()
                 reset_local_classifier()
+
+        if result.stop_error is not None:
+            # Like a rejected embedding key: the step fails and is not recorded
+            # as complete, so a resume runs it again. What was classified is kept.
+            logger.error(
+                "Step 'classify' stopped early: %d job(s) classified, the rest stay pending", result.success_count
+            )
+            raise result.stop_error
 
         self.results["jobs_classified_locally"] = result.local_count
         self.step_times[step_name] = time.time() - step_start

@@ -719,7 +719,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "collections.abc",
       "imported_names": [
-        "Sequence"
+        "Sequence",
+        "Set"
       ],
       "kind": "top-level"
     },
@@ -786,6 +787,14 @@
       "imported_names": [
         "JobClassifier",
         "LocalJobClassifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/classify_step.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "ClassificationError"
       ],
       "kind": "top-level"
     },
@@ -1153,6 +1162,14 @@
       "from_module": "typing",
       "imported_names": [
         "Any"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/runner.py",
+      "from_module": "uuid",
+      "imported_names": [
+        "UUID"
       ],
       "kind": "top-level"
     },

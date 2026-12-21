@@ -225,7 +225,7 @@ async def test_run_classify_step_classifier_returns_none():
         commit_batch_size=10,
     )
 
-    assert result == ClassifyStepResult(success_count=1, error_count=1, processed_count=2)
+    assert result == ClassifyStepResult(success_count=1, error_count=1, processed_count=2, rejected_count=1)
 
 
 @pytest.mark.asyncio
@@ -301,7 +301,7 @@ async def test_run_classify_step_exhausted_rows_after_exclusion():
         commit_batch_size=10,
     )
 
-    assert result == ClassifyStepResult(success_count=0, error_count=2, processed_count=2)
+    assert result == ClassifyStepResult(success_count=0, error_count=2, processed_count=2, rejected_count=2)
     assert mock_db.execute.call_count == 5
 
 
@@ -814,3 +814,20 @@ async def test_quiet_when_empty_skips_parked_warning_and_query(caplog):
     assert result == ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
     assert mock_db.execute.call_count == 1
     assert "Skipping" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_group_whose_jobs_are_all_gone_does_not_end_the_step():
+    """Skipping earlier jobs lists the candidates up front; some may be classified or changed since."""
+    mock_db = _db_returning([])
+    ids, gone, left = MagicMock(), MagicMock(), MagicMock()
+    ids.scalars = MagicMock(return_value=[9, 1, 2, 3, 4])
+    gone.all = MagicMock(return_value=[])
+    left.all = MagicMock(return_value=_rows(3, 4))
+    mock_db.execute.side_effect = [ids, MagicMock(), gone, left, MagicMock()]
+
+    result = await run_classify_step(
+        db=mock_db, classifier=_FakeClassifier([("finance", "ok")] * 2), commit_batch_size=2, rejected_ids={9}
+    )
+
+    assert result == ClassifyStepResult(success_count=2, error_count=0, processed_count=2)

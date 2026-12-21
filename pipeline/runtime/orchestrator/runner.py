@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from pipeline.stages.ingest import IngestResult
 from pipeline.runtime import (
@@ -110,6 +111,8 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self._bg_classify_success = 0
         self._bg_classify_local = 0
         self._bg_classify_errors = 0
+        # Jobs the LLM rejected this run, in the overlap or the classify step.
+        self._classify_rejected_ids: set[UUID] = set()
 
     async def run(self) -> dict:
         """Run the pipeline unless another live process is already running it.
