@@ -27,6 +27,7 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRY_INDIA,
     COUNTRY_UNITED_STATES,
     INVALID_CITY_PATTERNS,
+    ISO2_COUNTRIES,
     SINGLE_PART_COUNTRY_NAMES,
 )
 from pipeline.stages.cleanup.location.country_parser import (
@@ -68,6 +69,12 @@ def _has_remote_segment(location: str) -> bool:
     return len(segments) > 1 and any(is_remote_pattern(segment) for segment in segments)
 
 
+def _remote_segment_country(location: str) -> str | None:
+    """Country of the only remote segment ("Hybrid; Remote - US"); several may disagree."""
+    remote = [segment for segment in _segments(location) if is_remote_pattern(segment)]
+    return extract_country_from_text(remote[0]) if len(remote) == 1 else None
+
+
 def has_multiple_remote_locations(location: str) -> bool:
     """Whether a multi-location string is remote and names no place ("Remote; Remote - US")."""
     return _has_remote_segment(location) and not any(_names_a_place(segment) for segment in _segments(location))
@@ -89,7 +96,7 @@ def _build_empty_result(location: str | None) -> dict[str, Any]:
 def _detect_remote(location_clean: str, location_lower: str) -> dict[str, Any] | None:
     """Detect remote-only and remote-with-country location forms."""
     if has_multiple_remote_locations(location_clean):
-        return {"is_remote": True, "is_multi_location": True}
+        return {"country": _remote_segment_country(location_clean), "is_remote": True, "is_multi_location": True}
     if _has_remote_segment(location_clean):
         # "Remote - US; New York, NY": the place beside the remote segment is parsed.
         return None
@@ -100,12 +107,19 @@ def _detect_remote(location_clean: str, location_lower: str) -> dict[str, Any] |
     return None
 
 
-#: Comma parts that describe the work arrangement rather than a place.
-#: These set ``is_remote`` (hybrid included, as before); on-site words do not.
-_REMOTE_PART_WORDS = frozenset({"remote", "hybrid", "virtual", "work from home", "wfh"})
-_ARRANGEMENT_PART_WORDS = _REMOTE_PART_WORDS | frozenset(
-    {"hybrid", "on site", "on-site", "onsite", "in office", "in-office", "office"}
+#: Parts that describe the work arrangement or the job rather than a place.
+#: These set ``is_remote`` (hybrid included, as before); the other words do not.
+_REMOTE_PART_WORDS = frozenset(
+    {"remote", "hybrid", "virtual", "work from home", "wfh", "telecommute", "telecommuting"}
 )
+_OFFICE_PART_WORDS = frozenset(
+    {"on site", "on-site", "onsite", "in office", "in-office", "office", "headquarters", "hq", "head office"}
+)
+_EMPLOYMENT_PART_WORDS = frozenset(
+    {"full-time", "full time", "fulltime", "part-time", "part time", "parttime"}
+    | {"permanent", "contract", "contractor", "temporary", "freelance", "seasonal"}
+)
+_ARRANGEMENT_PART_WORDS = _REMOTE_PART_WORDS | _OFFICE_PART_WORDS | _EMPLOYMENT_PART_WORDS
 #: "(Hybrid)", "(Remote)", "(On-site)" anywhere, and a leading "Hybrid - ".
 _ARRANGEMENT_DECORATION = re.compile(
     r"\s*\((?:remote|hybrid|on[\s-]?site|in[\s-]office|office)[^)]*\)"
@@ -169,7 +183,13 @@ def _parse_one_part(first_part: str, country: str | None) -> tuple[str | None, s
         potential_city, state_abbr = city_state
         if not is_fake_city(potential_city):
             city = potential_city
-            # A country found here is the city's own name ("Lebanon NH"), not a hint.
+            if country and ISO2_COUNTRIES.get(state_abbr.upper()) == country:
+                # "Berlin Germany DE": the code repeats the country.
+                return city, None, country
+            if country and infer_country_from_city(potential_city.rsplit(maxsplit=1)[0]) == country:
+                # "Perth Australia WA": the country follows one of its cities.
+                return city, expand_state_abbreviation(state_abbr, country), country
+            # Any other country found here is part of the city's name ("Lebanon NH").
             state = expand_state_abbreviation(state_abbr, _guessed_state_hint(potential_city))
             if country:
                 country = infer_country_from_state(state) or country
@@ -374,6 +394,9 @@ def normalize_location(location: str | None) -> dict[str, Any]:
             city = None
 
     country, city = _infer_and_validate_country(city, state, country)
+    if has_remote_segment and not (city or state or country):
+        # "US Remote; Anywhere": the other segment was no place after all.
+        country = _remote_segment_country(location)
 
     full_parts = [p for p in [city, state, country] if p]
     full_location = ", ".join(full_parts) if full_parts else location_clean

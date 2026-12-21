@@ -86,6 +86,24 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("NYC | Remote", ("New York", "New York", "United States")),
         ("Remote; Remote - US", (None, None, None)),
         ("Hybrid; Remote", (None, None, None)),
+        # One remote segment names the country; several may disagree.
+        ("Hybrid; Remote - US", (None, None, "United States")),
+        ("Hybrid | Remote, US", (None, None, "United States")),
+        ("Onsite; Remote - Canada", (None, None, "Canada")),
+        ("US Remote; Anywhere", (None, None, "United States")),
+        ("Remote - US; Remote - Canada", (None, None, None)),
+        # Employment and office labels are not places.
+        ("Remote | Full-time", (None, None, None)),
+        ("Full-time | London, UK", ("London", None, "United Kingdom")),
+        ("Fully Remote; Headquarters", (None, None, None)),
+        ("HQ; Remote - US", (None, None, "United States")),
+        ("Contract; Remote; Austin, TX", ("Austin", "Texas", "United States")),
+        # Singapore is a city as well as a country.
+        ("Singapore", ("Singapore", None, "Singapore")),
+        ("Singapore, Singapore", ("Singapore", None, "Singapore")),
+        ("Singapore; London", ("Singapore", None, "Singapore")),
+        ("Singapore; Remote", ("Singapore", None, "Singapore")),
+        ("Singapore - Orchard", ("Orchard", None, "Singapore")),
         ("Anywhere; Remote", (None, None, None)),
         # Another country's region code is not a US state or Canadian province.
         ("Milano, MI, Italy", ("Milano", None, "Italy")),  # was Michigan
@@ -116,6 +134,16 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("Lebanon NH", ("Lebanon", "New Hampshire", "United States")),
         ("Peru IN", ("Peru", "Indiana", "United States")),
         ("Holland MI", ("Holland", "Michigan", "United States")),
+        ("Panama City FL", ("Panama City", "Florida", "United States")),
+        # ...but a country beside its own city or code is the country.
+        ("Berlin Germany DE", ("Berlin Germany", None, "Germany")),
+        ("Toronto Canada CA", ("Toronto Canada", None, "Canada")),
+        ("Canada CA", (None, None, "Canada")),
+        ("India IN", (None, None, "India")),
+        ("Tel Aviv Israel IL", ("Tel Aviv Israel", None, "Israel")),
+        ("Bogota Colombia CO", ("Bogota Colombia", None, "Colombia")),
+        ("Panama City PA", ("Panama City", None, "Panama")),
+        ("Perth Australia WA", ("Perth Australia", None, "Australia")),
         # Continents and non-city regions are not cities, whatever the state.
         ("Americas, New York", (None, "New York", "United States")),
         ("Greater Manchester, NH", (None, "New Hampshire", "United States")),

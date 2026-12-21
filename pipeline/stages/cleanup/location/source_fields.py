@@ -13,6 +13,7 @@ import re
 from pipeline.stages.cleanup.location.city_parser import is_country_or_state_name, is_fake_city
 from pipeline.stages.cleanup.location.constants import (
     CITIES_AS_STATES,
+    CITY_STATE_NAMES,
     COUNTRIES_AS_STATES,
     INVALID_CITY_PATTERNS,
     INVALID_STATES,
@@ -54,7 +55,7 @@ def normalize_source_location(
         # the city and adds nothing.
         state = None
     if city is None and state is None:
-        # Nothing but the country survived ("Remote", "Singapore"): parse the
+        # Nothing but the country survived ("Remote", "Luxembourg"): parse the
         # free text instead, so stored ATS fields always include a city or
         # state (cleanup's skip in ``loop.py`` relies on that).
         return None
@@ -90,7 +91,7 @@ def _drop_city(city: str, state: str | None, country: str) -> bool:
     """
     return (
         is_fake_city(city)
-        or canonical_country(city, allow_iso2=False) == country
+        or (canonical_country(city, allow_iso2=False) == country and city.lower() not in CITY_STATE_NAMES)
         # "Ontario" alone is the province; "Ontario, California" is a city.
         or (
             is_country_or_state_name(city)
@@ -98,6 +99,9 @@ def _drop_city(city: str, state: str | None, country: str) -> bool:
         )
         or any(pattern.search(city) for pattern in INVALID_CITY_PATTERNS)
     )
+
+
+_STATE_CODE_SUFFIX = re.compile(r"\s+\([A-Z]{2,3}\)$")
 
 
 def _normalize_state(state: str, country: str) -> str | None:
@@ -111,7 +115,8 @@ def _normalize_state(state: str, country: str) -> str | None:
         expanded = expand_state_abbreviation(state, country)
         if expanded is not None:
             state = expanded
-    normalized = normalize_state_name(state)
+    # "Texas (TX)" is Texas.
+    normalized = normalize_state_name(_STATE_CODE_SUFFIX.sub("", state))
     if normalized is None or normalized in COUNTRIES_AS_STATES or normalized in INVALID_STATES:
         return None
     return None if normalized in CITIES_AS_STATES else normalized

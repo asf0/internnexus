@@ -11,6 +11,7 @@ from sqlalchemy.sql.dml import Update
 from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_STATES,
     CITIES_AS_STATES,
+    CITY_STATE_NAMES,
     INVALID_STATES,
     COUNTRIES_AS_CITIES,
     STATES_AS_CITIES,
@@ -91,7 +92,7 @@ def _statements(since: datetime | None) -> list[Update]:
         func.lower(Job.country) == func.lower(Job.city),
     )
 
-    lower_countries = [c.lower() for c in COUNTRIES_AS_CITIES]
+    lower_countries = [c.lower() for c in COUNTRIES_AS_CITIES if c.lower() not in CITY_STATE_NAMES]
     if lower_countries:
         statements.append(
             scoped(update(Job).where(func.lower(Job.city).in_(lower_countries), only_a_region).values(city=None))

@@ -28,6 +28,7 @@ from pipeline.stages.cleanup.location_parser import _parse_location_only
 from pipeline.stages.cleanup.location.cache import ParsedLocation
 from pipeline.repositories import LocationUpdate
 from pipeline.stages.cleanup.location.constants import (
+    CITY_STATE_NAMES,
     COUNTRIES_AS_STATES as _COUNTRIES_AS_STATES,
     STATE_CODE_PATTERN,
     STATE_MAPPINGS as _STATE_MAPPINGS,
@@ -552,7 +553,7 @@ def _build_normalizer_expected_calls(
             "sql": _CITY_LOWER_IN_SQL,
             "params": {
                 "city": None,
-                "lower_1": [c.lower() for c in countries_as_cities],
+                "lower_1": [c.lower() for c in countries_as_cities if c.lower() not in CITY_STATE_NAMES],
                 "state_1": STATE_CODE_PATTERN,
             },
         }

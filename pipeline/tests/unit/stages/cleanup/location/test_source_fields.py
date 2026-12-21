@@ -44,6 +44,15 @@ from pipeline.stages.cleanup.location.source_fields import normalize_source_loca
         (("Queensland", "QLD", "au"), (None, "QLD", "Australia")),
         (("Bavaria", "BY", "de"), (None, "BY", "Germany")),
         (("Texas", "US-TX", "us"), (None, "Us-Tx", "United States")),
+        # ...nor does the same region in another spelling.
+        (("Lombardy", "Lombardia", "it"), (None, "Lombardy", "Italy")),
+        (("Catalonia", "Cataluña", "es"), (None, "Catalonia", "Spain")),
+        (("Hesse", "Hessen", "de"), (None, "Hesse", "Germany")),
+        (("Ile-de-France", "Île-de-France", "fr"), (None, "Ile-de-France", "France")),
+        (("Texas", "Texas (TX)", "us"), (None, "Texas", "United States")),
+        # Singapore is a city as well as a country.
+        (("Singapore", None, "sg"), ("Singapore", None, "Singapore")),
+        (("Singapore", "Singapore", "sg"), ("Singapore", None, "Singapore")),
         (("Central Islip", "NY", "us"), ("Central Islip", "New York", "United States")),
         (("Greater Noida", "UP", "in"), ("Greater Noida", "Uttar Pradesh", "India")),
         (("Anyang", None, "kr"), ("Anyang", None, "South Korea")),
@@ -62,7 +71,7 @@ def test_normalize_source_location(fields, expected) -> None:
         ("Somewhere", "Else", "Atlantis"),  # unrecognised country
         ("  ", None, "US"),
         # Only the country survives cleaning: parse the text instead.
-        ("Singapore", None, "sg"),
+        ("Luxembourg", None, "lu"),
         ("Remote", None, "us"),
         ("UK", None, "UK"),
         # A state or county name without a state to tell it apart.

@@ -1087,6 +1087,8 @@ async def test_sql_normalizer_leaves_ats_location_alone(postgres_session) -> Non
         ("India", "KA", "in"),
         ("Central Islip", "NY", "us"),
         ("Anyang", None, "kr"),
+        ("Singapore", "Singapore", "sg"),
+        ("Hesse", "Hessen", "de"),
         ("Washington", "DC", "us"),
         ("Utrecht", "Utrecht", "Nederland"),
     ]
@@ -1130,7 +1132,7 @@ async def _store_location(session, location: str, city: str | None, state: str |
 async def test_sql_normalizer_leaves_parsed_locations_alone(postgres_session) -> None:
     # Same agreement for the free-text parser: what cleanup stores, the next
     # cleanup's SQL pass must not clear.
-    from pipeline.stages.cleanup.location.normalize import normalize_location
+    from pipeline.stages.cleanup.location_parser import _parse_location_only
     from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 
     locations = {
@@ -1141,6 +1143,7 @@ async def test_sql_normalizer_leaves_parsed_locations_alone(postgres_session) ->
         "Lebanon, NH": ("Lebanon", "New Hampshire", "United States"),
         "Peru, IN": ("Peru", "Indiana", "United States"),
         "Greater Manchester, NH": (None, "New Hampshire", "United States"),
+        "Lebanon, Goa": ("Lebanon", "Goa", "India"),
         "Italy, Lombardy": (None, "Lombardy", "Italy"),
         "Melbourne, Victoria, Australia": ("Melbourne", "Victoria", "Australia"),
         "Central Islip, NY": ("Central Islip", "New York", "United States"),
@@ -1148,11 +1151,14 @@ async def test_sql_normalizer_leaves_parsed_locations_alone(postgres_session) ->
         "Greater Noida, India": ("Greater Noida", None, "India"),
         "Greater Boston, MA": (None, "Massachusetts", "United States"),
         "Anyang, South Korea": ("Anyang", None, "South Korea"),
+        "Singapore": ("Singapore", None, "Singapore"),
+        "Singapore; London": ("Singapore", None, "Singapore"),
+        "Singapore, Singapore": ("Singapore", None, "Singapore"),
         "Anywhere, US": (None, None, "United States"),
     }
     stored = {}
     for location, expected in locations.items():
-        parsed = normalize_location(location)
+        parsed = _parse_location_only(location)
         assert (parsed["city"], parsed["state"], parsed["country"]) == expected
         stored[await _store_location(postgres_session, location, *expected)] = expected
 
@@ -1175,6 +1181,7 @@ async def test_sql_normalizer_clears_cities_that_are_only_a_region(postgres_sess
         ("Queensland", "QLD", "Australia"),
         ("Texas", "Us-Tx", "United States"),
         ("Asia", "California", "United States"),
+        ("Lombardy", "Lombardia", "Italy"),
         # The state is itself a country, so it is cleared first and leaves none.
         ("Kent", "United Kingdom", None),
         ("Central London", None, "United Kingdom"),
