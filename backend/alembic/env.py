@@ -37,6 +37,7 @@ target_metadata = Base.metadata
 # an index that is not declared on a model.
 MIGRATION_ONLY_INDEXES = frozenset(
     {
+        "idx_jobs_active_filters",
         "idx_jobs_active_location_facet",
         "idx_jobs_active_posted_id",
         "idx_jobs_active_sync",
