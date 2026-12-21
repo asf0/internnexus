@@ -84,6 +84,22 @@ def test_underscore_separates_words_and_remotely_matches() -> None:
         ("Software Engineer", "Contract", None),
         ("Software Engineer", None, None),
         ("", None, None),
+        # Dutch and German "intern" means "internal": the field decides.
+        ("Intern Accountmanager", "fulltime_permanent", "full_time"),
+        ("Commercieel medewerker intern", "Full-time", "full_time"),
+        ("Intern Transport Medewerker", "Full-time", "full_time"),
+        ("Intern Begeleider", "Part-time", "part_time"),
+        ("Vertriebsmitarbeiter intern (m/w/d)", "Full-time", "full_time"),
+        # ...and without a usable field the title still does.
+        ("Commercieel medewerker intern", None, "internship"),
+        ("Medewerker Marketing (stagiair / intern)", "Full-time", "internship"),
+        ("Internship Medewerker Marketing", "Full-time", "internship"),
+        ("Marketing Intern", "Full-time", "internship"),
+        ("Intern, Data Science", "Full-time", "internship"),
+        ("Praktikant/Intern", "Full-time", "internship"),
+        ("Praktikant/Intern als Mitarbeiter im Vertrieb", "Full-time", "internship"),
+        ("Marketing Intern (m/w/d)", "Full-time", "internship"),
+        ("Account Manager Intern", "Full-time", "internship"),
     ],
 )
 def test_resolve_job_type(title: str, employment: str | None, expected: str | None) -> None:
