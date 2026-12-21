@@ -135,10 +135,12 @@ cd frontend && pnpm run lint && pnpm test
 
 ## Project Reality Notes (Keep Accurate)
 
-- The backend has no published ports, but it is **not** private: the frontend
-  rewrites browser `/api/...` requests to it (`frontend/next.config.mjs`). Treat
-  every backend route as internet-facing; anonymous routes need their own input
-  limits and rate limits.
+- The backend has no published ports. Browsers reach it directly only through the
+  allowlist in `frontend/api-rewrites.mjs` (job detail by UUID and
+  `/api/maintenance`), but it is **not** private: public server actions and page
+  renders forward visitor input to many other routes, and the MCP server is
+  public. Keep treating every backend route as internet-facing; anonymous routes
+  need their own input limits and rate limits.
 - Nothing below `backend/app/api/` may import `app.api`. Response contracts live in
   `backend/app/schemas/` precisely so `services/` and `mcp_server.py` can share them.
   `TestLayering` in `backend/tests/test_import_chains.py` enforces this.
@@ -210,6 +212,15 @@ cd frontend && pnpm run lint && pnpm test
   pushes them to GHCR, and the `deploy` job runs the VPS forced command
   `internnexus <sha>` (pull + `up -d --wait --wait-timeout 1800`, rollback on failure; the
   script is root-owned `/usr/local/bin/deploy-app`, not in this repo).
+- The deploy does **not** update `/srv/internnexus/compose.yml`: it only changes image
+  tags. After merging a change to `deploy/compose.prod.yml` (CI prints a warning), back
+  up the server's file, copy the new one over it, check it with
+  `docker compose --env-file .env --env-file .deploy.env config -q`, and run
+  `docker compose --env-file .env --env-file .deploy.env up -d --remove-orphans --wait`.
+- The `backend` and `mcp` healthchecks call `/ready`, which queries the database through
+  pgbouncer, so a broken role, password or pool fails the deploy and rolls it back.
+  A rollback only changes image tags: undo a bad `.env` or compose edit by hand.
+  The MCP server answers `/ready` only on loopback.
 - `deploy/compose.prod.yml` must keep: a healthcheck on every long-running
   service, no published ports, `migrate` as a one-shot that backend/mcp wait on
   with `service_completed_successfully`, and only frontend/mcp on `edge`.
@@ -290,8 +301,8 @@ APP_DB_USER=internnexus_app
 APP_DB_PASSWORD=<password>
 ```
 
-Check right away: `/health` does not touch the database, so a wrong role or password
-still passes the deploy's `--wait`. Run
+Check right away. The `/ready` healthchecks make `--wait` fail on a wrong role or
+password, but only once the server's compose file has them. Run
 `docker compose --env-file .env --env-file .deploy.env exec backend curl -fsS localhost:8000/ready`
 (it queries the database) and confirm the site still loads. Rollback is removing those two lines. The 60 s `statement_timeout` also applies to the
 one-off CLIs above; if a long admin or maintenance statement is cancelled, run it as the

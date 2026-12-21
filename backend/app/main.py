@@ -28,6 +28,8 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.errors import APIError
 from app.infra.http_client import quiet_http_client_logs
 
+logger = logging.getLogger(__name__)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -131,6 +133,7 @@ async def readiness_check(request: Request) -> dict[str, str | dict[str, str]]:
             await connection.execute(text("SELECT 1"))
         checks["database"] = "ok"
     except Exception as exc:  # noqa: BLE001  # readiness: any database failure means not ready
+        logger.exception("Readiness check failed: database unavailable")
         checks["database"] = "error"
         raise APIError(error="DATABASE_UNAVAILABLE", message="Database unavailable", status_code=503, details=checks) from exc
 

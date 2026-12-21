@@ -25,6 +25,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -131,6 +132,27 @@ mcp = MCPServer(
 @mcp.custom_route("/health", methods=["GET"])
 async def health_check(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
+
+
+_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1"})
+
+
+@mcp.custom_route("/ready", methods=["GET"])
+async def readiness_check(request: Request) -> JSONResponse:
+    """Database readiness, for the container healthcheck only.
+
+    This server is public and the route has no rate limit, so other callers
+    get a 404 rather than an anonymous way to take pooled connections.
+    """
+    if request.client is None or request.client.host not in _LOOPBACK_CLIENTS:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    try:
+        async with db_runtime.async_engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001  # readiness: any database failure means not ready
+        logger.exception("MCP readiness check failed")
+        return JSONResponse({"status": "unavailable"}, status_code=503)
+    return JSONResponse({"status": "ready"})
 
 
 @dataclass(frozen=True)
