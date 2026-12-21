@@ -6,7 +6,7 @@ import logging
 from typing import Any, ClassVar, Literal
 
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
-from pipeline.stages.ingest.sources.utils import parse_iso_datetime, parse_job_type, parse_work_mode
+from pipeline.stages.ingest.sources.utils import parse_iso_datetime, parse_work_mode, resolve_job_type
 from pipeline.domain import JobSchema
 
 logger = logging.getLogger(__name__)
@@ -76,7 +76,7 @@ class AshbyClient(PipelineATSClient):
             apply_url=job.get("applyUrl") or job.get("jobUrl") or "",
             description_text=job.get("descriptionPlain") or job.get("descriptionHtml") or "",
             posted_at=parse_iso_datetime(job.get("publishedAt")),
-            job_type=parse_job_type(job.get("employmentType") or ""),
+            job_type=resolve_job_type(title, job.get("employmentType")),
             work_mode=self._determine_work_mode(job.get("isRemote"), location),
         )
 

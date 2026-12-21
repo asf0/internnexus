@@ -16,6 +16,7 @@ from pipeline.stages.cleanup.location.normalize import (
     _split_and_clean_parts,
     has_multiple_remote_locations,
     is_remote_pattern,
+    normalize_location,
 )
 
 
@@ -26,6 +27,13 @@ from pipeline.stages.cleanup.location.normalize import (
         ("Remote; Remote", True),
         ("Remote | Remote | Remote", True),
         ("London; Paris", False),
+        ("Remote - US; Remote - Canada", True),
+        ("Hybrid; Remote", True),
+        ("Hybrid; On-site", False),
+        ("Remote;", False),
+        ("London, UK | Remote", False),
+        ("San Francisco, CA; New York, NY; Remote", False),
+        ("Remote - US; New York, NY", False),
     ],
 )
 def test_has_multiple_remote_locations(location: str, expected: bool) -> None:
@@ -157,6 +165,26 @@ def test_infer_and_validate_country(
     expected: tuple[str | None, str | None],
 ) -> None:
     assert _infer_and_validate_country(city, state, country) == expected
+
+
+@pytest.mark.parametrize(
+    ("location", "is_remote", "is_multi_location"),
+    [
+        ("New York, NY; Remote", True, True),
+        ("Remote; London, UK", True, True),
+        ("New York, NY; Remote - US", True, True),
+        ("Remote; Remote", True, True),
+        ("Anywhere; Remote", True, True),
+        ("London; Paris", False, False),
+        ("Hybrid | London", False, False),
+        ("Austin, TX, Remote", True, False),
+    ],
+)
+def test_remote_segment_sets_the_remote_and_multi_location_flags(
+    location: str, is_remote: bool, is_multi_location: bool
+) -> None:
+    result = normalize_location(location)
+    assert (result["is_remote"], result["is_multi_location"]) == (is_remote, is_multi_location)
 
 
 def test_build_empty_result_preserves_input() -> None:

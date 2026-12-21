@@ -97,6 +97,7 @@ _ASHBY_PAYLOAD: dict[str, Any] = {
                 "source": "greenhouse",
                 "company": "Stripe",
                 "title": "Software Engineer Intern",
+                "job_type": "internship",
                 "location": "San Francisco, CA",
                 "apply_url": "https://boards.greenhouse.io/stripe/jobs/123",
                 "description_text": "<p>A sufficiently long internship description.</p>",
@@ -112,6 +113,7 @@ _ASHBY_PAYLOAD: dict[str, Any] = {
                 "source": "lever",
                 "company": "stripe",
                 "title": "Software Engineer Intern",
+                "job_type": "internship",
                 "location": "San Francisco, CA",
                 "apply_url": "https://jobs.lever.co/stripe/job-1",
                 "description_text": "<p>A sufficiently long internship description.</p>",
@@ -127,6 +129,7 @@ _ASHBY_PAYLOAD: dict[str, Any] = {
                 "source": "ashby",
                 "company": "Notion",
                 "title": "Software Engineer Intern",
+                "job_type": "internship",
                 "location": "San Francisco, California, United States",
                 "apply_url": "https://jobs.ashbyhq.com/notion/uuid-1/application",
                 "description_text": "A sufficiently long internship description.",
@@ -172,6 +175,7 @@ def test_source_client_contract(
         assert job.source == expected["source"]
         assert job.company == expected["company"]
         assert job.title == expected["title"]
+        assert job.job_type == expected["job_type"]
         assert job.location == expected["location"]
         assert job.apply_url == expected["apply_url"]
         assert job.description_text == expected["description_text"]

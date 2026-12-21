@@ -69,6 +69,10 @@ INVALID_CITY_PATTERN_STRINGS: Final[list[str]] = list(_required("invalid_city_pa
 INVALID_CITY_PATTERNS: Final[list[Pattern[str]]] = [
     re.compile(pattern, re.IGNORECASE) for pattern in INVALID_CITY_PATTERN_STRINGS
 ]
+#: A region code nothing expanded ("QLD", "BY", "US-TX"). It cannot show that a
+#: city named after a region is a different place. Goa is a full name, not a code.
+#: Used by Python and PostgreSQL.
+STATE_CODE_PATTERN: Final[str] = "^(?!Goa$)([A-Za-z]{2}-)?[A-Za-z0-9]{1,3}$"
 INVALID_STATES: Final[frozenset[str]] = _frozenset("invalid_states")
 CITIES_AS_STATES: Final[dict[str, str]] = _dict("cities_as_states")
 COUNTRIES_AS_STATES: Final[dict[str, str]] = _dict("countries_as_states")
@@ -89,6 +93,8 @@ BRAZILIAN_STATES: Final[frozenset[str]] = _frozenset("brazilian_states")
 COUNTRY_NAMES_AS_STATES: Final[frozenset[str]] = _frozenset("country_names_as_states")
 SINGLE_PART_COUNTRY_NAMES: Final[frozenset[str]] = _frozenset("single_part_country_names")
 MAJOR_CITY_STATE_NAMES: Final[frozenset[str]] = _frozenset("major_city_state_names")
+#: Country names that are just as much the city, so they are kept as one.
+CITY_STATE_NAMES: Final[frozenset[str]] = frozenset({"singapore"})
 
 ABBR_TO_STATE: Final[dict[str, str]] = {
     **{abbr: state for state, abbr in US_STATE_TO_ABBR.items()},
