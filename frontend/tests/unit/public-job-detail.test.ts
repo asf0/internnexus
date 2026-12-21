@@ -28,7 +28,10 @@ describe('fetchPublicJobDetail', () => {
   beforeEach(() => {
     headers.mockReset().mockResolvedValue(new Headers());
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   const ok = () => new Response(JSON.stringify(job), { status: 200 });
 
@@ -61,12 +64,31 @@ describe('fetchPublicJobDetail', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('throws when the retry fails as well', async () => {
+  it('outlasts a backend restart of about two seconds', async () => {
+    vi.useFakeTimers();
+    const upAt = Date.now() + 2000;
+    const fetchMock = vi.fn(async () => {
+      if (Date.now() < upAt) throw new TypeError('fetch failed');
+      return ok();
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = fetchPublicJobDetail(job.id);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toEqual(job);
+  });
+
+  it('gives up after a bounded number of retries', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
     const fetchMock = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(fetchPublicJobDetail(job.id)).rejects.toThrow('fetch failed');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const result = expect(fetchPublicJobDetail(job.id)).rejects.toThrow('fetch failed');
+    await vi.runAllTimersAsync();
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(Date.now() - started).toBeLessThanOrEqual(3000);
   });
 
   // A live job must never render as a 404 because of a rate limit.

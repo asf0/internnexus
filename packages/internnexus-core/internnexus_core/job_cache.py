@@ -23,7 +23,7 @@ async def invalidate_public_job_cache(
     frontend_internal_url: str,
     secret: str,
 ) -> None:
-    """Ask Next.js to revalidate changed public job entries after a DB commit.
+    """Tell the frontend which public jobs changed after a DB commit.
 
     This must never make an already-committed write fail.
     """

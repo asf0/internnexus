@@ -8,7 +8,8 @@ import { fetchRelatedJobs } from './api';
 import { isJobGoneStatus, isUuid } from './utils';
 import type { JobDetail } from './types/job';
 
-const BACKEND_ERROR_RETRY_DELAY_MS = 250;
+/** About 2.5 s in total, to ride out a short backend restart. */
+const BACKEND_ERROR_RETRY_DELAYS_MS = [250, 750, 1500];
 
 /**
  * Fetches the anonymous public representation of one job, once per request:
@@ -26,18 +27,22 @@ export const fetchPublicJobDetail = cache(async (jobId: string): Promise<JobDeta
   const load = (headers?: Record<string, string>): Promise<Response> =>
     fetch(`${BACKEND_URL}/jobs/${jobId}`, { cache: 'no-store', ...(headers && { headers }) });
 
-  let response = await load().catch(() => null);
+  // A 5xx or a refused connection is usually a transient deploy/restart, not a
+  // content verdict. Retrying keeps the render from surfacing an error shell
+  // that crawlers record as a soft 404.
+  let response: Response | null = null;
+  for (const delay of BACKEND_ERROR_RETRY_DELAYS_MS) {
+    response = await load().catch(() => null);
+    if (response && response.status < 500) break;
+    response = null;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  response ??= await load();
 
-  if (response?.status === 429) {
+  if (response.status === 429) {
     // Calls without a visitor address share one rate-limit bucket per job. When
     // a busy posting empties it, spend the visitor's own allowance instead.
     response = await load(await getClientForwardHeaders());
-  } else if (!response || response.status >= 500) {
-    // A 5xx or a refused connection is usually a transient deploy/restart, not
-    // a content verdict. One quick retry keeps the render from surfacing an
-    // error shell that crawlers record as a soft 404.
-    await new Promise((resolve) => setTimeout(resolve, BACKEND_ERROR_RETRY_DELAY_MS));
-    response = await load();
   }
 
   if (isJobGoneStatus(response.status)) return null;
