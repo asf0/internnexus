@@ -53,16 +53,21 @@ def tsquery_word(word: str, symbol: str, weight: str = "") -> str:
     return f"{word}:{flags}" if flags else word
 
 
-def build_tsquery(node: Node, *, weighted: bool = True) -> str:
-    """The search as one PostgreSQL tsquery; without weights, its fields are ignored."""
+def build_tsquery(node: Node, *, index_only: bool = False) -> str:
+    """The search as one PostgreSQL tsquery.
+
+    ``index_only`` leaves out what the GIN index cannot check, so that asking it
+    never loads a stored vector: fields, and the order of words in a phrase.
+    """
     if isinstance(node, SearchTerm):
         words = SEARCH_WORD_RE.findall(node.value.lower())[:5]
-        weight = _WEIGHTS.get(node.field or "", "") if weighted else ""
+        weight = "" if index_only else _WEIGHTS.get(node.field or "", "")
         if not node.is_exact:
             return " & ".join(tsquery_word(word, symbol, weight) for word, symbol in words)
-        return f"({' <-> '.join(f'{word}:{weight}' if weight else word for word, _ in words)})" if words else ""
+        operator = " & " if index_only else " <-> "
+        return f"({operator.join(f'{word}:{weight}' if weight else word for word, _ in words)})" if words else ""
 
-    parts = [part for term in node.terms if (part := build_tsquery(term, weighted=weighted))]
+    parts = [part for term in node.terms if (part := build_tsquery(term, index_only=index_only))]
     if not parts:
         return ""
     if node.operator == "NOT":
@@ -137,19 +142,19 @@ def _short_vector(fields: set[str | None]) -> ColumnElement:
 
 
 def _candidate_tsquery(node: Node) -> str:
-    """An unweighted tsquery every match of ``node`` satisfies; empty if there is none to offer.
+    """A tsquery the index can answer and every match of ``node`` satisfies; empty if there is none to offer.
 
     The words that must be absent are left out of a conjunction. An alternative
     that has any offers nothing: a job may match through their absence alone.
     """
     if isinstance(node, SearchTerm):
-        return build_tsquery(node, weighted=False)
+        return build_tsquery(node, index_only=True)
     if node.operator == "AND":
         parts = [part for term in node.terms if (part := _candidate_tsquery(term))]
         return f"({' & '.join(parts)})" if parts else ""
     if node.operator == "NOT" or _has_negation(node):
         return ""
-    return build_tsquery(node, weighted=False)
+    return build_tsquery(node, index_only=True)
 
 
 def _has_negation(node: Node) -> bool:

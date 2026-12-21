@@ -192,3 +192,11 @@ def test_a_mixed_search_keeps_the_field_out_of_the_full_vector_condition() -> No
     where = _sql("title:engineer python").split("WHERE", 1)[1].split("ORDER BY", 1)[0]
     searched = re.findall(r"jobs\.search_vector @@ to_tsquery\('english'::REGCONFIG, '([^']*)'", where)
     assert searched == ["(engineer:*)", "(python:*)"]
+
+
+def test_a_scoped_phrase_asks_the_index_for_its_words_only() -> None:
+    """Checking a phrase on ``search_vector`` loads it: word positions are not in the index either."""
+    where = _sql('title:"software engineer"').split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    assert re.findall(r"jobs\.search_vector @@ to_tsquery\('english'::REGCONFIG, '([^']*)'", where) == [
+        "((software & engineer))"
+    ]
