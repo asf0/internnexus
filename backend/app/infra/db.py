@@ -49,6 +49,11 @@ _heavy_query_slots = asyncio.Semaphore(MAX_CONCURRENT_HEAVY_QUERIES)
 # so a lower value would break searches that work today.
 HEAVY_QUERY_TIMEOUT_SECONDS = 45
 _QUERY_CANCELED = "57014"
+# The server's 8 MB hold a bitmap of about 131,000 table pages; jobs has more.
+# Past that PostgreSQL remembers whole pages only and rechecks each of their rows,
+# which for a keyword search means loading every row's search vector: ten times
+# the reads. 32 MB is enough for a 4 GB table.
+HEAVY_QUERY_WORK_MEM = "32MB"
 
 # Below MAX_CONCURRENT_HEAVY_QUERIES, so no single address can hold every slot
 # (somebody with two addresses, such as IPv4 and IPv6, still can). A filtered
@@ -116,8 +121,8 @@ async def heavy_query_session(session_factory: SessionFactory | None = None) -> 
         async with (session_factory or get_session_factory())() as session:
             # Transaction-local (is_local = true), so pooled connections are unaffected.
             await session.execute(
-                text("SELECT set_config('statement_timeout', :limit, true)"),
-                {"limit": f"{HEAVY_QUERY_TIMEOUT_SECONDS}s"},
+                text("SELECT set_config('statement_timeout', :limit, true), set_config('work_mem', :work_mem, true)"),
+                {"limit": f"{HEAVY_QUERY_TIMEOUT_SECONDS}s", "work_mem": HEAVY_QUERY_WORK_MEM},
             )
             yield session
     except DBAPIError as exc:
