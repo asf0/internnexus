@@ -496,6 +496,14 @@
     },
     {
       "source_file": "repositories/orphan_sweep.py",
+      "from_module": "collections.abc",
+      "imported_names": [
+        "Mapping"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
       "from_module": "dataclasses",
       "imported_names": [
         "dataclass",
@@ -510,6 +518,14 @@
         "datetime",
         "timedelta",
         "timezone"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "json",
+      "imported_names": [
+        "json"
       ],
       "kind": "top-level"
     },
@@ -829,7 +845,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "collections.abc",
       "imported_names": [
-        "Sequence"
+        "Sequence",
+        "Set"
       ],
       "kind": "top-level"
     },
@@ -853,7 +870,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "internnexus_core.embedding",
       "imported_names": [
-        "EmbeddingAuthError"
+        "EmbeddingAuthError",
+        "EmbeddingError"
       ],
       "kind": "top-level"
     },
@@ -896,6 +914,16 @@
       "imported_names": [
         "JobClassifier",
         "LocalJobClassifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/classify_step.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "MAX_CONSECUTIVE_FAILURES",
+        "ClassificationError",
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },
@@ -1267,6 +1295,14 @@
       "kind": "top-level"
     },
     {
+      "source_file": "runtime/orchestrator/runner.py",
+      "from_module": "uuid",
+      "imported_names": [
+        "UUID"
+      ],
+      "kind": "top-level"
+    },
+    {
       "source_file": "runtime/orchestrator/runner_protocol.py",
       "from_module": "__future__",
       "imported_names": [
@@ -1405,6 +1441,14 @@
         "get_local_classifier",
         "reset_classifier_async",
         "reset_local_classifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },

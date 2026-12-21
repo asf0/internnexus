@@ -458,7 +458,7 @@ export const AdminOverviewSchema = z.object({
   }),
   boards: z.object({
     total: z.number(),
-    unverified_3d: z.number(),
+    unverified_11d: z.number(),
     unverified_14d: z.number(),
   }),
   users: z.object({
@@ -491,7 +491,7 @@ export const BoardSourceStatsSchema = z.object({
   boards: z.number(),
   jobs_listed: z.number(),
   active_jobs: z.number(),
-  unverified_3d: z.number(),
+  unverified_11d: z.number(),
   unverified_14d: z.number(),
   last_verified_at: z.string().nullable(),
 });

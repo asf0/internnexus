@@ -2,11 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from pipeline.runtime.classify_step import _TRANSIENT_REASONS
 from pipeline.stages.classification import classifier as classifier_mod
 from pipeline.stages.classification import response_parser as classifier_mod_response_parser
+from pipeline.stages.classification.llm_client import (
+    MAX_CONSECUTIVE_FAILURES,
+    MIN_OUTAGE_SECONDS,
+    PROBE_INTERVAL_SECONDS,
+    ClassificationAuthError,
+    ClassificationUnavailableError,
+    RequestRejectedError,
+)
 
 
 def test_extract_batch_categories_accepts_json_array_in_input_order():
@@ -315,7 +326,7 @@ async def test_fallback_does_not_deadlock_with_a_single_request_slot(monkeypatch
 
     async def _batch(jobs):
         if failure == "raises":
-            raise RuntimeError("upstream 500")
+            raise RequestRejectedError("413")
         return [(None, "invalid_json", "not json")] * len(jobs)
 
     client.classify_prompt_batch_with_reasons = _batch
@@ -376,3 +387,308 @@ async def test_batch_reply_with_a_foreign_id_is_reclassified_job_by_job(monkeypa
 
     assert individual_jobs == jobs
     assert result == [("software_engineering", "ok"), ("finance", "ok")]
+
+
+@pytest.fixture
+def endpoint(monkeypatch, tmp_path):
+    """Build a classifier over a fake endpoint: ``endpoint(handler)`` gives it, its requests and its sleeps."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    settings = SimpleNamespace(
+        resolved_classification_model="model",
+        openai_base_url="http://llm.invalid",
+        openai_classification_url=None,
+        classification_timeout_seconds=1.0,
+        classification_max_concurrent=4,
+        classification_batch_size=10,
+        classification_temperature=0.0,
+        classification_openai_max_tokens=64,
+        classification_openai_batch_min_tokens=256,
+        classification_openai_batch_tokens_per_job=48,
+        classification_parse_retry_attempts=0,
+        classification_disable_thinking=False,
+        classification_api_key=None,
+    )
+    monkeypatch.setattr(classifier_mod, "get_settings", lambda: settings)
+    sleeps: list[float] = []
+    real_sleep = asyncio.sleep
+
+    clock = [1000.0]
+
+    async def _sleep(delay):
+        sleeps.append(delay)
+        clock[0] += delay
+        await real_sleep(0)
+
+    monkeypatch.setattr("pipeline.stages.classification.llm_client.asyncio.sleep", _sleep)
+    monkeypatch.setattr("pipeline.stages.classification.llm_client.monotonic", lambda: clock[0], raising=False)
+
+    def build(handler):
+        requests: list[int] = []
+
+        def _handle(request: httpx.Request) -> httpx.Response:
+            prompt = json.loads(request.content)["messages"][-1]["content"]
+            batch = [index for index in range(10) if f"Title {index}" in prompt]
+            requests.append(len(batch))
+            return handler(request, batch)
+
+        classifier = classifier_mod.JobClassifier()
+        classifier._client._client = httpx.AsyncClient(transport=httpx.MockTransport(_handle))
+        return classifier, requests, sleeps
+
+    return build
+
+
+def _jobs(count: int) -> list[tuple[str, str]]:
+    return [(f"Title {i % 10}", "Build APIs") for i in range(count)]
+
+
+def _reply(batch: list[int]) -> httpx.Response:
+    content = json.dumps([{"id": str(i), "category": "finance"} for i in range(len(batch))])
+    return httpx.Response(200, json={"choices": [{"message": {"content": content if len(batch) > 1 else "finance"}}]})
+
+
+def _connection_refused(request, _batch):
+    raise httpx.ConnectError("refused", request=request)
+
+
+def _timed_out(request, _batch):
+    raise httpx.ReadTimeout("slow", request=request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "attempts"),
+    [
+        (_connection_refused, 3),
+        (lambda *_: httpx.Response(429), 3),
+        (lambda *_: httpx.Response(500), 3),
+        (lambda *_: httpx.Response(503), 3),
+        (lambda *_: httpx.Response(404), 1),
+        (lambda *_: httpx.Response(200, text="<html>gateway</html>"), 1),
+    ],
+)
+async def test_a_batch_that_got_no_answer_is_not_retried_job_by_job(endpoint, handler, attempts):
+    classifier, requests, _sleeps = endpoint(handler)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert requests == [10] * attempts
+    assert {category for category, _reason in result} == {None}
+    assert {reason for _category, reason in result} <= {"http_or_timeout_error", "unexpected_error"}
+    assert classifier.stop_error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
+async def test_a_refused_batch_is_retried_job_by_job(endpoint, status):
+    classifier, requests, _sleeps = endpoint(
+        lambda _request, batch: httpx.Response(status) if len(batch) > 1 else _reply(batch)
+    )
+
+    # Ten refused batches: the endpoint is answering, so it is not given up on.
+    result = await classifier.classify_batch_with_reasons(_jobs(100))
+
+    assert result == [("finance", "ok")] * 100
+    assert sorted(requests) == [1] * 100 + [10] * 10
+    assert classifier.stop_error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler", [_connection_refused, lambda *_: httpx.Response(503), _timed_out])
+async def test_an_outage_stops_within_a_bounded_number_of_requests(endpoint, handler):
+    classifier, requests, _sleeps = endpoint(handler)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    # Up to three more requests are in flight when the fifth one fails, then one
+    # probe at a time until the outage is long enough; three attempts each. A
+    # batch that timed out also tries one of its jobs: up to four more.
+    probes = math.ceil(MIN_OUTAGE_SECONDS / PROBE_INTERVAL_SECONDS)
+    assert len(requests) <= (MAX_CONSECUTIVE_FAILURES + 3 + 4 + probes) * 3
+    assert result == [(None, "http_or_timeout_error")] * 2000
+    assert isinstance(classifier.stop_error, ClassificationUnavailableError)
+
+    sent = len(requests)
+    await classifier.classify_batch_with_reasons(_jobs(20))
+    assert len(requests) == sent
+
+
+@pytest.mark.asyncio
+async def test_a_model_server_restart_does_not_stop_classification(endpoint):
+    clock = []
+
+    def _down_for_the_first_30_requests(request, batch):
+        clock.append(1)
+        return _connection_refused(request, batch) if len(clock) <= 30 else _reply(batch)
+
+    classifier, _requests, _sleeps = endpoint(_down_for_the_first_30_requests)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    assert classifier.stop_error is None
+    # Only the ten batches that used up their attempts stay pending.
+    assert sum(category == "finance" for category, _reason in result) == 1900
+
+
+@pytest.mark.asyncio
+async def test_failures_that_are_not_consecutive_do_not_stop_classification(endpoint):
+    batches = 0
+
+    def _every_other(_request, batch):
+        nonlocal batches
+        batches += 1
+        return httpx.Response(404) if batches % 2 else _reply(batch)
+
+    classifier, _requests, _sleeps = endpoint(_every_other)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(400))
+
+    assert classifier.stop_error is None
+    assert sum(category == "finance" for category, _reason in result) == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "sent"), [(401, 4), (403, (MAX_CONSECUTIVE_FAILURES + 3) * 3)])
+async def test_rejected_credentials_stop_classification(endpoint, status, sent):
+    classifier, requests, _sleeps = endpoint(lambda *_: httpx.Response(status, text="bad key s3cret"))
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    assert len(requests) <= sent  # including those already in flight
+    assert result == [(None, "http_or_timeout_error")] * 2000
+    assert isinstance(classifier.stop_error, ClassificationAuthError)
+    assert "s3cret" not in str(classifier.stop_error)  # stored in pipeline_runs.error_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
+async def test_a_job_the_endpoint_refuses_counts_as_an_attempt_and_stops_nothing(endpoint, status):
+    """Even when it is in the very first request, as the newest posting is on every run."""
+    classifier, _requests, _sleeps = endpoint(
+        lambda _request, batch: httpx.Response(status, text="flagged") if 0 in batch else _reply(batch)
+    )
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert result == [(None, "request_refused"), *[("finance", "ok")] * 9]
+    assert classifier.stop_error is None
+    assert "request_refused" not in _TRANSIENT_REASONS
+
+
+@pytest.mark.asyncio
+async def test_an_endpoint_that_refuses_everything_counts_against_no_job(endpoint):
+    """E.g. a wrong model name: it must not park the whole backlog after three runs."""
+    classifier, _requests, _sleeps = endpoint(lambda *_: httpx.Response(400))
+
+    result = await classifier.classify_batch_with_reasons(_jobs(100))
+
+    assert {reason for _category, reason in result} == {"http_or_timeout_error"} <= _TRANSIENT_REASONS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 413, 422])
+async def test_a_cluster_of_refused_jobs_is_not_mistaken_for_a_bad_key(endpoint, status):
+    """Refused jobs pile up next to each other once the healthy ones are classified."""
+    # Every job is refused; only a prompt that is not one of ours gets an answer.
+    classifier, _requests, _sleeps = endpoint(
+        lambda _request, batch: httpx.Response(status) if batch else _reply(batch)
+    )
+
+    result = await classifier.classify_batch_with_reasons(_jobs(40))
+
+    assert classifier.stop_error is None
+    assert result == [(None, "request_refused")] * 40  # counted, so they are parked after three runs
+
+
+@pytest.mark.asyncio
+async def test_a_refused_job_titled_like_the_check_job_stops_nothing(endpoint):
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, _batch: httpx.Response(403) if b"flagged posting" in request.content else _reply([0])
+    )
+
+    result = await classifier.classify_batch_with_reasons([("Software Engineer", "flagged posting")] * 12)
+
+    assert classifier.stop_error is None
+    assert result == [(None, "request_refused")] * 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrency", [1, 4, 8])
+async def test_batches_too_slow_for_the_timeout_are_classified_job_by_job(endpoint, concurrency):
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, batch: _timed_out(request, batch) if len(batch) > 1 else _reply(batch)
+    )
+    classifier._client.max_concurrent = concurrency
+
+    result = await classifier.classify_batch_with_reasons(_jobs(400))
+
+    assert result == [("finance", "ok")] * 400
+    assert classifier.stop_error is None
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_timed_out_tries_one_job_before_the_rest(endpoint):
+    classifier, requests, _sleeps = endpoint(_timed_out)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    # The batch itself is not sent again: it would only time out twice more first.
+    assert requests == [10] + [1] * 3
+    assert result == [(None, "http_or_timeout_error")] * 10
+
+
+@pytest.mark.asyncio
+async def test_a_job_too_slow_even_alone_does_not_always_hold_back_its_batch(endpoint, monkeypatch):
+    """The job tried alone varies, so the others get their turn on a later run at the latest."""
+    classifier, _requests, _sleeps = endpoint(
+        lambda request, batch: _timed_out(request, batch) if len(batch) > 1 or 0 in batch else _reply(batch)
+    )
+    monkeypatch.setattr(classifier_mod.random, "randrange", lambda count: count - 1)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert result == [(None, "http_or_timeout_error"), *[("finance", "ok")] * 9]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "stops"), [(403, True), (400, False)])
+async def test_an_endpoint_that_starts_refusing_everything_mid_run_parks_no_backlog(endpoint, status, stops):
+    """A revoked key or spent quota (403), or a model that was unloaded (400), after some good replies."""
+    answered = 0
+
+    def handler(_request, batch):
+        nonlocal answered
+        answered += 1
+        return _reply(batch) if answered <= 10 else httpx.Response(status)
+
+    classifier, requests, _sleeps = endpoint(handler)
+
+    result = await classifier.classify_batch_with_reasons(_jobs(2000))
+
+    assert sum(category == "finance" for category, _reason in result) == 100
+    assert sum(reason == "request_refused" for _category, reason in result) < MAX_CONSECUTIVE_FAILURES
+    assert isinstance(classifier.stop_error, ClassificationAuthError) is stops
+    if stops:
+        # Each lone job beyond the fourth sends a check job before giving up.
+        assert len(requests) <= 10 + (MAX_CONSECUTIVE_FAILURES + 3) * 3
+
+
+@pytest.mark.asyncio
+async def test_old_failures_do_not_make_a_short_blip_look_like_a_long_outage(endpoint):
+    classifier, _requests, _sleeps = endpoint(_connection_refused)
+    await classifier.classify_batch_with_reasons(_jobs(10 * (MAX_CONSECUTIVE_FAILURES - 1)))
+    await asyncio.sleep(3600)  # the fixture's clock, not real time
+
+    await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert classifier.stop_error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("retry_after", "delay"), [("7", 7.0), ("86400", 60.0)])
+async def test_retry_after_is_honoured_up_to_a_ceiling(endpoint, retry_after, delay):
+    classifier, _requests, sleeps = endpoint(lambda *_: httpx.Response(429, headers={"retry-after": retry_after}))
+
+    await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert sleeps == [delay, delay]

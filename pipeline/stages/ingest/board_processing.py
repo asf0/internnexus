@@ -52,6 +52,8 @@ class IngestTotals:
     boards_unchanged: int = 0
     boards_fast_path: int = 0
     boards_incomplete: int = 0
+    # Of ``boards_fetched``, those for which no request was made this run.
+    boards_not_requested: int = 0
     change_reasons: Counter[str] = field(default_factory=Counter)
 
 
@@ -249,6 +251,16 @@ async def process_ingest_board(
         totals.boards_incomplete += 1
         return 0
 
+    if not board.requested and board.error is None:
+        # Skipped by its refresh cadence. Its stored snapshot stands, but its
+        # ``last_verified_at`` must keep ageing: only an answer from the
+        # provider is evidence that the board is alive (see ``orphan_sweep``).
+        totals.total_fetched += board.unchanged_job_count
+        totals.boards_unchanged += 1
+        totals.boards_fast_path += 1
+        totals.boards_not_requested += 1
+        return board.unchanged_job_count
+
     if board.unchanged_board_hash is not None and not bootstrap:
         matched, job_count = await reconcile_unchanged_board(
             db, board.source, board.slug, board.unchanged_board_hash
@@ -332,4 +344,8 @@ async def process_ingest_board(
             totals=totals,
             response_cache=response_cache,
         )
+    if not board.requested:
+        # Counted last: a board that raises above stays in the attempted ones,
+        # like every other board in ``boards_incomplete``.
+        totals.boards_not_requested += 1
     return listed

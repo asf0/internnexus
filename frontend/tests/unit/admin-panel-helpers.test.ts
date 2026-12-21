@@ -81,7 +81,7 @@ const healthyOverview = {
     running_commands: 0,
   },
   jobs: { newest_seen_at: hoursAgo(2), newest_posted_at: hoursAgo(5) },
-  boards: { total: 100, unverified_3d: 0, unverified_14d: 0 },
+  boards: { total: 100, unverified_11d: 0, unverified_14d: 0 },
 };
 
 describe('health readings', () => {
@@ -137,13 +137,13 @@ describe('health readings', () => {
   it('grades unverified boards and links to the filtered list', () => {
     const warn = boardsReading({
       ...healthyOverview,
-      boards: { total: 100, unverified_3d: 4, unverified_14d: 0 },
+      boards: { total: 100, unverified_11d: 4, unverified_14d: 0 },
     });
     expect(warn.level).toBe('warn');
-    expect(warn.href).toBe('/admin/boards?min_days=3');
+    expect(warn.href).toBe('/admin/boards?min_days=11');
     const bad = boardsReading({
       ...healthyOverview,
-      boards: { total: 100, unverified_3d: 4, unverified_14d: 1 },
+      boards: { total: 100, unverified_11d: 4, unverified_14d: 1 },
     });
     expect(bad.level).toBe('bad');
     expect(bad.value).toBe('1 unverified 14+ days');

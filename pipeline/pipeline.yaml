@@ -18,7 +18,8 @@ ingest:
     suspicious_drop_min_count: 20
     smartrecruiters_refresh_days: 21
     rippling_refresh_days: 21
-    empty_board_refresh_days: 14
+    # Both refresh cadences must stay below sync.board_stale_days (checked at startup).
+    empty_board_refresh_days: 10
     source_board_active_window_days: 1
     source_board_refresh_days:
         workable: 10

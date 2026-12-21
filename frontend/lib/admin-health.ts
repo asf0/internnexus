@@ -32,7 +32,7 @@ interface OverviewInput {
   };
   readonly boards: {
     readonly total: number;
-    readonly unverified_3d: number;
+    readonly unverified_11d: number;
     readonly unverified_14d: number;
   };
 }
@@ -103,20 +103,20 @@ export function freshnessReading(overview: OverviewInput, now: number): HealthRe
 }
 
 export function boardsReading(overview: OverviewInput): HealthReading {
-  const { total, unverified_3d: stale3, unverified_14d: stale14 } = overview.boards;
+  const { total, unverified_11d: overdue, unverified_14d: stale14 } = overview.boards;
   let level: HealthLevel = 'ok';
   if (stale14 > 0) level = 'bad';
-  else if (stale3 > 0) level = 'warn';
+  else if (overdue > 0) level = 'warn';
   let value = 'All verified';
   if (stale14 > 0) value = `${stale14.toLocaleString('en-US')} unverified 14+ days`;
-  else if (stale3 > 0) value = `${stale3.toLocaleString('en-US')} unverified 3+ days`;
+  else if (overdue > 0) value = `${overdue.toLocaleString('en-US')} unverified 11+ days`;
   return {
     key: 'boards',
     title: 'Boards',
     level,
     value,
     detail: `${total.toLocaleString('en-US')} boards tracked`,
-    href: stale3 > 0 ? '/admin/boards?min_days=3' : '/admin/boards',
+    href: overdue > 0 ? '/admin/boards?min_days=11' : '/admin/boards',
   };
 }
 
