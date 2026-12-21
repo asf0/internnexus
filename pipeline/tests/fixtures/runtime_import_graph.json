@@ -257,6 +257,107 @@
       "kind": "top-level"
     },
     {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "__future__",
+      "imported_names": [
+        "annotations"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "datetime",
+      "imported_names": [
+        "datetime"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "functools",
+      "imported_names": [
+        "partial"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "logging",
+      "imported_names": [
+        "logging"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "pipeline.domain.filter_fields",
+      "imported_names": [
+        "job_type_from_title",
+        "work_mode_from_text"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "pipeline.infra.job_cache",
+      "imported_names": [
+        "invalidate_job_detail_cache"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "pipeline.infra.models",
+      "imported_names": [
+        "Job",
+        "JobSource"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "pipeline.repositories.db_retry",
+      "imported_names": [
+        "with_db_retry"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "sqlalchemy",
+      "imported_names": [
+        "Table",
+        "bindparam",
+        "select",
+        "update"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "sqlalchemy.ext.asyncio",
+      "imported_names": [
+        "AsyncSession"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "typing",
+      "imported_names": [
+        "cast"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/filter_fields_fill.py",
+      "from_module": "uuid",
+      "imported_names": [
+        "UUID"
+      ],
+      "kind": "top-level"
+    },
+    {
       "source_file": "repositories/job_text_sql.py",
       "from_module": "__future__",
       "imported_names": [
@@ -327,6 +428,15 @@
     },
     {
       "source_file": "repositories/job_upsert.py",
+      "from_module": "pipeline.domain.filter_fields",
+      "imported_names": [
+        "job_type_from_title",
+        "work_mode_from_text"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/job_upsert.py",
       "from_module": "pipeline.domain.job_identity",
       "imported_names": [
         "fingerprint_for"
@@ -386,6 +496,14 @@
     },
     {
       "source_file": "repositories/orphan_sweep.py",
+      "from_module": "collections.abc",
+      "imported_names": [
+        "Mapping"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
       "from_module": "dataclasses",
       "imported_names": [
         "dataclass",
@@ -400,6 +518,14 @@
         "datetime",
         "timedelta",
         "timezone"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "json",
+      "imported_names": [
+        "json"
       ],
       "kind": "top-level"
     },
@@ -719,7 +845,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "collections.abc",
       "imported_names": [
-        "Sequence"
+        "Sequence",
+        "Set"
       ],
       "kind": "top-level"
     },
@@ -743,7 +870,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "internnexus_core.embedding",
       "imported_names": [
-        "EmbeddingAuthError"
+        "EmbeddingAuthError",
+        "EmbeddingError"
       ],
       "kind": "top-level"
     },
@@ -786,6 +914,16 @@
       "imported_names": [
         "JobClassifier",
         "LocalJobClassifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/classify_step.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "MAX_CONSECUTIVE_FAILURES",
+        "ClassificationError",
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },
@@ -1157,6 +1295,14 @@
       "kind": "top-level"
     },
     {
+      "source_file": "runtime/orchestrator/runner.py",
+      "from_module": "uuid",
+      "imported_names": [
+        "UUID"
+      ],
+      "kind": "top-level"
+    },
+    {
       "source_file": "runtime/orchestrator/runner_protocol.py",
       "from_module": "__future__",
       "imported_names": [
@@ -1239,6 +1385,14 @@
     },
     {
       "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "pipeline.repositories.filter_fields_fill",
+      "imported_names": [
+        "fill_filter_fields"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
       "from_module": "pipeline.runtime",
       "imported_names": [
         "PipelineStateManager",
@@ -1287,6 +1441,14 @@
         "get_local_classifier",
         "reset_classifier_async",
         "reset_local_classifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },

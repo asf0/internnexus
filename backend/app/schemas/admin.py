@@ -48,6 +48,7 @@ class AdminJobResponse(BaseModel):
     work_mode: str | None = None
     posted_at: datetime | None = None
     is_active: bool
+    admin_hidden_at: datetime | None = None
     click_count: int = 0
     created_at: datetime | None = None
 
@@ -328,7 +329,7 @@ class OverviewJobs(BaseModel):
 
 class OverviewBoards(BaseModel):
     total: int = 0
-    unverified_3d: int = 0
+    unverified_11d: int = 0
     unverified_14d: int = 0
 
 
@@ -377,7 +378,7 @@ class BoardSourceStats(BaseModel):
     boards: int
     jobs_listed: int
     active_jobs: int
-    unverified_3d: int
+    unverified_11d: int
     unverified_14d: int
     last_verified_at: datetime | None = None
 

@@ -12,7 +12,10 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from internnexus_core.jobs import WorkMode
+
 from app.infra.config import get_settings
+from app.services.jobs.filter_values import parse_work_mode
 
 _TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+#\.\-]{1,}")
 _STOPWORDS = {
@@ -110,29 +113,28 @@ def skill_title_score(
 
 
 def work_mode_score(work_mode: str | None, signals: ResumeSignals) -> float:
-    raw_mode = work_mode
-    mode = str(raw_mode or "").strip().lower()
+    mode = parse_work_mode(work_mode)
     explicit_preference = signals.prefers_remote or signals.prefers_hybrid or signals.prefers_onsite
     if not explicit_preference:
         return 0.5
-    if not mode:
+    if mode is None:
         return 0.5
     if signals.prefers_remote:
-        if mode == "remote":
+        if mode is WorkMode.remote:
             return 1.0
-        if mode == "hybrid":
+        if mode is WorkMode.hybrid:
             return 0.7
         return 0.2
     if signals.prefers_hybrid:
-        if mode == "hybrid":
+        if mode is WorkMode.hybrid:
             return 1.0
-        if mode == "remote":
+        if mode is WorkMode.remote:
             return 0.7
         return 0.4
     if signals.prefers_onsite:
-        if mode in {"on-site", "onsite", "on site"}:
+        if mode is WorkMode.on_site:
             return 1.0
-        if mode == "hybrid":
+        if mode is WorkMode.hybrid:
             return 0.7
         return 0.3
     return 0.5

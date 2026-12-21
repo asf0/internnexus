@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -330,121 +331,121 @@ async def test_unchanged_postings_count_as_fetched_jobs():
     assert stats.jobs_fetched == 2
 
 
+NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
+
+
+async def _settled_run(fetch, *, now, empty=None, empty_days=0, dormant=None, dormant_days=0, extra=(), stats=None):
+    return [
+        board
+        async for board in source_stream.fetch_source_jobs_streamed(
+            "Workable",
+            [*(empty or {}), *(dormant or {}), *extra],
+            fetch,
+            chunk_size=10,
+            api_fetch_concurrency=2,
+            not_found_cooldown_hours=1,
+            stats=stats,
+            settled_empty_boards=empty,
+            empty_board_refresh_days=empty_days,
+            settled_dormant_boards=dormant,
+            dormant_board_refresh_days=dormant_days,
+            now=now,
+        )
+    ]
+
+
 @pytest.mark.asyncio
-async def test_settled_empty_boards_skip_fetch_until_refresh_day():
-    from datetime import date, timedelta
+@pytest.mark.parametrize("kind", ["empty", "dormant"])
+@pytest.mark.parametrize("run_days", [range(0, 60, 1), range(0, 60, 2), range(0, 60, 5), range(0, 60, 7), [1, 2, 9, 23, 24, 50]])
+async def test_every_settled_board_is_refreshed_on_time_whatever_the_run_schedule(kind, run_days):
+    refresh_days = 10
+    verified = {f"b{i}": NOW for i in range(60)}
 
-    slugs = [f"empty-{i}" for i in range(40)] + ["active-1"]
-    settled_empty = {f"empty-{i}": f"hash-{i}" for i in range(40)}
-    fetched_by_day: list[set[str]] = []
-    start = date(2026, 12, 18)
+    for day in run_days:
+        now = NOW + timedelta(days=day)
+        requested: set[str] = set()
+        fetch = lambda slug: requested.add(slug) or []  # noqa: E731
+        if kind == "empty":
+            boards = await _settled_run(fetch, now=now, empty=verified, empty_days=refresh_days)
+        else:
+            dormant = {slug: (3, at) for slug, at in verified.items()}
+            boards = await _settled_run(fetch, now=now, dormant=dormant, dormant_days=refresh_days)
 
-    for offset in range(7):
-        fetched: set[str] = set()
+        assert {board.slug for board in boards if board.requested} == requested
+        ages = {slug: now - at for slug, at in verified.items()}
+        assert {slug for slug, age in ages.items() if age >= timedelta(days=refresh_days)} <= requested
+        assert all(ages[slug] >= timedelta(days=refresh_days / 2) for slug in requested)
+        verified |= dict.fromkeys(requested, now)
 
-        def fetch(slug: str) -> list:
-            fetched.add(slug)
-            return []
+    assert min(verified.values()) > NOW
 
-        boards = [
-            board
-            async for board in source_stream.fetch_source_jobs_streamed(
-                "Workable",
-                slugs,
-                fetch,
-                chunk_size=10,
-                api_fetch_concurrency=2,
-                not_found_cooldown_hours=1,
-                settled_empty_boards=settled_empty,
-                empty_board_refresh_days=7,
-                today=start + timedelta(days=offset),
-            )
-        ]
-        assert {board.slug for board in boards} == set(slugs)
-        assert "active-1" in fetched
-        skipped = [board for board in boards if board.unchanged_board_hash is not None]
-        assert skipped
-        for board in skipped:
-            assert board.unchanged_board_hash == settled_empty[board.slug]
-            assert board.unchanged_job_count == 0
-            assert board.slug not in fetched
-        fetched_by_day.append(fetched)
 
-    # Every empty board is refreshed at least once over a 7-day window, and no day fetches all of them.
-    refreshed_over_week = set().union(*fetched_by_day)
-    assert set(settled_empty).issubset(refreshed_over_week)
-    assert all(len(day) < len(slugs) for day in fetched_by_day)
+@pytest.mark.asyncio
+async def test_boards_verified_together_are_not_all_refreshed_on_the_same_day():
+    """Workable caps requests per hour, and a deploy starts with every board verified by the same run."""
+    verified = {f"b{i}": (1, NOW) for i in range(1000)}
+    per_day = []
+    for day in range(11):
+        boards = await _settled_run(lambda _slug: [], now=NOW + timedelta(days=day), dormant=verified, dormant_days=10)
+        requested = [board.slug for board in boards if board.requested]
+        per_day.append(len(requested))
+        for slug in requested:
+            verified[slug] = (1, NOW + timedelta(days=100))
+
+    assert sum(per_day) == 1000
+    assert per_day[:5] == [0] * 5
+    assert max(per_day) < 300
+
+
+@pytest.mark.asyncio
+async def test_skipped_boards_report_their_stored_jobs_and_are_marked_as_not_requested():
+    stats = source_stream.SourceFetchStats(source="workable", configured_slugs=4)
+    requested: list[str] = []
+
+    boards = await _settled_run(
+        lambda slug: requested.append(slug) or [],
+        now=NOW + timedelta(days=1),
+        empty={"empty": NOW},
+        empty_days=10,
+        dormant={"dormant": (7, NOW), "never-verified": (2, None)},
+        dormant_days=10,
+        extra=["active"],
+        stats=stats,
+    )
+
+    by_slug = {board.slug: board for board in boards}
+    assert sorted(requested) == ["active", "never-verified"]
+    assert {slug for slug, board in by_slug.items() if not board.requested} == {"empty", "dormant"}
+    assert by_slug["dormant"].unchanged_job_count == stats.jobs_fetched == 7
+    assert by_slug["empty"].unchanged_job_count == 0
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refresh_days", [0, 1])
-async def test_settled_empty_boards_not_skipped_when_disabled(refresh_days: int):
-    from datetime import date
-
-    fetched: list[str] = []
-    boards = [
-        board
-        async for board in source_stream.fetch_source_jobs_streamed(
-            "Workable",
-            ["empty-a", "empty-b"],
-            lambda slug: fetched.append(slug) or [],
-            chunk_size=2,
-            api_fetch_concurrency=1,
-            not_found_cooldown_hours=1,
-            settled_empty_boards={"empty-a": "h1", "empty-b": "h2"},
-            empty_board_refresh_days=refresh_days,
-            today=date(2026, 12, 18),
-        )
-    ]
-    assert sorted(fetched) == ["empty-a", "empty-b"]
-    assert all(board.unchanged_board_hash is None for board in boards)
+async def test_settled_boards_are_not_skipped_when_disabled(refresh_days: int):
+    boards = await _settled_run(
+        lambda _slug: [],
+        now=NOW,
+        empty={"empty": NOW},
+        empty_days=refresh_days,
+        dormant={"dormant": (1, NOW)},
+        dormant_days=refresh_days,
+    )
+    assert [board.requested for board in boards] == [True, True]
 
 
 @pytest.mark.asyncio
-async def test_settled_dormant_boards_skip_and_preserve_job_counts_across_rotation():
-    from datetime import date, timedelta
+async def test_slugs_in_their_confirmed_404_cooldown_are_marked_as_not_requested(monkeypatch):
+    monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {"greenhouse": {"gone": -9e12}})
 
-    from pipeline.domain.sync_result import SourceFetchStats
+    boards = {board.slug: board async for board in _stream(["gone", "ok"], lambda _slug: [], chunk_size=2, concurrency=1)}
 
-    slugs = [f"dormant-{i}" for i in range(30)] + ["recent-1"]
-    dormant = {f"dormant-{i}": (f"hash-{i}", i + 1) for i in range(30)}
-    fetched_by_day: list[set[str]] = []
-    start = date(2026, 12, 20)
+    assert (boards["gone"].requested, boards["ok"].requested) == (False, True)
 
-    for offset in range(10):
-        fetched: set[str] = set()
-        stats = SourceFetchStats(source="workable", configured_slugs=len(slugs))
 
-        def fetch(slug: str) -> list:
-            fetched.add(slug)
-            return []
+def test_a_due_board_is_always_old_enough_for_its_timestamp_to_be_rewritten():
+    """Otherwise a board just fetched would stay due, and be fetched again on every run."""
+    from pipeline.repositories.board_snapshots import VERIFY_REFRESH_INTERVAL
 
-        boards = [
-            board
-            async for board in source_stream.fetch_source_jobs_streamed(
-                "Workable",
-                slugs,
-                fetch,
-                chunk_size=10,
-                api_fetch_concurrency=2,
-                not_found_cooldown_hours=1,
-                stats=stats,
-                settled_dormant_boards=dormant,
-                dormant_board_refresh_days=10,
-                today=start + timedelta(days=offset),
-            )
-        ]
-        assert {board.slug for board in boards} == set(slugs)
-        assert "recent-1" in fetched
-        skipped = [board for board in boards if board.unchanged_board_hash is not None]
-        assert skipped
-        expected_skipped_jobs = sum(dormant[board.slug][1] for board in skipped)
-        assert stats.jobs_fetched == expected_skipped_jobs
-        for board in skipped:
-            assert (board.unchanged_board_hash, board.unchanged_job_count) == dormant[board.slug]
-            assert board.slug not in fetched
-        fetched_by_day.append(fetched)
-
-    refreshed_over_window = set().union(*fetched_by_day)
-    assert set(dormant).issubset(refreshed_over_window)
-    assert all(len(day) < len(slugs) for day in fetched_by_day)
+    age = VERIFY_REFRESH_INTERVAL - timedelta(seconds=1)
+    assert not any(source_stream._due_for_refresh("Workable", f"b{i}", NOW - age, 2, NOW) for i in range(5000))

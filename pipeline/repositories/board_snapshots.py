@@ -59,7 +59,9 @@ _MEMBERSHIP_BATCH = 2000
 
 # An unchanged board's verification timestamp is refreshed at most this often,
 # so the zero-write unchanged path stays zero-write for repeated runs within a
-# day. Far below any sensible ``sync.board_stale_days``.
+# day. Far below any sensible ``sync.board_stale_days``, and below the earliest
+# a settled board can be due (half of a 2-day refresh interval), so fetching a
+# due board always resets its age.
 VERIFY_REFRESH_INTERVAL = timedelta(hours=20)
 
 
@@ -266,8 +268,8 @@ async def load_settled_board_hashes(
 async def load_settled_empty_boards(
     session: AsyncSession,
     sources: Sequence[JobSource | str],
-) -> dict[tuple[str, str], str]:
-    """Return ``(source, company_slug) -> board_hash`` for settled empty boards.
+) -> dict[tuple[str, str], datetime | None]:
+    """Return ``(source, company_slug) -> last_verified_at`` for settled empty boards.
 
     Only boards with ``job_count == 0`` and zero ``job_board_memberships`` rows
     (neither active, pending, nor carried) qualify, so skipping their HTTP fetch
@@ -283,15 +285,15 @@ async def load_settled_empty_boards(
         )
     )
     result = await session.execute(
-        select(JobBoardSnapshot.source, JobBoardSnapshot.company_slug, JobBoardSnapshot.board_hash).where(
+        select(JobBoardSnapshot.source, JobBoardSnapshot.company_slug, JobBoardSnapshot.last_verified_at).where(
             JobBoardSnapshot.source.in_(normalized_sources),
             JobBoardSnapshot.job_count == 0,
             ~has_members,
         )
     )
     return {
-        (source.value if isinstance(source, JobSource) else str(source), slug): board_hash
-        for source, slug, board_hash in result.all()
+        (source.value if isinstance(source, JobSource) else str(source), slug): last_verified_at
+        for source, slug, last_verified_at in result.all()
     }
 
 
@@ -300,8 +302,8 @@ async def load_settled_dormant_boards(
     sources: Sequence[JobSource | str],
     *,
     active_window_days: int = 1,
-) -> dict[tuple[str, str], tuple[str, int]]:
-    """Return ``(source, company_slug) -> (board_hash, job_count)`` for settled dormant boards.
+) -> dict[tuple[str, str], tuple[int, datetime | None]]:
+    """Return ``(source, company_slug) -> (job_count, last_verified_at)`` for settled dormant boards.
 
     Selects non-empty boards (``job_count > 0``) with no pending or carried
     memberships whose snapshot has not changed within ``active_window_days``, so
@@ -330,13 +332,13 @@ async def load_settled_dormant_boards(
         select(
             JobBoardSnapshot.source,
             JobBoardSnapshot.company_slug,
-            JobBoardSnapshot.board_hash,
             JobBoardSnapshot.job_count,
+            JobBoardSnapshot.last_verified_at,
         ).where(*filters)
     )
     return {
-        (source.value if isinstance(source, JobSource) else str(source), slug): (board_hash, int(job_count))
-        for source, slug, board_hash, job_count in result.all()
+        (source.value if isinstance(source, JobSource) else str(source), slug): (int(job_count), last_verified_at)
+        for source, slug, job_count, last_verified_at in result.all()
     }
 
 

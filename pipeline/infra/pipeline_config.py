@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from pipeline.infra.paths import CONFIG_PATH, runtime_data_dir
 
@@ -59,17 +59,22 @@ class IngestConfig(BaseModel):
     # refreshed per run day. 1 (or 0) fetches every posting on every run.
     rippling_refresh_days: int = Field(default=21, ge=0)
     # Settled empty boards (zero jobs and no pending/carried memberships) are
-    # refreshed every ~empty_board_refresh_days days instead of every run.
-    # Skipped empty boards still verify their snapshot hash so they stay fresh
-    # for orphan sweep. 1 (or 0) fetches every empty board on every run.
-    empty_board_refresh_days: int = Field(default=7, ge=0)
+    # fetched only once they were last verified empty_board_refresh_days ago
+    # (up to half of that sooner, by a stable per-slug amount). A skipped board
+    # is not verified: it keeps ageing until it is fetched. 1 (or 0) fetches
+    # every empty board on every run.
+    empty_board_refresh_days: int = Field(default=10, ge=0)
     # Per-source refresh cadence for settled non-empty boards whose snapshot has
     # not changed within source_board_active_window_days (e.g. {"workable": 10}
-    # to stay within Cloudflare's ~500 req/hr IP cap). Recently changed boards
-    # are always fetched on every run; skipped boards still verify their
-    # snapshot hash so job counts and orphan-sweep freshness stay intact.
+    # to stay within Cloudflare's ~500 req/hr IP cap), with the same rule as
+    # empty boards. Recently changed boards are always fetched on every run.
     source_board_refresh_days: dict[str, int] = Field(default_factory=dict)
     source_board_active_window_days: int = Field(default=1, ge=0)
+
+    @property
+    def board_refresh_days_by_source(self) -> dict[str, int]:
+        """Refresh cadence of the sources whose settled non-empty boards are not requested on every run."""
+        return {source.lower(): days for source, days in self.source_board_refresh_days.items() if days > 1}
 
 
 class SyncConfig(BaseModel):
@@ -81,8 +86,10 @@ class SyncConfig(BaseModel):
     sightings_cleanup_batch_size: int = Field(default=50_000, ge=1)
     # Retention for completed/failed pipeline_runs rows. Kept well above
     # sightings_retention_days so a run's sightings are already pruned before the
-    # run itself is removed. Running runs are never deleted.
-    runs_retention_days: int = Field(default=30, ge=1)
+    # run itself is removed. Running runs are never deleted. No board is ever
+    # retired unless board_stale_runs completed runs fit in this window: 60
+    # days fits three runs up to 19 days apart.
+    runs_retention_days: int = Field(default=60, ge=1)
     runs_cleanup_batch_size: int = Field(default=10_000, ge=1)
     sync_batch_size: int = Field(default=5000, ge=1)
     # Orphan sweep (repositories/orphan_sweep.py). A board not verified for
@@ -92,7 +99,8 @@ class SyncConfig(BaseModel):
     # A board counts as stale only when it is both unverified for
     # board_stale_days *and* missed the last board_stale_runs completed runs:
     # pipeline runs are manual, so wall-clock age alone would retire every
-    # board that fails the first run after a long gap.
+    # board that fails the first run after a long gap. Both limits
+    # start once the board was due (see ingest.source_board_refresh_days).
     sweep_enabled: bool = True
     board_stale_days: int = Field(default=14, ge=2)
     board_stale_runs: int = Field(default=3, ge=1)
@@ -181,6 +189,17 @@ class Config(BaseModel):
     retry: RetryConfig = RetryConfig()
     health_check: HealthCheckConfig = HealthCheckConfig()
     logging: LoggingConfig = LoggingConfig()
+
+    @model_validator(mode="after")
+    def _boards_are_refreshed_before_they_are_stale(self) -> Config:
+        """A skipped empty board would look dead to the orphan sweep, and any other would keep closed jobs for long."""
+        slowest = max([self.ingest.empty_board_refresh_days, *self.ingest.source_board_refresh_days.values()])
+        if slowest >= self.sync.board_stale_days:
+            raise ValueError(
+                f"ingest.empty_board_refresh_days and ingest.source_board_refresh_days must be below "
+                f"sync.board_stale_days ({self.sync.board_stale_days})"
+            )
+        return self
 
 
 __all__ = ["CONFIG_PATH", "Config", "get_config"]

@@ -166,6 +166,11 @@ class UserService:
         user.preferred_locations = None
         user.notes = None
 
+        # Lock the user row before deleting anything. A resume upload holds that
+        # lock while it stores the file, so it either finishes first and is
+        # deleted below, or sees the deleted account and stores nothing.
+        await self.session.flush()
+
         # The user row survives (soft delete), so ON DELETE SET NULL never
         # fires: unlink the analytics rows here or they stay tied to this id.
         for model in (JobClick, MCPInvocation):

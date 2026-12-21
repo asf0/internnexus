@@ -7,6 +7,8 @@ Supports:
 - Quoted phrases: '"software engineer"'
 - Field-specific: "title:python company:google"
 - Parentheses for grouping: "(python OR java) AND remote"
+
+AND, OR and NOT are operators only as standalone words: "not-for-profit" is one term.
 """
 
 from __future__ import annotations
@@ -63,11 +65,6 @@ MAX_FILTER_VALUE_LENGTH = 100
 MAX_FILTER_LENGTH = MAX_FILTER_VALUES * (MAX_FILTER_VALUE_LENGTH + 1)
 
 
-def escape_like(value: str) -> str:
-    """Escape LIKE/ILIKE metacharacters so user text matches literally (use with ``escape="\\"``)."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """Split a pipe-delimited filter value, stripping each token.
 
@@ -76,22 +73,29 @@ def split_pipe_values(value: str | None, *, drop_empty: bool) -> list[str]:
     """
     if not value:
         return []
-    # Bounded on both axes: every value becomes SQL predicates (three ILIKEs
-    # per location) or an in-memory scan, and callers are anonymous.
+    # Bounded on both axes: every value becomes SQL predicates
+    # (index probes, regexes) or an in-memory scan, and callers are anonymous.
     raw_tokens = value.split("|", MAX_FILTER_VALUES)[:MAX_FILTER_VALUES]
     tokens = [token.strip()[:MAX_FILTER_VALUE_LENGTH] for token in raw_tokens]
     return [token for token in tokens if token] if drop_empty else tokens
 
 
+# Characters that end a word, and so may surround a standalone operator.
+_DELIMITERS = r'\s()"'
+_OPERATOR_END = rf"(?![^{_DELIMITERS}])"
+_STANDALONE_OPERATOR_RE = re.compile(rf"(?<![^{_DELIMITERS}])(?:AND|OR|NOT){_OPERATOR_END}", re.IGNORECASE)
+
+
 class SearchLexer:
+    # Tokens start after a delimiter, so operators only need checking at their end.
     TOKEN_PATTERNS = [
         (r'"([^"]*)"', TokenType.QUOTE),
-        (r"(\bAND\b)", TokenType.AND),
-        (r"(\bOR\b)", TokenType.OR),
-        (r"(\bNOT\b)", TokenType.NOT),
+        (rf"(\bAND){_OPERATOR_END}", TokenType.AND),
+        (rf"(\bOR){_OPERATOR_END}", TokenType.OR),
+        (rf"(\bNOT){_OPERATOR_END}", TokenType.NOT),
         (r"(\()", TokenType.LPAREN),
         (r"(\))", TokenType.RPAREN),
-        (r'(\w+):(\w+|\([^)]+\)|"[^"]*")', TokenType.FIELD),
+        (rf'(\w+):([^{_DELIMITERS}]+|\([^)]+\)|"[^"]*")', TokenType.FIELD),
         (r"([^\s()]+)", TokenType.WORD),
     ]
 
@@ -247,9 +251,7 @@ def parse_search_query(query: str) -> ParsedSearch:
     query = query.strip()
 
     has_boolean = bool(
-        re.search(r"\bAND\b", query, re.IGNORECASE)
-        or re.search(r"\bOR\b", query, re.IGNORECASE)
-        or re.search(r"\bNOT\b", query, re.IGNORECASE)
+        _STANDALONE_OPERATOR_RE.search(query)
         or ":" in query
         or '"' in query
         or "(" in query

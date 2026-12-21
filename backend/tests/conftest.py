@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.main import app
-from app.infra.db import get_db
+from app.infra.db import get_db, get_session_factory
 from app.models import Base
 from app.infra.rate_limiter import limiter
 from tests.paths import BACKEND_DIR, REPO_ROOT
@@ -237,7 +238,14 @@ async def client(db_session):
     async def override_get_db():
         yield db_session
 
+    # Searches and facets open their own session; give them the test's, or they
+    # would not see its uncommitted rows.
+    @asynccontextmanager
+    async def shared_session():
+        yield db_session
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: shared_session
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

@@ -8,7 +8,7 @@
     {"name": "wfh",                 "input": "WFH",                 "expected": {"city": null, "state": null, "country": null}},
     {"name": "distributed",          "input": "Distributed",         "expected": {"city": null, "state": null, "country": null}},
     {"name": "virtual",             "input": "Virtual",             "expected": {"city": null, "state": null, "country": null}},
-    {"name": "telecommute",          "input": "Telecommute",         "expected": {"city": "Telecommute", "state": null, "country": null}},
+    {"name": "telecommute",          "input": "Telecommute",         "expected": {"city": null, "state": null, "country": null}},
     {"name": "anywhere",            "input": "Anywhere",            "expected": {"city": null, "state": null, "country": null}},
     {"name": "mountain_view_override","input": "Mountain View",       "expected": {"city": "Mountain View", "state": null, "country": "United States"}},
     {"name": "nyc_override",         "input": "NYC",                 "expected": {"city": "New York", "state": "New York", "country": "United States"}},
@@ -332,15 +332,21 @@
       {"id": "B", "city": "  Columbus  ", "state": "  Bayern  ", "country": "  United States  "},
       {"id": "C", "city": null, "state": "Canada", "country": null},
       {"id": "D", "city": null, "state": "Abu Dhabi", "country": null},
-      {"id": "E", "city": "United Kingdom", "state": "Europe", "country": null}
+      {"id": "E", "city": "United Kingdom", "state": "Europe", "country": null},
+      {"id": "F", "city": "Victoria", "state": "British Columbia", "country": "Canada"},
+      {"id": "G", "city": "Ontario", "state": null, "country": "Canada"},
+      {"id": "H", "city": "Italy", "state": "Lombardy", "country": "Italy"}
     ],
     "expected_rows": [
       {"id": "A", "city": "Cleveland", "state": "Ohio", "country": "United States"},
       {"id": "B", "city": "Columbus", "state": "Bavaria", "country": "United States"},
       {"id": "C", "city": null, "state": null, "country": "Canada"},
       {"id": "D", "city": null, "state": null, "country": null},
-      {"id": "E", "city": null, "state": null, "country": null}
+      {"id": "E", "city": null, "state": null, "country": null},
+      {"id": "F", "city": "Victoria", "state": "British Columbia", "country": "Canada"},
+      {"id": "G", "city": null, "state": null, "country": "Canada"},
+      {"id": "H", "city": null, "state": "Lombardy", "country": "Italy"}
     ],
-    "expected_total": 8
+    "expected_total": 10
   }
 }

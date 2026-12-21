@@ -44,7 +44,10 @@ CACHE_VERSION = 1
 #: cache file was lost); unchanged boards then write nothing new beyond the
 #: postings whose normalized text really differs. Do not bump it for changes
 #: that leave stored job fields as they were.
-NORMALIZATION_VERSION = 1
+#:
+#: 2: intern titles set the job type; cities named after a state, region code
+#: and invalid-city fixes.
+NORMALIZATION_VERSION = 2
 
 ResponseCache = dict[str, dict[str, dict[str, Any]]]
 

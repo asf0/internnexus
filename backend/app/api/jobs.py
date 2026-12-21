@@ -28,11 +28,12 @@ from app.services.jobs.cache_invalidation import job_detail_cache_key
 from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
 from app.infra.cache.cache_service import CacheService, get_cache_service
+from app.infra.cache.single_flight import get_or_compute
 from app.infra.config import get_settings
 from app.infra.ip_pseudonym import pseudonymize_ip
-from app.infra.db import get_db
+from app.infra.db import SessionFactory, get_db, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import JobClick, SavedJob, User
-from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter
+from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter, visitor_key
 from app.repositories.job import JobRepository
 from app.services.jobs.search import JobSearchParams, JobSearchService
 from app.services.jobs.location import LocationService
@@ -97,12 +98,9 @@ class JobListQuery(BaseModel):
 # / `patch("app.api.jobs.get_cache_service")` and have the override take effect.
 # FastAPI binds a `Depends(...)` target at import time, so depending on the
 # factories directly would make those patches no-ops. Do not inline the wrappers.
-def get_job_search_service(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    cache: Annotated[CacheService, Depends(get_cache_service)],
-) -> JobSearchService:
+def get_job_search_service(cache: CacheService, session_factory: SessionFactory) -> JobSearchService:
     """Get job search service instance."""
-    return JobSearchService(db, cache)
+    return JobSearchService(cache, session_factory)
 
 
 def _get_cache_service_dependency() -> CacheService:
@@ -120,14 +118,18 @@ async def _get_saved_job_ids(db: AsyncSession, user: User | None, saved_only: bo
     saved_ids_result = await db.execute(
         select(SavedJob.job_id).where(SavedJob.user_id == user.id).order_by(SavedJob.created_at.desc())
     )
-    return list(saved_ids_result.scalars().all())
+    saved_ids = list(saved_ids_result.scalars().all())
+    # Hand the connection back: the search that follows waits its turn and runs
+    # on its own session. This also expires ``user``.
+    await db.rollback()
+    return saved_ids
 
 
 def _get_job_search_service_dependency(
-    db: Annotated[AsyncSession, Depends(get_db)],
     cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
 ) -> JobSearchService:
-    return get_job_search_service(db, cache)
+    return get_job_search_service(cache, session_factory)
 
 
 @router.get(
@@ -168,7 +170,7 @@ async def list_jobs(
         saved_job_ids=saved_job_ids,
         active_only=True,
     )
-    return await service.search(params)
+    return await service.search(params, client=visitor_key(request))
 
 
 @router.get("/jobs/filters/companies")
@@ -195,6 +197,7 @@ async def get_companies(
 async def get_locations(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
     cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     search: Annotated[str | None, Query()] = None,
@@ -213,6 +216,7 @@ async def get_locations(
     all other active filters.
     """
     user = await get_optional_user(credentials, db) if saved_only else None
+    user_id = str(user.id) if user else ""
     saved_job_ids = await _get_saved_job_ids(db, user, saved_only)
     if saved_only and not saved_job_ids:
         return []
@@ -242,7 +246,7 @@ async def get_locations(
         "posted_within": params.posted_within or "",
         "match_ids": params.match_ids or "",
         "saved_only": params.saved_only,
-        "user_id": str(user.id) if (saved_only and user) else "",
+        "user_id": user_id,
         # The saved set itself, not just whose it is: keyed on the user alone,
         # saved-only counts stayed stale for the 15-minute TTL after a save.
         "saved_ids": hashlib.sha256(
@@ -255,18 +259,16 @@ async def get_locations(
         "filters:v2:locations_hierarchy:"
         + hashlib.sha256(json.dumps(facet_cache_payload, sort_keys=True).encode()).hexdigest()
     )
-    cached = await cache.get(cache_key)
-    if cached is not None:
-        return cached
+    filtered_stmt, _ = JobSearchService().build_filtered_stmt(params, include_location=False)
 
-    search_service = JobSearchService(db, cache=None)
-    filtered_stmt, _ = search_service.build_filtered_stmt(params, include_location=False)
+    client = visitor_key(request)
+    turns = heavy_request_turns(client) if client and params.facet_may_scan else None
 
-    location_service = LocationService(db)
-    locations = await location_service.get_location_hierarchy_from_filtered_jobs(filtered_stmt)
+    async def compute() -> list[dict]:
+        async with heavy_query_session(session_factory) if params.facet_may_scan else session_factory() as session:
+            return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
 
-    await cache.set(cache_key, locations, ttl=900)
-    return locations
+    return await get_or_compute(cache, cache_key, compute, ttl=900, turns=turns)
 
 
 @router.get("/jobs/filters/categories")

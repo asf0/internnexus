@@ -6,12 +6,11 @@ from datetime import datetime, timezone
 import re
 from typing import Literal
 
+from pipeline.domain.filter_fields import INTERN_RE, apply_intern_title
 
-# Word matches ("_" separates words here): "intern" as a substring also hits
-# "International", "Internal" and "Internist"; "remote" also hits "Remote Sensing Scientist".
+# Word matches ("_" separates words here): "remote" as a substring also hits "Remote Sensing Scientist".
 _WORD_START = r"(?<![^\W_])"
 _WORD_END = r"(?![^\W_])"
-_INTERN_RE = re.compile(rf"{_WORD_START}interns?(?:hips?)?{_WORD_END}")
 _REMOTE_RE = re.compile(rf"{_WORD_START}remote(?:ly)?{_WORD_END}(?!\s+(?:sensing|control){_WORD_END})")
 
 
@@ -37,7 +36,7 @@ def parse_job_type(value: str | None) -> Literal["internship", "full_time", "par
     if not value:
         return None
     value_lower = value.lower().strip()
-    if _INTERN_RE.search(value_lower):
+    if INTERN_RE.search(value_lower):
         return "internship"
     if "part" in value_lower and "time" in value_lower:
         return "part_time"
@@ -69,11 +68,22 @@ def detect_job_type_from_title(
     if not title:
         return None
     title_lower = title.lower()
-    if _INTERN_RE.search(title_lower):
+    if INTERN_RE.search(title_lower):
         return "internship"
     if re.search(r"part[\s-]?time", title_lower):
         return "part_time"
     return None
+
+
+def resolve_job_type(
+    title: str, employment: str | None = None
+) -> Literal["internship", "full_time", "part_time"] | None:
+    """Job type of a posting from its title and the ATS employment field.
+
+    ``apply_intern_title`` weighs the two when the title says "intern".
+    Otherwise the field decides, then the rest of the title.
+    """
+    return apply_intern_title(title, parse_job_type(employment)) or detect_job_type_from_title(title)
 
 
 def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "hybrid", "on_site"] | None:

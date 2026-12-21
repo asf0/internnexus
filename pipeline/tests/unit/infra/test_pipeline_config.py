@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from pipeline.infra.settings import Settings
-from pipeline.infra.pipeline_config import LoggingConfig
+from pipeline.infra.pipeline_config import Config, IngestConfig, LoggingConfig, get_config
 
 
 def test_logging_config_default_lives_under_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,3 +67,21 @@ def test_blank_classification_env_values_do_not_break_settings(blank: str, monke
 def test_classification_disable_thinking_parses_env(raw: str, expected: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLASSIFICATION_DISABLE_THINKING", raw)
     assert Settings(**_REQUIRED_SETTINGS).classification_disable_thinking is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("ingest", [{"empty_board_refresh_days": 14}, {"source_board_refresh_days": {"workable": 20}}])
+def test_a_refresh_cadence_must_be_shorter_than_the_staleness_window(ingest: dict) -> None:
+    with pytest.raises(ValueError, match="must be below sync.board_stale_days"):
+        Config(ingest=ingest)
+
+
+def test_shipped_refresh_cadences_leave_room_before_staleness() -> None:
+    config = get_config()
+    assert config.ingest.empty_board_refresh_days == 10
+    assert config.ingest.board_refresh_days_by_source == {"workable": 10}
+    assert config.sync.board_stale_days == 14
+
+
+def test_a_cadence_of_one_day_or_less_means_every_run() -> None:
+    config = IngestConfig(source_board_refresh_days={"Workable": 5, "lever": 1, "ashby": 0})
+    assert config.board_refresh_days_by_source == {"workable": 5}

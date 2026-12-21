@@ -7,6 +7,7 @@ import logging
 import time
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from pipeline.stages.ingest import IngestResult
 from pipeline.runtime import (
@@ -95,6 +96,11 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             else self.config.classify.commit_batch_size
         )
         self.classify_commit_batch_size = batch_size
+        # Jobs the LLM rejected in run ``_rejected_ids_run_id``, in the overlap or
+        # the classify step. Kept across _run() calls: resuming that run must not
+        # count a second rejection against them.
+        self._classify_rejected_ids: set[UUID] = set()
+        self._rejected_ids_run_id: UUID | None = None
         self._reset_run_state()
 
     def _reset_run_state(self) -> None:
@@ -179,6 +185,9 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             state = self.state_manager_class(run_id=resume_run_id)
             await state.__aenter__()
             self.run_id = await state.start_run()
+            if self.run_id != self._rejected_ids_run_id:
+                self._classify_rejected_ids = set()
+                self._rejected_ids_run_id = self.run_id
 
         try:
             logger.info("=" * 60)

@@ -20,7 +20,7 @@ ingest ──> delete_inactive ──> cleanup ──> embed ──> classify
 |---|---|---|
 | `ingest` | Fetch postings, record sightings, upsert changed jobs | `stages/ingest/` |
 | `delete_inactive` | Finish the snapshot bootstrap, then sweep jobs no live board lists — **guarded** | `runtime/orchestrator/sync_safety.py`, `repositories/orphan_sweep.py` |
-| `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location | `stages/cleanup/` |
+| `cleanup` | Parse city / state / country from the free-text location, for jobs whose ATS sent no structured location; fill `job_type` / `work_mode` from the title and location | `stages/cleanup/`, `repositories/filter_fields_fill.py` |
 | `embed` | Vector embeddings for job matching (and local classification) | `stages/embeddings/` |
 | `classify` | Confidence-gated local embedding+title classifier with LLM fallback | `stages/classification/` |
 
@@ -44,11 +44,15 @@ How a job stops being active:
    when it has not been verified for `sync.board_stale_days` (default 14)
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
-   alone is not enough.
+   alone is not enough. For a source with a refresh cadence (Workable, see
+   below) both limits start only once the board was due: its boards retire after
+   24 days instead of 14, so the time they were skipped on purpose never counts
+   as time they were failing. With daily runs, a dead board on any other source
+   retires on day 14.
    An ingest in which at least `sync.max_failed_board_ratio` (90%) of the boards it
-   attempted failed or came back incomplete is recorded as a *failed* run (an
+   requested failed or came back incomplete is recorded as a *failed* run (an
    outage, not a run), so it never counts as one of those completed runs.
-   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
+   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (60) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
    and trusted, so not a confirmed 404 and not a preserved suspicious drop.
@@ -123,6 +127,21 @@ is still listed. When every detail request fails beside skipped postings, the
 board is not failed either (which would stop it verifying over one broken
 posting).
 
+Settled boards that rarely change are not requested on every run: empty boards
+(`ingest.empty_board_refresh_days`, 10) and, for the sources listed in
+`ingest.source_board_refresh_days` (Workable, 10), boards unchanged for
+`ingest.source_board_active_window_days`. Such a board is requested on the
+first run at which it was last verified that long ago, minus a fixed per-slug
+amount of up to half the interval, which spreads out boards verified together.
+This depends on the board's age only, so it works for any run schedule. A
+skipped board keeps its jobs but is **not** verified: only an answer from the
+provider (including a 304 or an identical body) refreshes `last_verified_at`.
+So a board that was emptied is requested on every run once due, is never
+verified again, and is retired by the sweep. Empty boards of other sources get no extra
+time in the sweep: they hold no jobs, and one that answers again is simply stored anew. Both
+cadences must be below `sync.board_stale_days`; the config is rejected otherwise.
+The admin panel flags boards unverified for 11 days, just above the longest cadence.
+
 Rippling and SmartRecruiters fetch one detail request per posting. A failed
 detail request (other than 404/410, which mean closed) skips that posting and
 marks the board *partial*: new and changed postings are upserted, nothing on
@@ -141,7 +160,26 @@ suspicious follows the suspicious rules. If every detail request fails the
 board fails like any failed fetch. During the bootstrap a partial board is
 treated as a failed fetch.
 
-A deactivated job is reactivated by the normal upsert when it reappears.
+A deactivated job is reactivated by the normal upsert when it reappears, unless
+an admin took it down: `jobs.admin_hidden_at` is set by the admin panel, cleared
+only there, and keeps the job inactive however often it is listed.
+
+`job_type` and `work_mode` follow the rules in `domain/filter_fields.py`: an
+intern title means `internship`, except where Dutch or German "intern" means
+"internal" and the source sent a type; otherwise the title and location only
+fill a value the source did not send. Ingest applies them to every row it
+writes, so cleanup finds work only in rows stored by an older release. Fill
+those once, in a quiet period (no ingest running, few visitors):
+
+1. `internnexus-pipeline --step cleanup --all --dry-run` logs how many rows it
+   would update. It reads every active job and writes nothing.
+2. `internnexus-pipeline --step cleanup --all` updates them (and re-parses all
+   locations). Every updated row writes to all indexes of `jobs`, the embedding
+   and search ones included, so it is much slower than the dry run. It commits
+   every 1000 rows examined, and running it again after an interruption is safe.
+3. `VACUUM (ANALYZE) jobs;` as the owner. Until then the filters' index-only
+   scans still have to visit the table for the pages that changed.
+
 Inactive jobs are never deleted by the pipeline; retention is a separate,
 explicit decision.
 
@@ -184,6 +222,7 @@ Dependencies point downward: `cli → runtime → stages → {repositories, doma
 | An environment variable | `infra/settings.py` (pydantic, reads the repo-root `.env`) |
 | A new SQL query | `repositories/` — stages should not build their own statements |
 | A category alias | `data/category_mapping.json`, not Python |
+| A job-type or work-mode rule | `domain/filter_fields.py` — used by ingest and cleanup alike, so they never undo each other |
 | A location rule | `stages/cleanup/location/data/location_constants.json` where it is data; `*_parser.py` where it is behavior |
 
 ## Two rules worth knowing
@@ -247,11 +286,48 @@ unembedded jobs, which stay queued.
 
 A job the LLM answers with something unmappable has `jobs.classification_failures`
 incremented; after `classify.max_attempts` (3) such runs it is parked and no
-longer sent, and each classify run logs how many are parked. Transport errors and
+longer sent, and each classify run logs how many are parked. A run counts at most
+once per job, however many background sweeps it makes during ingest (a `--resume` in
+a new process may count once more). A job whose own request the endpoint refuses
+(400/403/413/422) also counts, unless the endpoint never answered anything. After
+five refusals in a row a harmless check job is sent first: if that is refused too, the
+problem is not the job and nothing is counted. Transport errors and
 jobs the model left out of a batch reply do not count. The count resets when the
 title or description changes. After fixing a mapping or model problem, re-queue
 every parked job with
 `UPDATE jobs SET classification_failures = 0 WHERE job_category IS NULL AND classification_failures > 0;`
+
+A batch the LLM answers unparseably is retried job by job. If it refuses a batch
+(400/403/413/422) or the batch times out, one of its jobs is tried alone, and the
+others follow if that gets an answer. After any other failure (its own retries included; `Retry-After` is
+honoured up to 60 s) the whole batch stays pending. After 5 failed requests in a
+row, requests wait behind one probe every 10 s, so a restart of the model server
+costs only a few batches. Once the endpoint has looked down for 180 s, or after one
+401 (or a 403 to the check job), no more requests are sent: during ingest, the background
+sweeps go on with the local classifier only, and the `classify` step tries the
+LLM again. In the `classify` step itself, the local classifier finishes the
+backlog (without embedding more jobs if embeddings come from the same server), jobs that need the LLM stay pending, and the step and the run are then
+recorded as **failed**, as with a rejected embedding key. Failed runs do not
+count towards `sync.board_stale_runs`, so while a bad key fails every run no
+board is retired. Resume it with `--resume`, or let the next run pick up
+the pending jobs.
+
+The `cleanup` step only parses jobs that have no city, state or country yet, so a
+changed location rule does not reach jobs parsed before it. After deploying one,
+run a full pass once: `uv run internnexus-pipeline --step cleanup --all`. That pass
+never re-parses a job whose ATS sent a structured location (SmartRecruiters,
+Ashby, Recruitee, Workable); those, like the job type, are corrected by ingest
+after a bump of `NORMALIZATION_VERSION` in `stages/ingest/response_cache.py`, which
+makes the next run parse every fetched board again. Postings and boards that ingest
+does not fetch on every run (`*_refresh_days` in `pipeline.yaml`: SmartRecruiters,
+Rippling, dormant Workable boards) follow only when they are next refreshed.
+
+A city named after a state or country ("Victoria, British Columbia", "Peru,
+Indiana") is kept when its state is a different place (an unexpanded code such as
+"QLD" does not count), and cleared otherwise. That
+rule lives in three places that must agree: `_is_state_named_city` in
+`location/normalize.py`, `_drop_city` in `location/source_fields.py` and the SQL in
+`normalizer.py` (all under `stages/cleanup/`).
 
 Adding a subpackage means adding it to `[tool.setuptools] packages` in
 `pyproject.toml`. Miss it and the code still works locally but is absent from the

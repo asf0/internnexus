@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from datetime import datetime, timezone
 
-from pipeline.stages.classification.llm_client import ClassificationClient
+from pipeline.stages.classification.llm_client import (
+    REQUEST_REFUSED,
+    ClassificationClient,
+    ClassificationError,
+    ClassificationTimeoutError,
+    RequestRejectedError,
+)
 from pipeline.stages.classification.response_parser import (  # noqa: F401  # re-exported for existing tests
     _extract_batch_categories,
     _extract_canonical_category,
@@ -126,6 +133,11 @@ class JobClassifier:
             self._semaphore = semaphore
         return semaphore
 
+    @property
+    def stop_error(self) -> ClassificationError | None:
+        """Why the LLM endpoint is no longer being called, if it is not (see ``ClassificationClient``)."""
+        return getattr(self._client, "stop_error", None)
+
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._client.close()
@@ -178,12 +190,34 @@ class JobClassifier:
     async def _classify_chunk_with_fallback(
         self, chunk: list[tuple[str, str]], batch_size: int
     ) -> list[tuple[str | None, str, str]]:
-        """Classify one prompt batch, falling back to per-job classification."""
+        """Classify one prompt batch, falling back to per-job classification.
+
+        Only when smaller requests can help: the reply was not parseable, the
+        endpoint refused the batch itself or did not answer it in time, but did
+        answer one of its jobs. Any other failure (outage, rate limit, rejected
+        credentials) would hit every per-job request too, so the whole chunk is
+        left pending.
+        """
         try:
             if len(chunk) == 1 or batch_size == 1:
                 return await self.classify_batch_individually_with_reasons(chunk)
             async with self._request_slots():
-                chunk_results = await self._client.classify_prompt_batch_with_reasons(chunk)
+                try:
+                    chunk_results = await self._client.classify_prompt_batch_with_reasons(chunk)
+                except (ClassificationTimeoutError, RequestRejectedError) as exc:
+                    # In the same slot: a new one would queue behind other
+                    # batches, which would all fail the same way first.
+                    # A random one: if it fails too, the others must not wait for
+                    # the same job on every run.
+                    logger.warning("Batch of %d jobs failed; trying one of them alone: %s", len(chunk), exc)
+                    tried = random.randrange(len(chunk))
+                    trial = await self._classify_job_with_reason(*chunk[tried])
+                    if trial[1] in {"http_or_timeout_error", "unexpected_error"}:
+                        raise
+                    chunk_results = None
+            if chunk_results is None:
+                rest = await self.classify_batch_individually_with_reasons(chunk[:tried] + chunk[tried + 1 :])
+                return [*rest[:tried], trial, *rest[tried:]]
             if any(
                 reason in {"invalid_json", "invalid_json_shape"}
                 for _category, reason, _raw in chunk_results
@@ -196,13 +230,12 @@ class JobClassifier:
             return await self._retry_missing_individually(chunk, chunk_results)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001  # batch failure falls back to individual classification
-            logger.warning(
-                "Batch classification failed for %d jobs; retrying individually: %s",
-                len(chunk),
-                exc,
-            )
-            return await self.classify_batch_individually_with_reasons(chunk)
+        except ClassificationError as exc:
+            logger.warning("Batch classification failed; %d jobs stay pending: %s", len(chunk), exc)
+            return [(None, "http_or_timeout_error", "")] * len(chunk)
+        except Exception:  # noqa: BLE001  # one failed batch should not stop the rest
+            logger.exception("Unexpected batch classification error; %d jobs stay pending", len(chunk))
+            return [(None, "unexpected_error", "")] * len(chunk)
 
     async def classify_batch_with_reasons(self, jobs: list[tuple[str, str]]) -> list[tuple[str | None, str]]:
         """Classify multiple jobs using true prompt batching with fallback.
@@ -248,6 +281,13 @@ class JobClassifier:
             raise
 
         results_with_idx = [item for chunk in chunked_results for item in chunk]
+        if not getattr(self._client, "has_replied", False):
+            # An endpoint that never answered refuses everything (e.g. a wrong
+            # model name): that must not count against the jobs.
+            results_with_idx = [
+                (idx, category, "http_or_timeout_error" if reason == REQUEST_REFUSED else reason, raw)
+                for idx, category, reason, raw in results_with_idx
+            ]
         results: list[tuple[str | None, str]] = [(None, "empty_response")] * len(jobs)
         tracker = _RejectionTracker()
         for idx, result, reason, raw_output in results_with_idx:

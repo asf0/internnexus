@@ -15,7 +15,7 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.models import Job, JobBoardSnapshot, JobSource
 from app.schemas.admin import AdminListResponse, BoardResponse, BoardSourceStats, BoardStatsResponse
 
-from .shared import paginate
+from .shared import BOARD_OVERDUE_DAYS, paginate
 
 router = APIRouter(prefix="/boards")
 
@@ -45,7 +45,7 @@ async def get_board_stats(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> BoardStatsResponse:
     now = datetime.now(timezone.utc)
-    d3 = now - timedelta(days=3)
+    overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
     d14 = now - timedelta(days=14)
 
     board_rows = (
@@ -54,7 +54,7 @@ async def get_board_stats(
                 JobBoardSnapshot.source,
                 func.count().label("boards"),
                 func.coalesce(func.sum(JobBoardSnapshot.job_count), 0).label("jobs_listed"),
-                func.count().filter(JobBoardSnapshot.last_verified_at < d3).label("u3"),
+                func.count().filter(JobBoardSnapshot.last_verified_at < overdue).label("overdue"),
                 func.count().filter(JobBoardSnapshot.last_verified_at < d14).label("u14"),
                 func.max(JobBoardSnapshot.last_verified_at).label("last_verified"),
             ).group_by(JobBoardSnapshot.source)
@@ -76,7 +76,7 @@ async def get_board_stats(
             boards=int(row.boards),
             jobs_listed=int(row.jobs_listed or 0),
             active_jobs=active_by_source.get(row.source, 0),
-            unverified_3d=int(row.u3 or 0),
+            unverified_11d=int(row.overdue or 0),
             unverified_14d=int(row.u14 or 0),
             last_verified_at=row.last_verified,
         )
@@ -87,7 +87,7 @@ async def get_board_stats(
                 boards=0,
                 jobs_listed=0,
                 active_jobs=active,
-                unverified_3d=0,
+                unverified_11d=0,
                 unverified_14d=0,
                 last_verified_at=None,
             )

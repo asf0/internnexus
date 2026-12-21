@@ -220,3 +220,55 @@ def test_untrusted_source_without_headers_is_keyed_by_its_own_ip(monkeypatch):
 
 def test_limiter_buckets_are_per_endpoint_not_per_url():
     assert rate_limiter.limiter._key_style == "endpoint"
+
+
+def test_ipv6_callers_are_counted_by_their_64(monkeypatch):
+    """One customer holds 2**64 addresses; each used to get its own allowance."""
+
+    def key(ip: str) -> str:
+        return _keyed_request(monkeypatch, remote_ip="172.18.0.4", headers={"CF-Connecting-IP": ip}, path="/jobs")
+
+    assert key("2001:db8:1:2::1") == key("2001:db8:1:2:ffff:ffff:ffff:ffff") == "2001:db8:1:2::/64"
+    assert key("2001:db8:1:3::1") != key("2001:db8:1:2::1")
+    assert key("fe80::1%eth0") == "fe80::/64"
+
+
+def test_ipv4_mapped_addresses_are_their_ipv4_host(monkeypatch):
+    """Under one /64 every IPv4 caller of a dual-stack socket would share a bucket."""
+    mapped = {"CF-Connecting-IP": "::ffff:198.51.100.9"}
+    assert _keyed_request(monkeypatch, remote_ip="172.18.0.4", headers=mapped, path="/jobs") == "198.51.100.9"
+
+    # The frontend seen through such a socket is still our trusted proxy.
+    internal = _keyed_request(monkeypatch, remote_ip="::ffff:172.18.0.4", headers={}, path="/jobs/a")
+    assert internal == "internal:/jobs/a"
+
+
+def test_internal_calls_are_recognised_over_ipv6(monkeypatch):
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="fd00::/8"),
+    )
+    monkeypatch.setattr(rate_limiter, "get_remote_address", lambda request: request.client.host)
+
+    def key(**kwargs) -> str:
+        request = _request(remote_ip="fd00::5", **kwargs)
+        request.url = SimpleNamespace(path="/jobs/a")
+        return rate_limiter.rate_limit_key(request)
+
+    assert key() == "internal:/jobs/a"
+    # Compared by address, not by /64: a visitor next to the frontend is still a visitor.
+    assert key(headers={"CF-Connecting-IP": "fd00::9"}) == "fd00::/64"
+
+
+def test_visitor_key_is_none_only_for_the_frontend_itself(monkeypatch):
+    monkeypatch.setattr(
+        rate_limiter,
+        "get_settings",
+        lambda: _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="172.16.0.0/12"),
+    )
+    visitor = _request(remote_ip="172.18.0.4", headers={"CF-Connecting-IP": "2001:db8:1:2::9"})
+
+    assert rate_limiter.visitor_key(_request(remote_ip="172.18.0.4")) is None
+    assert rate_limiter.visitor_key(visitor) == "2001:db8:1:2::/64"
+    assert rate_limiter.visitor_key(_request(remote_ip="203.0.113.10")) == "203.0.113.10"

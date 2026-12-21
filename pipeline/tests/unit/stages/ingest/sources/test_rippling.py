@@ -163,3 +163,10 @@ def test_rippling_quotes_listing_ids_in_detail_urls(fake_http) -> None:
 
     [detail_url] = [url for url in requested if url != BASE]
     assert detail_url == f"{BASE}/u1%2F..%2F..%2Fother%3Fx%3D1%23f"
+
+
+def test_rippling_intern_title_wins_over_the_employment_type() -> None:
+    client = object.__new__(RipplingClient)
+    detail = {**_detail(), "employmentType": {"label": "Full-Time"}}
+
+    assert client._normalize_job("acme", _listing()[0], detail).job_type == "internship"

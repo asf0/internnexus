@@ -42,6 +42,8 @@ def test_boundary_at_min_count_applies_ratio_check() -> None:
 
 # --- last_verified_at wiring -------------------------------------------------
 
+from contextlib import nullcontext  # noqa: E402
+from dataclasses import replace  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from uuid import uuid4  # noqa: E402
 
@@ -434,3 +436,35 @@ async def test_failed_postings_keep_their_stored_entries(monkeypatch, stored, pa
     assert seen["verified"] is True
     expected = {"preserve_missing": True, "carry_limit": board_processing.MAX_CARRIES} if partial else {}
     assert seen["preserve"] == expected
+
+
+@pytest.mark.asyncio
+async def test_a_board_that_was_not_requested_is_counted_but_never_verified() -> None:
+    board = BoardFetchResult("workable", "quiet", [], unchanged_job_count=7, requested=False)
+    kwargs = _process_kwargs(bootstrap=False)
+
+    # ``object()`` has no session methods: any read or write would raise.
+    assert await board_processing.process_ingest_board(object(), board, **kwargs) == 7
+
+    totals = kwargs["totals"]
+    assert (totals.total_fetched, totals.boards_fetched, totals.boards_unchanged) == (7, 1, 1)
+    assert (totals.boards_not_requested, totals.boards_incomplete) == (1, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_retired_slug_in_cooldown_is_not_requested_unless_its_processing_fails(monkeypatch, fails) -> None:
+    async def _reconcile(*_a, **_k):
+        if fails:
+            raise RuntimeError("db down")
+        return BoardReconcileStats()
+
+    monkeypatch.setattr(board_processing, "reconcile_board", _reconcile)
+    kwargs = _process_kwargs(bootstrap=False)
+    board = replace(_retired(), requested=False)
+
+    with pytest.raises(RuntimeError) if fails else nullcontext():
+        await board_processing.process_ingest_board(object(), board, **kwargs)
+
+    # A raised board is counted incomplete by the caller, so it must stay in the ratio's base.
+    assert kwargs["totals"].boards_not_requested == (0 if fails else 1)

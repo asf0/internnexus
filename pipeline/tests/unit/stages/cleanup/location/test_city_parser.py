@@ -100,6 +100,25 @@ def test_strip_zip_code(text: str, expected: str) -> None:
         ("", None),
         ("Hybrid", None),
         ("london", "london"),
+        # Real places behind the "Any", "Central" and "Greater" patterns...
+        ("Anyang", "Anyang"),
+        ("Central Islip", "Central Islip"),
+        ("Central Falls", "Central Falls"),
+        ("Central City", "Central City"),
+        ("Greater Noida", "Greater Noida"),
+        ("Greater Sudbury", "Greater Sudbury"),
+        # ...and what those patterns are for.
+        ("Any", None),
+        ("Any City", None),
+        ("Any-Town", None),
+        ("Anywhere", None),
+        ("Anyplace", None),
+        ("Central London", None),
+        ("Central Florida", None),
+        ("Central Point Office", None),
+        ("Greater Boston", None),
+        ("Greater Chicago", None),
+        ("Greater Noida Metro", None),
     ],
 )
 def test_clean_city_name(city: str, expected: str | None) -> None:
