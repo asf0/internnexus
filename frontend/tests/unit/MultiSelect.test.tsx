@@ -143,6 +143,16 @@ describe('MultiSelect', () => {
       expect(screen.queryByRole('menuitemcheckbox', { name: 'Company 4999' })).toBeNull();
       expect(screen.getByPlaceholderText('Search...')).toHaveFocus();
     });
+
+    // Focusing the search field would open the on-screen keyboard on a tap.
+    it('leaves the focus alone when the row was deselected by pointer', async () => {
+      const { user, select } = await open(['Company 4999']);
+
+      await user.click(rows()[0]);
+      select([]);
+
+      expect(screen.getByPlaceholderText('Search...')).not.toHaveFocus();
+    });
   });
 
   it('shows no hint when every option fits', async () => {

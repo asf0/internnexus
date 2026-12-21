@@ -151,8 +151,8 @@ export default function MultiSelect({
                   selected={selected.includes(option)}
                   selectionMode="multiple"
                   onClick={(e) => {
-                    const row = e.currentTarget;
-                    toggledRowRef.current = row === document.activeElement ? row : null;
+                    // detail is 0 for a key press, so a tap never opens the keyboard.
+                    toggledRowRef.current = e.detail === 0 ? e.currentTarget : null;
                     toggleOption(option);
                   }}
                 >
