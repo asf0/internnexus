@@ -1528,6 +1528,7 @@ async def test_rejected_jobs_are_remembered_only_while_the_same_run_is_resumed(n
 
     with pytest.raises(RuntimeError, match="endpoint down"):
         await runner.run()
+    runner.run_id = None  # what an admin command leaves behind when it restores the runner
     await runner.run()
 
     assert seen_at_start == [set(), {"rejected-job"} if kept else set()]
@@ -1540,6 +1541,7 @@ async def test_an_explicit_classify_step_tries_jobs_an_earlier_run_rejected(monk
     monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
     runner = PipelineRunner()
     runner._classify_rejected_ids.add("rejected-job")
+    runner._rejected_ids_run_id = "run-1"
     seen: list[set] = []
 
     async def _classify(_state, limit=None):
@@ -1553,3 +1555,4 @@ async def test_an_explicit_classify_step_tries_jobs_an_earlier_run_rejected(monk
     )
 
     assert seen == [set()]
+    assert runner._rejected_ids_run_id is None  # so a later resume of run-1 does not adopt this step's ids

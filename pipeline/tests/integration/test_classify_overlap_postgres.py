@@ -167,7 +167,7 @@ async def test_a_rejected_job_uses_one_attempt_per_run(session, overlap) -> None
     assert run.runner._bg_classify_errors == 1
 
     # The next run tries it again.
-    run.runner._reset_run_state()
+    run.runner._classify_rejected_ids = set()
     await run.runner.step_classify(None)
     assert await _stored(session) == {"good": ("finance", 0), "unmappable": (None, 2)}
 
@@ -292,6 +292,8 @@ async def test_the_local_classifier_finishes_the_backlog_after_an_outage(session
     llm.seen.append("")
     monkeypatch.setattr(steps, "get_classifier", lambda: llm)
     monkeypatch.setattr(steps, "get_local_classifier", _Local)
+    # Embeddings come from another server, which is still up.
+    monkeypatch.setattr(steps, "_ai_base_url", lambda step: f"http://{step}.invalid")
     run.runner.classify_commit_batch_size = 2
 
     with pytest.raises(ClassificationUnavailableError):

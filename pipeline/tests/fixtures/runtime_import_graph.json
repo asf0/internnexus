@@ -386,6 +386,14 @@
     },
     {
       "source_file": "repositories/orphan_sweep.py",
+      "from_module": "collections.abc",
+      "imported_names": [
+        "Mapping"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
       "from_module": "dataclasses",
       "imported_names": [
         "dataclass",
@@ -400,6 +408,14 @@
         "datetime",
         "timedelta",
         "timezone"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "repositories/orphan_sweep.py",
+      "from_module": "json",
+      "imported_names": [
+        "json"
       ],
       "kind": "top-level"
     },
@@ -794,7 +810,8 @@
       "source_file": "runtime/classify_step.py",
       "from_module": "pipeline.stages.classification.llm_client",
       "imported_names": [
-        "ClassificationError"
+        "ClassificationError",
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },
@@ -1304,6 +1321,14 @@
         "get_local_classifier",
         "reset_classifier_async",
         "reset_local_classifier"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/orchestrator/steps.py",
+      "from_module": "pipeline.stages.classification.llm_client",
+      "imported_names": [
+        "ClassificationUnavailableError"
       ],
       "kind": "top-level"
     },

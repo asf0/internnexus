@@ -96,6 +96,11 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             else self.config.classify.commit_batch_size
         )
         self.classify_commit_batch_size = batch_size
+        # Jobs the LLM rejected in run ``_rejected_ids_run_id``, in the overlap or
+        # the classify step. Kept across _run() calls: resuming that run must not
+        # count a second rejection against them.
+        self._classify_rejected_ids: set[UUID] = set()
+        self._rejected_ids_run_id: UUID | None = None
         self._reset_run_state()
 
     def _reset_run_state(self) -> None:
@@ -111,8 +116,6 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         self._bg_classify_success = 0
         self._bg_classify_local = 0
         self._bg_classify_errors = 0
-        # Jobs the LLM rejected this run, in the overlap or the classify step.
-        self._classify_rejected_ids: set[UUID] = set()
 
     async def run(self) -> dict:
         """Run the pipeline unless another live process is already running it.
@@ -134,7 +137,6 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
 
     async def _run(self) -> dict:
         start = time.time()
-        previous_run_id, previously_rejected = self.run_id, self._classify_rejected_ids
         self._reset_run_state()
 
         if self.resume_run_id is not None:
@@ -183,9 +185,9 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
             state = self.state_manager_class(run_id=resume_run_id)
             await state.__aenter__()
             self.run_id = await state.start_run()
-            if self.run_id == previous_run_id:
-                # Resuming the run that just failed: a job's rejection counts once per run.
-                self._classify_rejected_ids = previously_rejected
+            if self.run_id != self._rejected_ids_run_id:
+                self._classify_rejected_ids = set()
+                self._rejected_ids_run_id = self.run_id
 
         try:
             logger.info("=" * 60)

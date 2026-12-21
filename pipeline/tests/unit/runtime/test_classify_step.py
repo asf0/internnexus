@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 from pipeline.infra.pipeline_config import ClassifyConfig
 from pipeline.runtime.classify_step import ClassifyStepResult, run_classify_step
+from pipeline.stages.classification.llm_client import ClassificationAuthError, ClassificationUnavailableError
 
 
 class _FakeClassifier:
@@ -831,3 +833,96 @@ async def test_a_group_whose_jobs_are_all_gone_does_not_end_the_step():
     )
 
     assert result == ClassifyStepResult(success_count=2, error_count=0, processed_count=2)
+
+
+class _CountingEmbedder:
+    def __init__(self, vector=None):
+        self.vector = vector
+        self.requests = 0
+
+    async def embed_many(self, texts, batch_size):
+        self.requests += 1
+        if self.vector is None:
+            raise RuntimeError("connection refused")
+        return [self.vector] * len(texts)
+
+
+class _GivesUpAtOnce:
+    def __init__(self, error):
+        self.error = error
+        self.stop_error = None
+
+    async def classify_batch_with_reasons(self, inputs):
+        self.stop_error = self.error
+        return [(None, "http_or_timeout_error")] * len(inputs)
+
+
+def _db_with_groups(groups):
+    mock_db = _db_returning([])
+    pending = iter(groups)
+
+    async def _execute(statement):
+        sql = _sql(statement)
+        result = MagicMock()
+        result.scalar = MagicMock(return_value=0 if ">=" in sql else sum(map(len, groups)))
+        if sql.startswith("SELECT jobs.id"):
+            result.all = MagicMock(return_value=next(pending, []))
+        return result
+
+    mock_db.execute.side_effect = _execute
+    return mock_db
+
+
+def _embeddable(count: int, embedding=None) -> list:
+    text = "A description long enough for an ephemeral embedding of this posting."
+    return [
+        MagicMock(id=uuid4(), title="T", description_text=text, posted_at=None, description_embedding=embedding)
+        for _ in range(count)
+    ]
+
+
+def _local(confidence: float):
+    local = MagicMock()
+    local.predict_batch = lambda vectors, _titles: [MagicMock(category="finance", confidence=confidence)] * len(vectors)
+    return local
+
+
+@pytest.mark.asyncio
+async def test_a_dead_embedding_endpoint_is_not_asked_for_every_remaining_group():
+    embedder = _CountingEmbedder()
+
+    result = await run_classify_step(
+        db=_db_with_groups([*(_embeddable(2) for _ in range(10)), _embeddable(2, embedding=[1.0])]),
+        classifier=None,
+        commit_batch_size=2,
+        local_classifier=_local(1.0),
+        ephemeral_embedder=embedder,
+    )
+
+    assert embedder.requests <= 2  # the group that failed, and the one already prefetched
+    assert (result.processed_count, result.local_count) == (22, 2)  # stored embeddings are still used
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("shared", "error", "stops"),
+    [
+        (True, ClassificationUnavailableError("down"), True),
+        (False, ClassificationUnavailableError("down"), False),
+        (True, ClassificationAuthError("401"), False),  # the embedding key may be another, valid one
+    ],
+)
+async def test_embedding_stops_with_the_llm_only_when_they_share_a_server_that_is_down(shared, error, stops):
+    embedder = _CountingEmbedder(vector=[0.0])
+
+    result = await run_classify_step(
+        db=_db_with_groups([_embeddable(2) for _ in range(10)]),
+        classifier=_GivesUpAtOnce(error),
+        commit_batch_size=2,
+        local_classifier=_local(0.0),
+        ephemeral_embedder=embedder,
+        embedder_shares_llm_endpoint=shared,
+    )
+
+    assert embedder.requests <= 2 if stops else embedder.requests == 10
+    assert (result.processed_count, result.stop_error) == (20, error)

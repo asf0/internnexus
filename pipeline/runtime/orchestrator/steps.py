@@ -16,6 +16,7 @@ from pipeline.stages.classification import (
     reset_classifier_async,
     reset_local_classifier,
 )
+from pipeline.stages.classification.llm_client import ClassificationUnavailableError
 from pipeline.stages.cleanup import cleanup_locations
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.stages.embeddings import generate_embeddings
@@ -186,6 +187,7 @@ class StepsMixin(_Base):
                                 confidence_threshold=threshold,
                                 ephemeral_embedder=ephemeral_embedder,
                                 ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
+                                embedder_shares_llm_endpoint=embed_url == classify_url,
                                 quiet_when_empty=True,
                                 stop_event=stop_event,
                                 rejected_ids=self._classify_rejected_ids,
@@ -203,6 +205,10 @@ class StepsMixin(_Base):
                             )
                             classifier = None
                             classify_enabled = local_classifier is not None
+                            if embed_url == classify_url and isinstance(
+                                c_res.stop_error, ClassificationUnavailableError
+                            ):
+                                ephemeral_embedder = None
                     except EmbeddingAuthError as exc:
                         logger.warning("Background ephemeral embedding hit auth error; disabling it: %s", exc)
                         ephemeral_embedder = None
@@ -435,6 +441,7 @@ class StepsMixin(_Base):
                     confidence_threshold=threshold,
                     ephemeral_embedder=ephemeral_embedder,
                     ephemeral_embed_batch_size=self.config.embeddings.api_batch_size,
+                    embedder_shares_llm_endpoint=embed_url == classify_url,
                     rejected_ids=self._classify_rejected_ids,
                 )
             finally:
