@@ -79,6 +79,9 @@ class IngestResult:
     boards_incomplete: int = 0
     # Boards whose processing raised (counted in ``boards_incomplete`` too).
     boards_failed: int = 0
+    # Of ``boards_fetched``, those for which no request was made: settled boards
+    # not due for a refresh and slugs in their confirmed-404 cooldown.
+    boards_not_requested: int = 0
     # Why rows were written this run (see repositories.job_upsert.CHANGE_REASONS).
     change_reasons: dict[str, int] = field(default_factory=dict)
     # Sources that had at least one slug configured this run. ``None`` (a
@@ -89,9 +92,13 @@ class IngestResult:
     source_timings: dict[str, float] = field(default_factory=dict)
 
     @property
+    def boards_requested(self) -> int:
+        return self.boards_fetched - self.boards_not_requested
+
+    @property
     def incomplete_board_ratio(self) -> float:
-        """Share of the attempted boards that failed or came back incomplete (0.0 if none were attempted)."""
-        return self.boards_incomplete / self.boards_fetched if self.boards_fetched > 0 else 0.0
+        """Share of the requested boards that failed or came back incomplete (0.0 if none were requested)."""
+        return self.boards_incomplete / self.boards_requested if self.boards_requested > 0 else 0.0
 
     @classmethod
     def empty(cls, sync_id: UUID) -> IngestResult:
@@ -119,6 +126,7 @@ class IngestResult:
             "boards_unchanged": self.boards_unchanged,
             "boards_incomplete": self.boards_incomplete,
             "boards_failed": self.boards_failed,
+            "boards_not_requested": self.boards_not_requested,
             "change_reasons": dict(self.change_reasons),
             "configured_sources": list(self.configured_sources) if self.configured_sources is not None else None,
             "source_timings": dict(self.source_timings),
@@ -152,6 +160,7 @@ class IngestResult:
                 boards_unchanged=int(value.get("boards_unchanged", 0)),
                 boards_incomplete=int(value.get("boards_incomplete", 0)),
                 boards_failed=int(value.get("boards_failed", 0)),
+                boards_not_requested=int(value.get("boards_not_requested", 0)),
                 change_reasons=_parse_change_reasons(value.get("change_reasons")),
                 configured_sources=_parse_configured_sources(value.get("configured_sources")),
                 source_timings=_parse_source_timings(value.get("source_timings")),

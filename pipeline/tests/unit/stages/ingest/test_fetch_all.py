@@ -295,11 +295,14 @@ async def test_a_failing_source_stops_the_others_and_closes_their_streams(monkey
     assert clients["SmartRecruiters"].cleared
 
 
+VERIFIED = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
 @pytest.mark.asyncio
 async def test_load_settled_empty_boards_groups_by_source_and_commits(monkeypatch) -> None:
     async def _load(_db, sources):
         assert sources == ("workable", "greenhouse")
-        return {("workable", "empty-co"): "hash-w", ("greenhouse", "zero-co"): "hash-g"}
+        return {("workable", "empty-co"): VERIFIED, ("greenhouse", "zero-co"): None}
 
     monkeypatch.setattr(fetch_all, "load_settled_empty_boards", _load)
     session = _Session()
@@ -307,7 +310,7 @@ async def test_load_settled_empty_boards_groups_by_source_and_commits(monkeypatc
     grouped = await fetch_all._load_settled_empty_boards_by_source(
         session, ("workable", "greenhouse"), refresh_days=7  # type: ignore[arg-type]
     )
-    assert grouped == {"workable": {"empty-co": "hash-w"}, "greenhouse": {"zero-co": "hash-g"}}
+    assert grouped == {"workable": {"empty-co": VERIFIED}, "greenhouse": {"zero-co": None}}
     assert session.calls == ["commit"]
 
 
@@ -331,7 +334,7 @@ async def test_load_settled_dormant_boards_groups_and_commits(monkeypatch) -> No
     async def _load(_db, sources, *, active_window_days):
         assert sources == ("workable",)
         assert active_window_days == 1
-        return {("workable", "quiet-co"): ("hash-q", 7)}
+        return {("workable", "quiet-co"): (7, VERIFIED)}
 
     monkeypatch.setattr(fetch_all, "load_settled_dormant_boards", _load)
     session = _Session()
@@ -339,7 +342,7 @@ async def test_load_settled_dormant_boards_groups_and_commits(monkeypatch) -> No
     grouped = await fetch_all._load_settled_dormant_boards_by_source(
         session, {"workable": 10, "greenhouse": 1}, active_window_days=1  # type: ignore[arg-type]
     )
-    assert grouped == {"workable": {"quiet-co": ("hash-q", 7)}}
+    assert grouped == {"workable": {"quiet-co": (7, VERIFIED)}}
     assert session.calls == ["commit"]
 
 

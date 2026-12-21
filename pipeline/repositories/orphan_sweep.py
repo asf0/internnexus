@@ -14,7 +14,9 @@ rows deleted. A board is stale when its ``last_verified_at`` is older than
 most recent completed run, i.e. it also missed that many runs. Runs are
 manual, so wall-clock age alone would retire every board that merely fails
 the first run after a long gap; with fewer completed runs on record nothing
-is stale. Then
+is stale. A settled board is not requested on every run, so those runs only
+count once the board was due: ``board_refresh_days`` (the slowest refresh
+cadence) is added to the age required at that run. Then
 every active, non-manual job that no remaining board lists in
 ``job_board_memberships`` is deactivated. Pending members still count, so a
 job on its first miss stays active until reconciliation's second strike.
@@ -135,6 +137,7 @@ async def stale_board_cutoff(
     *,
     board_stale_days: int,
     board_stale_runs: int,
+    board_refresh_days: int = 0,
     now: datetime | None = None,
 ) -> datetime:
     """Boards last verified before this instant are stale (see module docstring)."""
@@ -142,7 +145,7 @@ async def stale_board_cutoff(
     nth_run_started = await session.scalar(text(_NTH_COMPLETED_RUN_SQL), {"offset": board_stale_runs - 1})
     if nth_run_started is None:
         return _NOTHING_IS_STALE
-    return min(age_cutoff, nth_run_started)
+    return min(age_cutoff, nth_run_started - timedelta(days=board_refresh_days))
 
 
 async def sweep_orphaned_jobs(
@@ -151,6 +154,7 @@ async def sweep_orphaned_jobs(
     board_stale_days: int,
     board_stale_runs: int,
     max_ratio: float,
+    board_refresh_days: int = 0,
     allow_large: bool = False,
     dry_run: bool = False,
     batch_size: int = 5000,
@@ -161,7 +165,11 @@ async def sweep_orphaned_jobs(
 ) -> SweepResult:
     """Retire stale boards, then deactivate jobs listed by no live board."""
     cutoff = await stale_board_cutoff(
-        session, board_stale_days=board_stale_days, board_stale_runs=board_stale_runs, now=now
+        session,
+        board_stale_days=board_stale_days,
+        board_stale_runs=board_stale_runs,
+        board_refresh_days=board_refresh_days,
+        now=now,
     )
     params = {"cutoff": cutoff}
 

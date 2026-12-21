@@ -349,6 +349,7 @@ class SyncSafetyMixin(_Base):
                     session,
                     board_stale_days=config.board_stale_days,
                     board_stale_runs=config.board_stale_runs,
+                    board_refresh_days=self.config.ingest.slowest_board_refresh_days,
                     max_ratio=config.max_sweep_ratio,
                     allow_large=allow_large,
                     dry_run=self.dry_run,

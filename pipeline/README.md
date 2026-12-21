@@ -44,11 +44,12 @@ How a job stops being active:
    when it has not been verified for `sync.board_stale_days` (default 14)
    **and** missed the last `sync.board_stale_runs` (3) completed runs. It is
    dead, keeps failing, or was dropped from the roster. Runs are manual, so age
-   alone is not enough.
+   alone is not enough, and a run counts only if it started after the board was
+   due for a refresh (see below), not if it skipped the board on purpose.
    An ingest in which at least `sync.max_failed_board_ratio` (90%) of the boards it
-   attempted failed or came back incomplete is recorded as a *failed* run (an
+   requested failed or came back incomplete is recorded as a *failed* run (an
    outage, not a run), so it never counts as one of those completed runs.
-   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (30) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
+   `pipeline_runs` rows are pruned after `sync.runs_retention_days` (60) (and old sightings after `sync.sightings_retention_days`) at the end of every non-dry run, so
    with fewer than three completed runs in that window no board is ever
    retired. That fails safe; jobs that never had a snapshot are still swept. Verified means fetched successfully
    and trusted, so not a confirmed 404 and not a preserved suspicious drop.
@@ -122,6 +123,19 @@ posting), so even a long outage of the detail endpoint deactivates nothing that
 is still listed. When every detail request fails beside skipped postings, the
 board is not failed either (which would stop it verifying over one broken
 posting).
+
+Settled boards that rarely change are not requested on every run: empty boards
+(`ingest.empty_board_refresh_days`, 10) and, for the sources listed in
+`ingest.source_board_refresh_days` (Workable, 10), boards unchanged for
+`ingest.source_board_active_window_days`. Such a board is requested on the
+first run at which it was last verified that long ago, minus a fixed per-slug
+amount of up to half the interval, which spreads out boards verified together.
+This depends on the board's age only, so it works for any run schedule. A
+skipped board keeps its jobs but is **not** verified: only an answer from the
+provider (including a 304 or an identical body) refreshes `last_verified_at`.
+So a board that was emptied is requested on every run once due, is never
+verified again, and is retired by the sweep. Both cadences must be below
+`sync.board_stale_days`; the config is rejected otherwise.
 
 Rippling and SmartRecruiters fetch one detail request per posting. A failed
 detail request (other than 404/410, which mean closed) skips that posting and

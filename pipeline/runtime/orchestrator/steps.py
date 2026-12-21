@@ -262,9 +262,9 @@ class StepsMixin(_Base):
         # towards sync.board_stale_runs (only completed runs do), and a resume
         # redoes ingest.
         max_failed_ratio = self.config.sync.max_failed_board_ratio
-        if result.boards_fetched > 0 and result.incomplete_board_ratio >= max_failed_ratio:
+        if result.boards_requested > 0 and result.incomplete_board_ratio >= max_failed_ratio:
             raise IngestMostlyFailedError(
-                f"{result.boards_incomplete} of {result.boards_fetched} boards failed or were incomplete "
+                f"{result.boards_incomplete} of {result.boards_requested} requested boards failed or were incomplete "
                 f"({result.incomplete_board_ratio:.0%}, limit sync.max_failed_board_ratio={max_failed_ratio:.0%}); "
                 "treating the run as failed (network or provider outage?)"
             )
