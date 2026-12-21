@@ -7,7 +7,7 @@ import re
 from pipeline.stages.cleanup.data.loader import _OVERRIDES as LOCATION_OVERRIDES
 from pipeline.stages.cleanup.data.loader import _PATTERNS as PLAIN_REMOTE_PATTERNS
 from pipeline.stages.cleanup.location.cache import ParsedLocation, get_location_cache
-from pipeline.stages.cleanup.location.normalize import normalize_location
+from pipeline.stages.cleanup.location.normalize import first_location, normalize_location
 
 
 def _is_plain_remote(location: str) -> bool:
@@ -29,7 +29,7 @@ def _parse_location_only(location: str) -> dict:
             "country": cached.country,
         }
 
-    location_key = location.strip().lower()
+    location_key = first_location(location).lower()
     override = LOCATION_OVERRIDES.get(location_key)
     if override is not None:
         cache.set(

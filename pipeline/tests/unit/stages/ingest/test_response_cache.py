@@ -183,8 +183,16 @@ def test_cache_records_the_normalization_version_it_was_built_with(tmp_path: Pat
     assert stored["normalization_version"] == response_cache.NORMALIZATION_VERSION
 
 
-def test_a_cache_written_before_the_normalization_version_existed_is_still_valid(tmp_path: Path) -> None:
+def test_a_cache_written_before_the_normalization_version_existed_counts_as_version_1(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from pipeline.stages.ingest import response_cache
+
     path = tmp_path / "cache.json"
     path.write_bytes(pydantic_core.to_json({"version": 1, "sources": {"greenhouse": {"stripe": _entry()}}}))
 
+    # Built before intern titles won and locations were fixed: boards must be parsed again.
+    assert load_response_cache(path=path) == {}
+
+    monkeypatch.setattr(response_cache, "NORMALIZATION_VERSION", 1)
     assert load_response_cache(path=path) == {"greenhouse": {"stripe": _entry()}}

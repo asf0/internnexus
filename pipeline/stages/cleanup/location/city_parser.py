@@ -16,6 +16,7 @@ from pipeline.stages.cleanup.location._patterns import (
     _ZIP_PATTERN,
 )
 from pipeline.stages.cleanup.location.constants import (
+    CITY_STATE_NAMES,
     COUNTRY_UNITED_STATES,
     COUNTRIES_AS_CITIES,
     INVALID_CITY_PATTERNS,
@@ -133,7 +134,7 @@ def is_country_or_state_name(city: str) -> bool:
     """Whether a token is a country or a non-major-state masquerading as a city."""
     normalized = city.lower()
     if normalized in COUNTRIES_AS_CITIES:
-        return True
+        return normalized not in CITY_STATE_NAMES
     return normalized in STATES_AS_CITIES and normalized not in MAJOR_CITY_STATE_NAMES
 
 

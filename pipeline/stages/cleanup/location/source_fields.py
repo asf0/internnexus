@@ -10,15 +10,14 @@ from __future__ import annotations
 
 import re
 
-from pipeline.stages.cleanup.location.city_parser import is_fake_city
+from pipeline.stages.cleanup.location.city_parser import is_country_or_state_name, is_fake_city
 from pipeline.stages.cleanup.location.constants import (
     CITIES_AS_STATES,
-    COUNTRIES_AS_CITIES,
+    CITY_STATE_NAMES,
     COUNTRIES_AS_STATES,
     INVALID_CITY_PATTERNS,
     INVALID_STATES,
-    MAJOR_CITY_STATE_NAMES,
-    STATES_AS_CITIES,
+    STATE_CODE_PATTERN,
 )
 from pipeline.stages.cleanup.location.country_parser import canonical_country
 from pipeline.stages.cleanup.location.state_parser import expand_state_abbreviation, normalize_state_name
@@ -29,10 +28,6 @@ from pipeline.stages.cleanup.location.state_parser import expand_state_abbreviat
 #: these that already has location fields, even with ``--all``: they came from
 #: the ATS and are more accurate than a parse of the free text.
 SOURCES_WITH_STRUCTURED_LOCATION = frozenset({"smartrecruiters", "ashby", "recruitee", "workable"})
-
-#: Countries whose two-letter region codes the state parser can expand. Other
-#: countries' codes ("WA" in Australia) must not become US states.
-_ABBREVIATION_COUNTRIES = frozenset({"United States", "Canada", "India"})
 
 
 def normalize_source_location(
@@ -53,14 +48,14 @@ def normalize_source_location(
 
     if state is not None:
         state = _normalize_state(state, resolved_country)
-    if city is not None and _drop_city(city, resolved_country):
+    if city is not None and _drop_city(city, state, resolved_country):
         city = None
     if state is not None and city is not None and state.lower() == city.lower() and city.lower() != "new york":
         # "Utrecht, Utrecht" or "Singapore, Singapore": the region repeats
         # the city and adds nothing.
         state = None
     if city is None and state is None:
-        # Nothing but the country survived ("Remote", "Singapore"): parse the
+        # Nothing but the country survived ("Remote", "Luxembourg"): parse the
         # free text instead, so stored ATS fields always include a city or
         # state (cleanup's skip in ``loop.py`` relies on that).
         return None
@@ -87,21 +82,26 @@ def _clean(value: str | None) -> str | None:
     return value
 
 
-def _drop_city(city: str, country: str) -> bool:
+def _drop_city(city: str, state: str | None, country: str) -> bool:
     """Mirror of the city rules in ``stages/cleanup/normalizer.py``.
 
     Values the SQL normalizer would clear are cleared here, so it never
     rewrites a location ingest stored (which the next content change would
-    then write back).
+    then write back). ``state`` is the normalized one.
     """
-    lower = city.lower()
     return (
         is_fake_city(city)
-        or canonical_country(city, allow_iso2=False) == country
-        or lower in COUNTRIES_AS_CITIES
-        or (lower in STATES_AS_CITIES and lower not in MAJOR_CITY_STATE_NAMES)
+        or (canonical_country(city, allow_iso2=False) == country and city.lower() not in CITY_STATE_NAMES)
+        # "Ontario" alone is the province; "Ontario, California" is a city.
+        or (
+            is_country_or_state_name(city)
+            and (state is None or state.lower() == city.lower() or re.match(STATE_CODE_PATTERN, state) is not None)
+        )
         or any(pattern.search(city) for pattern in INVALID_CITY_PATTERNS)
     )
+
+
+_STATE_CODE_SUFFIX = re.compile(r"\s+\([A-Z]{2,3}\)$")
 
 
 def _normalize_state(state: str, country: str) -> str | None:
@@ -111,11 +111,12 @@ def _normalize_state(state: str, country: str) -> str | None:
     if canonical_country(state, allow_iso2=False) == country:
         # The region repeats the country ("Singapore", "Hong Kong").
         return None
-    if len(state) == 2 and state.isalpha() and country in _ABBREVIATION_COUNTRIES:
+    if len(state) == 2 and state.isalpha():
         expanded = expand_state_abbreviation(state, country)
         if expanded is not None:
             state = expanded
-    normalized = normalize_state_name(state)
+    # "Texas (TX)" is Texas.
+    normalized = normalize_state_name(_STATE_CODE_SUFFIX.sub("", state))
     if normalized is None or normalized in COUNTRIES_AS_STATES or normalized in INVALID_STATES:
         return None
     return None if normalized in CITIES_AS_STATES else normalized
