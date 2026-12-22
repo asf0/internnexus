@@ -159,6 +159,41 @@ class JobRepository(BaseRepository[Job]):
         )
         return set((await self.session.execute(stmt)).scalars().all())
 
+    async def count_by_category(self) -> dict[str | None, int]:
+        """Jobs per category, None included. Index-only: ``idx_jobs_category``."""
+        rows = await self.session.execute(select(Job.job_category, func.count()).group_by(Job.job_category))
+        return {row[0]: row[1] for row in rows.all()}
+
+    async def count_active_jobs_and_companies(self) -> tuple[int, int]:
+        """Active jobs, and the companies that have one. Index-only: ``idx_jobs_company_posted_id``.
+
+        Grouped by company first: ``count(DISTINCT company)`` sorts every job.
+        """
+        per_company = (
+            select(Job.company, func.count().label("jobs"))
+            .where(Job.is_active.is_(True))
+            .group_by(Job.company)
+            .subquery()
+        )
+        row = (
+            await self.session.execute(
+                select(func.coalesce(func.sum(per_company.c.jobs), 0), func.count(per_company.c.company))
+            )
+        ).one()
+        return int(row[0]), int(row[1])
+
+    async def count_companies(self) -> int:
+        """Companies with any job. Reads the whole table: no index holds those of inactive jobs."""
+        companies = select(Job.company).distinct().subquery()
+        return (await self.session.execute(select(func.count(companies.c.company)))).scalar_one()
+
+    async def newest_active_dates(self) -> tuple[datetime | None, datetime | None]:
+        """The latest ``last_seen`` and ``posted_at`` of active jobs, each from the end of an index."""
+        last_seen = select(func.max(Job.last_seen)).where(Job.is_active.is_(True)).scalar_subquery()
+        posted_at = select(func.max(Job.posted_at)).where(Job.is_active.is_(True)).scalar_subquery()
+        row = (await self.session.execute(select(last_seen, posted_at))).one()
+        return row[0], row[1]
+
     async def get_distinct_companies(self) -> list[str]:
         """Get all distinct company names."""
         stmt = select(distinct(Job.company)).where(Job.is_active.is_(True)).order_by(Job.company)

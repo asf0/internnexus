@@ -10,7 +10,7 @@ from internnexus_core.job_cache import invalidate_public_job_cache
 
 from app.infra.cache.cache_service import get_cache_service
 from app.infra.config import get_settings
-from app.services.jobs import catalog_version
+from app.services.jobs import catalog_counts, catalog_version
 from app.services.jobs.related import related_cache_key
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ async def invalidate_job_detail_cache(job_ids: Iterable[UUID]) -> None:
     """Drop the cached pages of these jobs, and every cached search. Call it after the commit."""
     ids = list(job_ids)
     catalog_version.invalidate()
+    catalog_counts.refresh_if_known()
     await _clear_backend_job_cache(ids)
     settings = get_settings()
     await invalidate_public_job_cache(

@@ -127,7 +127,10 @@ def _busy() -> HTTPException:
 
 @asynccontextmanager
 async def heavy_query_session(
-    session_factory: SessionFactory | None = None, *, text_search: bool = False
+    session_factory: SessionFactory | None = None,
+    *,
+    text_search: bool = False,
+    slots: asyncio.Semaphore | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Open a session for one slow read, with a bounded number of them at a time.
 
@@ -137,10 +140,12 @@ async def heavy_query_session(
     ``HEAVY_QUERY_TIMEOUT_SECONDS`` is cancelled and reported as a 503.
 
     ``text_search`` is for statements with a condition on ``jobs.search_vector``.
-    See ``_TEXT_SEARCH_PLANNING``.
+    See ``_TEXT_SEARCH_PLANNING``. ``slots`` replaces the shared slots, for work
+    that must not compete with visitors' searches and is limited in another way.
     """
+    slots = slots or _heavy_query_slots
     try:
-        await asyncio.wait_for(_heavy_query_slots.acquire(), timeout=HEAVY_QUERY_WAIT_SECONDS)
+        await asyncio.wait_for(slots.acquire(), timeout=HEAVY_QUERY_WAIT_SECONDS)
     except TimeoutError as exc:
         raise _busy() from exc
     try:
@@ -166,4 +171,4 @@ async def heavy_query_session(
             raise _busy() from exc
         raise
     finally:
-        _heavy_query_slots.release()
+        slots.release()
