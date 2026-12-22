@@ -28,6 +28,12 @@ Node = BooleanExpr | SearchTerm
 # them into "every word starting with c".
 SEARCH_WORD_RE = re.compile(r"(\w+)([+#]+(?!\w))?")
 
+# Words of one search that are looked up; any after that are ignored. Every short
+# prefix makes PostgreSQL collect a large part of the index in memory, and callers
+# are anonymous.
+MAX_SEARCH_WORDS = 10
+_MAX_WORDS_PER_TERM = 5
+
 # What update_job_search_vector (migration 0005) puts into jobs.search_vector
 # under each weight, in its order. Descriptions (D) are too long to parse per
 # row, so ``description:`` stays on the stored vector.
@@ -60,7 +66,7 @@ def build_tsquery(node: Node, *, index_only: bool = False) -> str:
     never loads a stored vector: fields, and the order of words in a phrase.
     """
     if isinstance(node, SearchTerm):
-        words = SEARCH_WORD_RE.findall(node.value.lower())[:5]
+        words = SEARCH_WORD_RE.findall(node.value.lower())[:_MAX_WORDS_PER_TERM]
         weight = "" if index_only else _WEIGHTS.get(node.field or "", "")
         if not node.is_exact:
             return " & ".join(tsquery_word(word, symbol, weight) for word, symbol in words)
@@ -78,11 +84,13 @@ def build_tsquery(node: Node, *, index_only: bool = False) -> str:
 def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement[float]] | None:
     """The condition and rank of a parsed search, or None if it contains no word.
 
-    Both equal those of ``build_tsquery(expression)`` on ``search_vector``.
+    Both equal those of ``build_tsquery(expression)`` on ``search_vector``, for
+    the first ``MAX_SEARCH_WORDS`` words.
     """
-    search = build_tsquery(expression)
-    if not search:
+    limited = _first_words(expression)
+    if limited is None or not (search := build_tsquery(limited)):
         return None
+    expression = limited
     # The terms that must all hold, split by where they can be checked.
     required = [term for term in _conjuncts(expression) if build_tsquery(term)]
     short = [term for term in required if _is_short(term)]
@@ -105,6 +113,23 @@ def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement
 
     conditions.append(_matches_unless_empty(Job.search_vector, build_tsquery(BooleanExpr("AND", rest))))
     return and_(*conditions), func.ts_rank_cd(Job.search_vector, _to_tsquery(search))
+
+
+def _first_words(node: Node) -> Node | None:
+    """``node`` up to the first term that would pass ``MAX_SEARCH_WORDS``, or None if nothing is left."""
+    left = MAX_SEARCH_WORDS
+
+    def keep(node: Node) -> Node | None:
+        nonlocal left
+        if isinstance(node, SearchTerm):
+            words = len(SEARCH_WORD_RE.findall(node.value.lower())[:_MAX_WORDS_PER_TERM])
+            # Whole terms only: half a phrase is a different search. Nothing after it either.
+            left = left - words if words <= left else -1
+            return node if left >= 0 else None
+        terms = [kept for term in node.terms if (kept := keep(term)) is not None]
+        return BooleanExpr(node.operator, terms) if terms else None
+
+    return keep(node)
 
 
 def _conjuncts(node: Node) -> list[Node]:

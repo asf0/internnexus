@@ -23,7 +23,7 @@ from app.infra.cache.single_flight import get_or_compute
 from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import Job, JobType, WorkMode
 from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
-from app.services.jobs.keyword_filter import SEARCH_WORD_RE, keyword_filter, tsquery_word
+from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS, SEARCH_WORD_RE, keyword_filter, tsquery_word
 from app.services.jobs.location_filter import find_known_places, location_condition
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import (
@@ -337,7 +337,7 @@ class JobSearchService:
         if not terms:
             return ""
         operator = " | " if match_mode == "any" else " & "
-        return operator.join(tsquery_word(word, symbol) for word, symbol in terms[:10])
+        return operator.join(tsquery_word(word, symbol) for word, symbol in terms[:MAX_SEARCH_WORDS])
 
     def _apply_filters(
         self,

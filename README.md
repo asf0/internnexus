@@ -438,6 +438,8 @@ InternNexus supports advanced boolean search syntax:
 
 **Example:** `title:python AND remote NOT senior` → Python remote roles, excluding senior positions.
 
+A search uses at most its first 10 words; any after that are ignored.
+
 ---
 
 ## 🤝 Contributing
