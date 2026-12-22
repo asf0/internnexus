@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +55,23 @@ _QUERY_CANCELED = "57014"
 # the reads. 16 MB is enough for a 2 GB table. Every bitmap and sort may use this
 # much in each parallel worker, and the database has 2 GB in all, so not more.
 HEAVY_QUERY_WORK_MEM = "16MB"
+
+# PostgreSQL costs a condition on jobs.search_vector like comparing two numbers.
+# The text index answers it without the vector; anywhere else, each row's vector
+# is loaded first, several KB kept outside the row. Unaware of that, it tested
+# every job for a word that half of them contain, and ran into the timeout.
+_TEXT_SEARCH_PLANNING = {
+    # Bitmap scans only: they can combine the text index with those of other filters.
+    "enable_seqscan": "off",
+    "enable_indexscan": "off",
+    # Row estimates for text are often far too low, which is what makes this one slow.
+    "enable_nestloop": "off",
+    # In pages, about what loading a vector takes (the default is 0.01). This is
+    # what makes the text index worth adding even for a word in most jobs.
+    "cpu_tuple_cost": "3",
+    # Compiling a query pays off by estimated cost, which no longer means time.
+    "jit": "off",
+}
 
 # Below MAX_CONCURRENT_HEAVY_QUERIES, so no single address can hold every slot
 # (somebody with two addresses, such as IPv4 and IPv6, still can). A filtered
@@ -106,13 +123,18 @@ def _busy() -> HTTPException:
 
 
 @asynccontextmanager
-async def heavy_query_session(session_factory: SessionFactory | None = None) -> AsyncIterator[AsyncSession]:
+async def heavy_query_session(
+    session_factory: SessionFactory | None = None, *, text_search: bool = False
+) -> AsyncIterator[AsyncSession]:
     """Open a session for one slow read, with a bounded number of them at a time.
 
     The slot is taken before the session exists, so waiting for one holds no
     pooled connection. Do not nest: a holder waiting for a second slot can
     deadlock with others doing the same. A statement that exceeds
     ``HEAVY_QUERY_TIMEOUT_SECONDS`` is cancelled and reported as a 503.
+
+    ``text_search`` is for statements with a condition on ``jobs.search_vector``.
+    See ``_TEXT_SEARCH_PLANNING``.
     """
     try:
         await asyncio.wait_for(_heavy_query_slots.acquire(), timeout=HEAVY_QUERY_WAIT_SECONDS)
@@ -132,6 +154,9 @@ async def heavy_query_session(session_factory: SessionFactory | None = None) -> 
                 ),
                 {"limit": f"{HEAVY_QUERY_TIMEOUT_SECONDS}s", "work_mem": HEAVY_QUERY_WORK_MEM},
             )
+            if text_search:
+                for name, value in _TEXT_SEARCH_PLANNING.items():
+                    await session.execute(select(func.set_config(name, value, True)))
             yield session
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:

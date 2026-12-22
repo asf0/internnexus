@@ -265,7 +265,8 @@ async def get_locations(
     turns = heavy_request_turns(client) if client and params.facet_may_scan else None
 
     async def compute() -> list[dict]:
-        async with heavy_query_session(session_factory) if params.facet_may_scan else session_factory() as session:
+        heavy = heavy_query_session(session_factory, text_search=bool(params.search))
+        async with heavy if params.facet_may_scan else session_factory() as session:
             return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
 
     return await get_or_compute(cache, cache_key, compute, ttl=900, turns=turns)

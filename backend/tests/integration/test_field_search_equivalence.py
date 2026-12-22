@@ -197,17 +197,19 @@ def test_a_mixed_search_keeps_the_field_out_of_the_full_vector_condition() -> No
 
 def test_a_scoped_phrase_asks_the_index_for_its_words_only() -> None:
     """Checking a phrase on ``search_vector`` loads it: word positions are not in the index either."""
-    where = _sql('title:"software engineer"').split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    where = _sql('title:"software engineer" python').split("WHERE", 1)[1].split("ORDER BY", 1)[0]
     assert re.findall(r"jobs\.search_vector @@ to_tsquery\('english'::REGCONFIG, '([^']*)'", where) == [
-        "((software & engineer))"
+        "((software & engineer))",
+        "(python:*)",
     ]
 
 
-async def test_a_field_search_of_only_stop_words_reads_nothing(corpus: AsyncSession) -> None:
+@pytest.mark.parametrize("search", ["title:it", "location:it"])
+async def test_a_field_search_of_only_stop_words_reads_nothing(corpus: AsyncSession, search: str) -> None:
     """ "title:it" matches nothing, and must not look at every job to find that out."""
     compiled = (
         JobSearchService()
-        .build_filtered_stmt(JobSearchParams(search="title:it"))[0]
+        .build_filtered_stmt(JobSearchParams(search=search))[0]
         .with_only_columns(Job.id)
         .compile(dialect=postgresql.asyncpg.dialect())
     )
@@ -215,7 +217,8 @@ async def test_a_field_search_of_only_stop_words_reads_nothing(corpus: AsyncSess
     connection = await corpus.connection()
     plan = (await connection.exec_driver_sql(f"EXPLAIN {compiled}", arguments)).scalars().all()
 
-    assert any("One-Time Filter: false" in line for line in plan), plan
+    # Either refused outright, or left to the title index, which has no entry for it.
+    assert any("One-Time Filter: false" in line or "idx_jobs_title_words" in line for line in plan), plan
 
 
 def test_alternatives_with_a_negation_stay_on_the_index() -> None:

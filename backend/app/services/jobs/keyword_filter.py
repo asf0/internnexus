@@ -9,13 +9,17 @@ a page.
 
 So ``title:``, ``company:`` and ``location:`` are checked on vectors made from
 the short columns themselves, and the index is only asked for the plain word.
+A search of titles alone has its own index and needs neither.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from uuid import UUID
 
-from sqlalchemy import Text, and_, cast, func, literal_column, or_
+from sqlalchemy import Select, Text, and_, cast, func, literal_column, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement, SQLCoreOperations
 
 from app.models import Job
@@ -51,7 +55,20 @@ _SHORT_FIELDS: dict[str, tuple[str, tuple[SQLCoreOperations, ...]]] = {
         ),
     ),
 }
+# The expression of idx_jobs_title_words (migration 0027), which only serves
+# conditions written exactly like it.
+TITLE_WORDS = func.to_tsvector(literal_column("'english'"), Job.title)
 _WEIGHTS = {field: weight for field, (weight, _) in _SHORT_FIELDS.items()} | {"description": "D"}
+
+
+@dataclass(frozen=True)
+class KeywordSearch:
+    """The parts of a query that a keyword search contributes."""
+
+    condition: ColumnElement[bool]
+    rank: ColumnElement[float] | None
+    # What a title must match to count as a title match; empty if no title can.
+    title_tsquery: str
 
 
 def search_words(text: str) -> list[tuple[str, str]]:
@@ -69,21 +86,21 @@ def tsquery_word(word: str, symbol: str, weight: str = "") -> str:
     return f"{word}:{flags}" if flags else word
 
 
-def build_tsquery(node: Node, *, index_only: bool = False) -> str:
+def build_tsquery(node: Node, *, fields: bool = True, phrases: bool = True) -> str:
     """The search as one PostgreSQL tsquery.
 
-    ``index_only`` leaves out what the GIN index cannot check, so that asking it
-    never loads a stored vector: fields, and the order of words in a phrase.
+    The index of ``search_vector`` cannot check fields or the order of words in a
+    phrase. Without both, asking it never loads a stored vector.
     """
     if isinstance(node, SearchTerm):
         words = search_words(node.value)[:_MAX_WORDS_PER_TERM]
-        weight = "" if index_only else _WEIGHTS.get(node.field or "", "")
+        weight = _WEIGHTS.get(node.field or "", "") if fields else ""
         if not node.is_exact:
             return " & ".join(tsquery_word(word, symbol, weight) for word, symbol in words)
-        operator = " & " if index_only else " <-> "
+        operator = " <-> " if phrases else " & "
         return f"({operator.join(f'{word}:{weight}' if weight else word for word, _ in words)})" if words else ""
 
-    parts = [part for term in node.terms if (part := build_tsquery(term, index_only=index_only))]
+    parts = [part for term in node.terms if (part := build_tsquery(term, fields=fields, phrases=phrases))]
     if not parts:
         return ""
     if node.operator == "NOT":
@@ -91,16 +108,29 @@ def build_tsquery(node: Node, *, index_only: bool = False) -> str:
     return f"({(' & ' if node.operator == 'AND' else ' | ').join(parts)})"
 
 
-def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement[float]] | None:
-    """The condition and rank of a parsed search, or None if it contains no word.
+def plain_search(tsquery: str) -> KeywordSearch:
+    """A search without fields: ``tsquery`` on everything."""
+    return KeywordSearch(
+        condition=_matches(Job.search_vector, tsquery),
+        rank=func.ts_rank_cd(Job.search_vector, _to_tsquery(tsquery)),
+        title_tsquery=tsquery,
+    )
 
-    Both equal those of ``build_tsquery(expression)`` on ``search_vector``, for
+
+def keyword_filter(expression: Node) -> KeywordSearch | None:
+    """A parsed search, or None if it contains no word.
+
+    Condition and rank equal those of ``build_tsquery(expression)`` on ``search_vector``, for
     the first ``MAX_SEARCH_WORDS`` words.
     """
     limited = _first_words(expression)
     if limited is None or not (search := build_tsquery(limited)):
         return None
-    expression = limited
+    condition, rank = _condition_and_rank(limited, search)
+    return KeywordSearch(condition, rank, _title_tsquery(limited))
+
+
+def _condition_and_rank(expression: Node, search: str) -> tuple[ColumnElement[bool], ColumnElement[float]]:
     # The terms that must all hold, split by where they can be checked.
     required = [term for term in _conjuncts(expression) if build_tsquery(term)]
     short = [term for term in required if _is_short(term)]
@@ -110,12 +140,16 @@ def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement
 
     short_node = BooleanExpr("AND", short)
     short_vector = _short_vector(_fields(short_node))
+    if not rest and _fields(short_node) == {"title"}:
+        rank = func.ts_rank_cd(short_vector, _to_tsquery(search))
+        return _matches(TITLE_WORDS, build_tsquery(short_node, fields=False)), rank
+
     short_search = build_tsquery(short_node)
     # Nothing but stop words matches nothing; said first, it saves looking.
     conditions = [_has_words(search)]
     # The index finds the words that must be present. Absent ones only narrow that down.
     present = [term for term in short if not _is_negation(term)]
-    if candidates := build_tsquery(BooleanExpr("AND", present), index_only=True):
+    if candidates := build_tsquery(BooleanExpr("AND", present), fields=False, phrases=False):
         conditions.append(_matches_unless_empty(Job.search_vector, candidates))
     conditions.append(_matches_unless_empty(short_vector, short_search))
     if not rest:
@@ -123,6 +157,27 @@ def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement
 
     conditions.append(_matches_unless_empty(Job.search_vector, build_tsquery(BooleanExpr("AND", rest))))
     return and_(*conditions), func.ts_rank_cd(Job.search_vector, _to_tsquery(search))
+
+
+def title_matches(tsquery: str) -> Select[UUID]:
+    """The ids of the jobs whose title matches."""
+    # An alias of its own: this is joined to a query on jobs.
+    titled = aliased(Job)
+    words = func.to_tsvector(literal_column("'english'"), titled.title)
+    return select(titled.id).where(_matches(words, tsquery))
+
+
+def _title_tsquery(node: Node) -> str:
+    """The part of a search that a title alone can satisfy.
+
+    Words of other fields and words that must be absent have no say in it.
+    """
+    if isinstance(node, SearchTerm):
+        return build_tsquery(node, fields=False) if node.field in (None, "title") else ""
+    if node.operator == "NOT":
+        return ""
+    parts = [part for term in node.terms if (part := _title_tsquery(term))]
+    return f"({(' & ' if node.operator == 'AND' else ' | ').join(parts)})" if parts else ""
 
 
 def _first_words(node: Node) -> Node | None:

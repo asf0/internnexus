@@ -288,10 +288,10 @@ async def test_a_filtered_search_takes_a_slot_for_the_count_and_for_the_page(cli
 
     taken = 0
 
-    def counting(factory):
+    def counting(factory, **options):
         nonlocal taken
         taken += 1
-        return db_runtime.heavy_query_session(factory)
+        return db_runtime.heavy_query_session(factory, **options)
 
     monkeypatch.setattr(search, "heavy_query_session", counting)
     assert await _titles(client, search="nurse")

@@ -23,12 +23,19 @@ from app.infra.cache.single_flight import get_or_compute
 from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import Job, JobType, WorkMode
 from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
-from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS, keyword_filter, search_words, tsquery_word
+from app.services.jobs.keyword_filter import (
+    MAX_SEARCH_WORDS,
+    KeywordSearch,
+    keyword_filter,
+    plain_search,
+    search_words,
+    title_matches,
+    tsquery_word,
+)
 from app.services.jobs.location_filter import find_known_places, location_condition
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import (
     MAX_FILTER_LENGTH,
-    ParsedSearch,
     parse_search_query,
     split_pipe_values,
 )
@@ -52,6 +59,14 @@ _FREE_TEXT_FIELDS = (
 _PIPE_FILTER_FIELDS = ("company", "location", "category", "job_type", "work_mode", "posted_within")
 MAX_MATCH_IDS = 2000
 MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
+
+# Searches with more matches list title matches first, then the newest, instead of
+# ranking every match. The rank needs each one's search vector, stored outside
+# the row: with a cold cache 38,000 took 6 s on a fast disk.
+MAX_RANKED_MATCHES = 20_000
+# Longer than counts are cached (5 minutes), so that a count crossing the limit
+# does not reorder the pages of a search somebody is reading.
+_RANKING_TTL_SECONDS = 3600
 
 # Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
 _INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
@@ -185,9 +200,10 @@ class JobSearchService:
 
     def _count_cache_key(self, params: JobSearchParams) -> str:
         """Generate the count cache key (shared across pages)."""
-        return "jobs:count:v1:" + hashlib.sha256(
-            "|".join(self._filter_cache_parts(params)).encode()
-        ).hexdigest()
+        return "jobs:count:v1:" + self._filter_digest(params)
+
+    def _filter_digest(self, params: JobSearchParams) -> str:
+        return hashlib.sha256("|".join(self._filter_cache_parts(params)).encode()).hexdigest()
 
     async def search(self, params: JobSearchParams, client: str | None = None) -> JobListResponse:
         """Execute job search with given parameters.
@@ -207,10 +223,13 @@ class JobSearchService:
 
     async def _execute_search(self, params: JobSearchParams) -> JobListResponse:
         """Execute the actual search query."""
-        stmt, valid_ids = self.build_filtered_stmt(params, known_places=await self._known_places(params.location))
-        stmt = self._apply_ordering(stmt, valid_ids)
+        known_places = await self._known_places(params.location)
+        stmt, valid_ids = self.build_filtered_stmt(params, known_places=known_places)
 
         total = await self._get_total_count(stmt, params)
+        if params.search and not valid_ids and not await self._ranks_matches(total, params):
+            stmt, valid_ids = self.build_filtered_stmt(params, known_places=known_places, ranked=False)
+        stmt = self._apply_ordering(stmt, valid_ids)
         summary_stmt = stmt.options(
             load_only(
                 Job.id,
@@ -244,7 +263,9 @@ class JobSearchService:
         return (self._session_factory or get_session_factory())()
 
     def _read_session(self, params: JobSearchParams) -> AbstractAsyncContextManager[AsyncSession]:
-        return heavy_query_session(self._session_factory) if params.may_scan else self._open_session()
+        if not params.may_scan:
+            return self._open_session()
+        return heavy_query_session(self._session_factory, text_search=bool(params.search))
 
     async def _known_places(self, location: str | None) -> frozenset[str]:
         if not location:
@@ -252,8 +273,23 @@ class JobSearchService:
         async with self._open_session() as session:
             return await find_known_places(session, location)
 
+    async def _ranks_matches(self, total: int, params: JobSearchParams) -> bool:
+        """Whether this search is ranked exactly; remembered, so that all its pages agree."""
+
+        async def decide() -> bool:
+            return total <= MAX_RANKED_MATCHES
+
+        if self.cache is None:
+            return await decide()
+        key = "jobs:ranked:v1:" + self._filter_digest(params)
+        return bool(await get_or_compute(self.cache, key, decide, ttl=_RANKING_TTL_SECONDS))
+
     def build_filtered_stmt(
-        self, params: JobSearchParams, include_location: bool = True, known_places: Collection[str] = ()
+        self,
+        params: JobSearchParams,
+        include_location: bool = True,
+        known_places: Collection[str] = (),
+        ranked: bool = True,
     ) -> tuple[JobSelect, list[UUID]]:
         """Build the filtered base statement used by list and facet endpoints.
 
@@ -261,6 +297,7 @@ class JobSearchService:
             params: Search parameters
             include_location: Whether to apply the location filter (False for location facets)
             known_places: Location values to compare by equality (see ``location_filter``)
+            ranked: Order a keyword search by rank; otherwise title matches first, then newest
         """
         base_stmt: JobSelect = select(Job)
 
@@ -278,15 +315,9 @@ class JobSearchService:
             else:
                 valid_ids = saved_job_ids
 
-        search_ordering: tuple[Any, ...] = ()
-        if params.search:
-            parsed = parse_search_query(params.search)
-            base_stmt, search_ordering = self._apply_keyword_search(
-                base_stmt,
-                params.search,
-                parsed,
-                params.match_mode,
-            )
+        keywords = self._keyword_search(params) if params.search else None
+        if keywords is not None:
+            base_stmt = base_stmt.where(keywords.condition)
 
         stmt = self._apply_filters(
             base_stmt,
@@ -295,41 +326,39 @@ class JobSearchService:
             include_location=include_location,
             known_places=known_places,
         )
-        if search_ordering and not valid_ids:
-            stmt = stmt.order_by(*search_ordering)
+        if keywords is not None and not valid_ids:
+            stmt = self._order_by_relevance(stmt, keywords, ranked)
         return stmt, valid_ids
 
-    def _apply_keyword_search(
-        self,
-        stmt: JobSelect,
-        search: str,
-        parsed: ParsedSearch,
-        match_mode: str = "all",
-    ) -> tuple[JobSelect, tuple[Any, ...]]:
-        """Apply keyword search in SQL without materializing every matching ID."""
+    def _keyword_search(self, params: JobSearchParams) -> KeywordSearch:
+        search = params.search or ""
+        parsed = parse_search_query(search)
         if parsed.is_boolean and parsed.expression:
-            boolean = keyword_filter(parsed.expression)
-            if boolean is not None:
-                condition, rank = boolean
-                return stmt.where(condition), (rank.desc(), Job.id.asc())
-        elif tsquery := self._build_fulltext_query(search, match_mode):
-            query = func.to_tsquery("english", tsquery)
-            return (
-                stmt.where(Job.search_vector.op("@@")(query)),
-                (func.ts_rank_cd(Job.search_vector, query).desc(), Job.id.asc()),
-            )
+            if (keywords := keyword_filter(parsed.expression)) is not None:
+                return keywords
+        elif tsquery := self._build_fulltext_query(search, params.match_mode):
+            return plain_search(tsquery)
 
+        # Nothing text search would call a word ("-", "%").
         search_term = f"%{search}%"
-        return (
-            stmt.where(
-                or_(
-                    Job.title.ilike(search_term),
-                    Job.company.ilike(search_term),
-                    Job.location.ilike(search_term),
-                )
+        return KeywordSearch(
+            condition=or_(
+                Job.title.ilike(search_term),
+                Job.company.ilike(search_term),
+                Job.location.ilike(search_term),
             ),
-            (Job.id.asc(),),
+            rank=None,
+            title_tsquery="",
         )
+
+    def _order_by_relevance(self, stmt: JobSelect, keywords: KeywordSearch, ranked: bool) -> JobSelect:
+        """Order a keyword search. Every order ends with the id, so that paging neither repeats nor skips jobs."""
+        if ranked:
+            return stmt.order_by(*([] if keywords.rank is None else [keywords.rank.desc()]), Job.id.asc())
+        if keywords.title_tsquery:
+            titled = title_matches(keywords.title_tsquery).subquery("titled")
+            stmt = stmt.outerjoin(titled, titled.c.id == Job.id).order_by(titled.c.id.is_(None))
+        return stmt.order_by(Job.posted_at.desc().nulls_last(), Job.id)
 
     def _build_fulltext_query(self, search: str, match_mode: str = "all") -> str:
         """Convert search terms to PostgreSQL tsquery format."""
