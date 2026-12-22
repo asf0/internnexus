@@ -19,6 +19,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Job, JobSource
+from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS
 from app.services.jobs.query_parser import BooleanExpr, SearchTerm, parse_search_query
 from app.services.jobs.search import JobSearchParams, JobSearchService
 
@@ -222,3 +223,21 @@ def test_alternatives_with_a_negation_stay_on_the_index() -> None:
     where = _sql("(title:nurse NOT title:senior) OR title:physician").split("WHERE", 1)[1]
     assert "to_tsvector" not in where
     assert "jobs.search_vector @@ to_tsquery('english'::REGCONFIG, '((nurse:*A & !(senior:*A)) | (physician:*A))'" in where
+
+
+@pytest.mark.parametrize("template", ["{}", "title:{}", "title:{} OR {}", '"{}" OR {}', "NOT {}"])
+async def test_postgres_never_looks_up_more_than_the_word_limit(engine, template) -> None:
+    """Counted by PostgreSQL itself, which splits words where Python does not."""
+    glued = "_".join("bcdefghjklmnopqruvwxyz0123456789")
+    params = JobSearchParams(search=template.format(glued, "½".join("bcdefghjklmnopqr")))
+    statement, _ = JobSearchService(cache=None).build_filtered_stmt(params)
+    queries = [
+        value
+        for value in statement.compile(dialect=postgresql.dialect()).params.values()
+        if isinstance(value, str) and re.search(r":\*|&|\||<->", value)
+    ]
+    assert queries
+    async with engine.connect() as connection:
+        for query in queries:
+            words = await connection.scalar(select(func.numnode(func.to_tsquery("simple", query))))
+            assert words <= 2 * MAX_SEARCH_WORDS  # n words, n - 1 operators, one NOT

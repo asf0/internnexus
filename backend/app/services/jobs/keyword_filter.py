@@ -26,7 +26,7 @@ Node = BooleanExpr | SearchTerm
 # Words of a search. Text search stores "C++", "C#" and "F#" as the bare letter,
 # so those are looked up as that exact word: the usual prefix match would turn
 # them into "every word starting with c".
-SEARCH_WORD_RE = re.compile(r"(\w+)([+#]+(?!\w))?")
+_WORD_RE = re.compile(r"(\w+)([+#]+(?!\w))?")
 
 # Words of one search that are looked up; any after that are ignored. Every short
 # prefix makes PostgreSQL collect a large part of the index in memory, and callers
@@ -54,6 +54,16 @@ _SHORT_FIELDS: dict[str, tuple[str, tuple[SQLCoreOperations, ...]]] = {
 _WEIGHTS = {field: weight for field, (weight, _) in _SHORT_FIELDS.items()} | {"description": "D"}
 
 
+def search_words(text: str) -> list[tuple[str, str]]:
+    """The words of ``text``, each with its trailing ``+`` or ``#``.
+
+    PostgreSQL also splits at "_", "½", "²" and the like, which Python counts as
+    part of a word: "b_c_d" is three lookups, not one.
+    """
+    separated = re.sub(r"\w", lambda char: char[0] if char[0].isalpha() or char[0].isdecimal() else " ", text.lower())
+    return _WORD_RE.findall(separated)
+
+
 def tsquery_word(word: str, symbol: str, weight: str = "") -> str:
     flags = weight if symbol else f"*{weight}"
     return f"{word}:{flags}" if flags else word
@@ -66,7 +76,7 @@ def build_tsquery(node: Node, *, index_only: bool = False) -> str:
     never loads a stored vector: fields, and the order of words in a phrase.
     """
     if isinstance(node, SearchTerm):
-        words = SEARCH_WORD_RE.findall(node.value.lower())[:_MAX_WORDS_PER_TERM]
+        words = search_words(node.value)[:_MAX_WORDS_PER_TERM]
         weight = "" if index_only else _WEIGHTS.get(node.field or "", "")
         if not node.is_exact:
             return " & ".join(tsquery_word(word, symbol, weight) for word, symbol in words)
@@ -122,7 +132,7 @@ def _first_words(node: Node) -> Node | None:
     def keep(node: Node) -> Node | None:
         nonlocal left
         if isinstance(node, SearchTerm):
-            words = len(SEARCH_WORD_RE.findall(node.value.lower())[:_MAX_WORDS_PER_TERM])
+            words = len(search_words(node.value)[:_MAX_WORDS_PER_TERM])
             # Whole terms only: half a phrase is a different search. Nothing after it either.
             left = left - words if words <= left else -1
             return node if left >= 0 else None

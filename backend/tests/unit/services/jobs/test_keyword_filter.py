@@ -5,7 +5,7 @@ import re
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS, keyword_filter
+from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS, keyword_filter, search_words
 from app.services.jobs.query_parser import parse_search_query
 
 
@@ -46,3 +46,12 @@ def test_ordinary_searches_are_untouched():
         "java",
         "senior",
     ]
+
+
+@pytest.mark.parametrize("glue", ["_", "½", "²", "-", "."])
+def test_glued_words_count_one_by_one(glue):
+    """PostgreSQL splits "b_c_d" into three lookups, so it must not pass for one word."""
+    glued = glue.join("bcdefghjklmnopqr")
+
+    assert [word for word, _ in search_words(f"x {glued}")] == ["x", *"bcdefghjklmnopqr"]
+    assert len(_searched_words(f"title:{glued} OR {glued} OR nurse")) <= MAX_SEARCH_WORDS

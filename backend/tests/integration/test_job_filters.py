@@ -365,10 +365,10 @@ async def test_slow_reads_get_enough_memory_for_an_exact_page_bitmap(engine) -> 
     work_mem = select(func.pg_size_bytes(func.current_setting("work_mem")))
 
     async with db_runtime.heavy_query_session(factory) as session:
-        # A page takes 64 bytes; allow for twice today's 1.1 GB of jobs.
-        assert await session.scalar(work_mem) >= 2 * 1.1 * 2**30 / 8192 * 64
+        # A page takes 64 bytes; leave room above today's 1.1 GB of jobs.
+        assert await session.scalar(work_mem) >= 1.5 * 1.1 * 2**30 / 8192 * 64
     async with factory() as session:  # transaction-local, like the timeout
-        assert await session.scalar(work_mem) < 2 * 1.1 * 2**30 / 8192 * 64
+        assert await session.scalar(work_mem) < 1.5 * 1.1 * 2**30 / 8192 * 64
 
 
 async def test_slow_reads_are_planned_for_their_own_search_words(engine) -> None:

@@ -52,8 +52,9 @@ _QUERY_CANCELED = "57014"
 # The server's 8 MB hold a bitmap of about 131,000 table pages; jobs has more.
 # Past that PostgreSQL remembers whole pages only and rechecks each of their rows,
 # which for a keyword search means loading every row's search vector: ten times
-# the reads. 32 MB is enough for a 4 GB table.
-HEAVY_QUERY_WORK_MEM = "32MB"
+# the reads. 16 MB is enough for a 2 GB table. Every bitmap and sort may use this
+# much in each parallel worker, and the database has 2 GB in all, so not more.
+HEAVY_QUERY_WORK_MEM = "16MB"
 
 # Below MAX_CONCURRENT_HEAVY_QUERIES, so no single address can hold every slot
 # (somebody with two addresses, such as IPv4 and IPv6, still can). A filtered
