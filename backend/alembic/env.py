@@ -52,6 +52,7 @@ MIGRATION_ONLY_INDEXES = frozenset(
         "idx_jobs_posted_at",
         "idx_jobs_search_vector",
         "idx_jobs_state",
+        "idx_jobs_title_words",
         "idx_resumes_embedding_hnsw",
         "ix_applied_jobs_job_id",
         "ix_applied_jobs_user_id",

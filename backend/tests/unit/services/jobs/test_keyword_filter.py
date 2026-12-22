@@ -15,7 +15,7 @@ def _searched_words(search: str) -> list[str]:
     assert expression is not None
     result = keyword_filter(expression)
     assert result is not None
-    params = result[0].compile(dialect=postgresql.dialect()).params.values()
+    params = result.condition.compile(dialect=postgresql.dialect()).params.values()
     words = [word for value in params if isinstance(value, str) and value != "english" for word in re.findall(r"\w+(?=:|\b)", re.sub(r":\*?[A-D]*", "", value))]
     return list(dict.fromkeys(words))
 
