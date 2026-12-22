@@ -28,6 +28,11 @@ _DEFAULT_IN_MEMORY_MAX_BYTES = 48 * 1024 * 1024
 _MATCH_IN_MEMORY_MAXSIZE = 200
 _MATCH_IN_MEMORY_MAX_BYTES = 96 * 1024 * 1024
 _in_memory_match_service: InMemoryCacheService | None = None
+# A search is a page (8 KB), a count and a location facet (up to 65 KB): about 650
+# of them fit.
+_SEARCH_IN_MEMORY_MAXSIZE = 5000
+_SEARCH_IN_MEMORY_MAX_BYTES = 48 * 1024 * 1024
+_in_memory_search_service: InMemoryCacheService | None = None
 
 
 def _import_redis() -> Any:
@@ -77,7 +82,7 @@ async def close_redis_pool() -> None:
 
 async def close_cache_service() -> None:
     """Close process-level cache resources used by the application."""
-    global _in_memory_service, _in_memory_match_service
+    global _in_memory_service, _in_memory_match_service, _in_memory_search_service
     await close_redis_pool()
     if _in_memory_service is not None:
         await _in_memory_service.close()
@@ -86,6 +91,9 @@ async def close_cache_service() -> None:
     if _in_memory_match_service is not None:
         await _in_memory_match_service.close()
         _in_memory_match_service = None
+    if _in_memory_search_service is not None:
+        await _in_memory_search_service.close()
+        _in_memory_search_service = None
 
 
 def _serialize(value: Any) -> str:
@@ -325,3 +333,22 @@ def get_match_cache_store() -> RedisService | InMemoryCacheService:
             max_bytes=_MATCH_IN_MEMORY_MAX_BYTES,
         )
     return _in_memory_match_service
+
+
+def get_search_cache_store() -> RedisService | InMemoryCacheService:
+    """Return the store for job searches, facets and filter lists.
+
+    These are kept for hours (see ``services/jobs/catalog_version.py``). In the
+    general store, a crawler reading job pages at three entries each would push
+    them out within minutes.
+    """
+    global _in_memory_search_service
+    settings = get_settings()
+    if settings.redis_url:
+        return RedisService()
+    if _in_memory_search_service is None:
+        _in_memory_search_service = InMemoryCacheService(
+            maxsize=_SEARCH_IN_MEMORY_MAXSIZE,
+            max_bytes=_SEARCH_IN_MEMORY_MAX_BYTES,
+        )
+    return _in_memory_search_service

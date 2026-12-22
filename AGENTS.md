@@ -175,6 +175,17 @@ cd frontend && pnpm run lint && pnpm test
   refuses to deactivate more than `sync.max_sweep_ratio` of active jobs
   without `--allow-large-sweep`. The pipeline never deletes jobs. Jobs an admin
   took down (`jobs.admin_hidden_at`) are not reactivated by ingest.
+- Job searches, counts, facets and the admin's job counts are cached in the backend and
+  MCP processes for 3 hours, under a version read from `pipeline_runs`, the pipeline's
+  advisory lock, `admin_audit_logs` and the newest `jobs.last_seen`
+  (`backend/app/services/jobs/catalog_version.py`). A finished run shows within about
+  20 s, an admin edit at once (MCP: 20 s), and during a run entries last 5-15 minutes.
+  Commands that neither write a run row nor hold the lock (`--step cleanup`, `--step
+  classify`, `--step embed`, `internnexus-consolidate-categories`), manual SQL, and a
+  `--step ingest` that only took jobs down while nobody searched show only when
+  entries expire. To see them at once, restart `backend` and `mcp` (with
+  `REDIS_URL` set, the entries are in Redis and survive that). The frontend keeps its
+  company and category lists for another hour.
 - Prefer `docker compose` commands; `docker-compose` is compatibility-only.
 
 

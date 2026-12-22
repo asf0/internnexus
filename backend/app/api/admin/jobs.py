@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import enum
+import math
+from collections.abc import Sequence
 from typing import Annotated
 
 from datetime import datetime, timezone
@@ -10,7 +12,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from internnexus_core.identity import fingerprint_for
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,17 +25,21 @@ from app.schemas.admin import (
 )
 from app.schemas.mappers import job_to_admin_response
 from app.auth.dependencies import AdminDep, SuperAdminDep
-from app.infra.db import get_db
+from app.infra.db import SessionFactory, get_db, get_session_factory
 from app.models import Job, JobClick, JobSource, JobType, WorkMode
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.jobs.cache_invalidation import invalidate_job_detail_cache
+from app.services.jobs.catalog_counts import get_catalog_counts
 
-from .shared import _add_admin_audit_log, paginate
+from .shared import _add_admin_audit_log
 from app.infra.commit import commit_or_500
 
 router = APIRouter()
 _DUPLICATE_JOB_DETAIL = "Job with this title, company, and URL already exists"
 _JOB_NOT_FOUND = "Job not found"
+# Up to here a page of the default order is read through the date index. Each job
+# skipped costs a random read, so further in, reading and sorting them all is faster.
+_MAX_INDEXED_OFFSET = 10_000
 _JOB_SORT_FIELDS = {"posted_at", "title", "company", "click_count", "last_seen"}
 
 
@@ -71,6 +77,57 @@ async def _get_job_or_404(db: AsyncSession, job_id: UUID) -> Job:
     return job
 
 
+async def _newest_jobs(
+    db: AsyncSession, filters: Sequence[ColumnElement[bool]], *, offset: int, limit: int
+) -> list[Job]:
+    """One page by ``posted_at DESC NULLS LAST, id DESC``, read in the order of ``idx_jobs_posted_at``.
+
+    Read backwards, that index starts with the undated jobs, so it cannot serve
+    the order as such. It can serve the dated jobs alone; the undated ones follow.
+    """
+    dated = [*filters, Job.posted_at.is_not(None)]
+    newest = select(Job).where(*dated).order_by(Job.posted_at.desc(), Job.id.desc())
+    jobs = list((await db.execute(newest.offset(offset).limit(limit))).scalars())
+    if len(jobs) == limit:
+        return jobs
+    if not jobs:
+        # Not below zero: a dated job may have been added since the query above.
+        offset = max(0, offset - (await db.execute(select(func.count()).select_from(Job).where(*dated))).scalar_one())
+    undated = select(Job).where(*filters, Job.posted_at.is_(None)).order_by(Job.id.desc())
+    rest = await db.execute(undated.offset(0 if jobs else offset).limit(limit - len(jobs)))
+    return [*jobs, *rest.scalars()]
+
+
+async def _sorted_jobs(
+    db: AsyncSession, filters: Sequence[ColumnElement[bool]], sort_by: str, sort_order: str, *, offset: int, limit: int
+) -> list[Job]:
+    query = select(Job).where(*filters)
+    if sort_by == "click_count":
+        # The one order that needs the clicks of every job.
+        clicks = select(JobClick.job_id, func.count().label("click_count")).group_by(JobClick.job_id).subquery()
+        query = query.outerjoin(clicks, Job.id == clicks.c.job_id)
+        sort_column = func.coalesce(clicks.c.click_count, 0)
+    else:
+        sort_column = {
+            "posted_at": Job.posted_at,
+            "title": func.lower(Job.title),
+            "company": func.lower(Job.company),
+            "last_seen": Job.last_seen,
+        }[sort_by]
+    direction = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    if sort_by == "posted_at":
+        direction = direction.nulls_last()
+    query = query.order_by(direction, Job.id.asc() if sort_order == "asc" else Job.id.desc())
+    return list((await db.execute(query.offset(offset).limit(limit))).scalars())
+
+
+async def _count_clicks(db: AsyncSession, job_ids: list[UUID]) -> dict[UUID, int]:
+    if not job_ids:
+        return {}
+    clicks = select(JobClick.job_id, func.count()).where(JobClick.job_id.in_(job_ids)).group_by(JobClick.job_id)
+    return {row[0]: row[1] for row in (await db.execute(clicks)).all()}
+
+
 @router.get("/jobs")
 @limiter.limit(RATE_LIMITS["admin_read"])
 async def list_jobs(
@@ -91,7 +148,7 @@ async def list_jobs(
 ) -> AdminListResponse[AdminJobResponse]:
     """List all jobs with pagination and filters for admin dashboard.
 
-    Includes click count for each job via LEFT JOIN with job_clicks table.
+    Includes click count for each job.
 
     Args:
         request: FastAPI request object for rate limiting
@@ -117,63 +174,43 @@ async def list_jobs(
     job_type_enum = _parse_enum(JobType, job_type, "job_type")
     work_mode_enum = _parse_enum(WorkMode, work_mode, "work_mode")
 
-    # Build base query with click count subquery
-    click_count_subquery = (
-        select(JobClick.job_id, func.count(JobClick.id).label("click_count")).group_by(JobClick.job_id).subquery()
-    )
-
-    # Main query with LEFT JOIN to click counts
-    query = select(
-        Job,
-        func.coalesce(click_count_subquery.c.click_count, 0).label("click_count"),
-    ).outerjoin(click_count_subquery, Job.id == click_count_subquery.c.job_id)
-
-    # Apply filters
+    filters = []
     if search:
         search_pattern = f"%{search.lower()}%"
-        query = query.where(
+        filters.append(
             (func.lower(Job.title).ilike(search_pattern)) | (func.lower(Job.company).ilike(search_pattern))
         )
-
     if company:
-        query = query.where(func.lower(Job.company) == company.lower())
-
+        filters.append(func.lower(Job.company) == company.lower())
     if category:
-        query = query.where(Job.job_category == category)
-
+        filters.append(Job.job_category == category)
     if is_active is not None:
-        query = query.where(Job.is_active == is_active)
-
+        # IS, not =: the partial indexes on active jobs say "is_active IS TRUE".
+        filters.append(Job.is_active.is_(is_active))
     if source_enum is not None:
-        query = query.where(Job.source == source_enum)
+        filters.append(Job.source == source_enum)
     if job_type_enum is not None:
-        query = query.where(Job.job_type == job_type_enum)
+        filters.append(Job.job_type == job_type_enum)
     if work_mode_enum is not None:
-        query = query.where(Job.work_mode == work_mode_enum)
+        filters.append(Job.work_mode == work_mode_enum)
 
-    sort_columns = {
-        "posted_at": Job.posted_at,
-        "title": func.lower(Job.title),
-        "company": func.lower(Job.company),
-        "click_count": func.coalesce(click_count_subquery.c.click_count, 0),
-        "last_seen": Job.last_seen,
-    }
-    sort_column = sort_columns[sort_by]
-    direction = sort_column.asc() if sort_order == "asc" else sort_column.desc()
-    if sort_by == "posted_at":
-        direction = direction.nulls_last()
+    total = (await db.execute(select(func.count()).select_from(Job).where(*filters))).scalar_one()
+    offset = (page - 1) * page_size
+    # Not with a text filter: walking the jobs by date is slow if few of them match,
+    # and PostgreSQL cannot estimate how many will.
+    newest_first = sort_by == "posted_at" and sort_order == "desc"
+    if newest_first and offset <= _MAX_INDEXED_OFFSET and not (search or company):
+        jobs = await _newest_jobs(db, filters, offset=offset, limit=page_size)
+    else:
+        jobs = await _sorted_jobs(db, filters, sort_by, sort_order, offset=offset, limit=page_size)
 
-    # Get total count for pagination
-    def _map(row) -> AdminJobResponse:
-        return job_to_admin_response(row[0], click_count=int(row[1] or 0))
-
-    return await paginate(
-        db,
-        base_query=query,
+    clicks = await _count_clicks(db, [job.id for job in jobs])
+    return AdminListResponse(
+        items=[job_to_admin_response(job, click_count=clicks.get(job.id, 0)) for job in jobs],
+        total=total,
         page=page,
         page_size=page_size,
-        mapper=_map,
-        order_by=(direction, Job.id.asc() if sort_order == "asc" else Job.id.desc()),
+        total_pages=max(1, math.ceil(total / page_size)),
     )
 
 
@@ -183,40 +220,27 @@ async def get_job_stats(
     request: Request,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
 ) -> dict:
-    """Get job statistics for admin dashboard.
+    """Get job statistics for admin dashboard, possibly a little old (see ``catalog_counts``).
 
     Args:
         request: FastAPI request object for rate limiting
         admin: Authenticated admin user
         db: Database session
+        session_factory: Opens the session the counts run in
 
     Returns:
         Dictionary with job statistics including totals and breakdown by category
     """
-    # Total, active, and distinct-company counts in one round-trip.
-    totals_stmt = select(
-        func.count(Job.id).label("total_jobs"),
-        func.count(Job.id).filter(Job.is_active.is_(True)).label("active_jobs"),
-        func.count(func.distinct(Job.company)).label("total_companies"),
-    ).select_from(Job)
-    totals = (await db.execute(totals_stmt)).one()
-
-    # Jobs by category
-    category_result = await db.execute(
-        select(Job.job_category, func.count(Job.id).label("count"))
-        .where(Job.job_category.isnot(None))
-        .group_by(Job.job_category)
-        .order_by(func.count(Job.id).desc())
-    )
-    category_rows = category_result.all()
-    jobs_by_category = {row.job_category: row.count for row in category_rows if row.job_category}
-
+    # Hand back the connection the sign-in check used: counting may take a while.
+    await db.rollback()
+    counts = await get_catalog_counts(session_factory)
     return {
-        "total_jobs": totals.total_jobs,
-        "active_jobs": totals.active_jobs,
-        "total_companies": totals.total_companies,
-        "jobs_by_category": jobs_by_category,
+        "total_jobs": counts.total,
+        "active_jobs": counts.active,
+        "total_companies": counts.companies,
+        "jobs_by_category": counts.by_category,
     }
 
 

@@ -16,6 +16,7 @@ from app.main import app
 from app.infra.db import get_db, get_session_factory
 from app.models import Base
 from app.infra.rate_limiter import limiter
+from app.services.jobs import catalog_counts, catalog_version
 from tests.paths import BACKEND_DIR, REPO_ROOT
 
 
@@ -227,6 +228,13 @@ async def db_session(engine, request):
 def reset_rate_limiter_storage():
     """Ensure rate limiter state does not leak across tests."""
     limiter._storage.reset()
+
+
+@pytest.fixture(autouse=True)
+def forget_the_catalog():
+    """What this process remembers about the jobs belongs to one test's database state."""
+    catalog_version.reset()
+    catalog_counts.reset()
 
 
 @pytest.fixture

@@ -182,3 +182,21 @@ class TestInMemoryCacheBounds:
             assert await match_store.get("match:u:s") == [1]
         finally:
             await close_cache_service()
+
+    @pytest.mark.asyncio
+    async def test_searches_use_their_own_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.infra.cache import cache_service as module
+
+        monkeypatch.setattr(module, "get_settings", lambda: SimpleNamespace(redis_url=""))
+        await close_cache_service()
+        try:
+            searches = module.get_search_cache_store()
+            assert module.get_search_cache_store() is searches
+            await searches.set("jobs:search", [1], ttl=10_800)
+            for index in range(1500):  # a crawler reading job pages
+                await module.get_cache_service().set(f"job:{index}", index, ttl=300)
+            assert await searches.get("jobs:search") == [1]
+        finally:
+            await close_cache_service()
+        assert module.get_search_cache_store() is not searches
+        await close_cache_service()

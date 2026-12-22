@@ -10,10 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import AdminDep
-from app.infra.db import get_db
+from app.infra.db import SessionFactory, get_db, get_session_factory
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.models import (
-    Job,
     JobBoardSnapshot,
     JobClick,
     MCPInvocation,
@@ -34,6 +33,7 @@ from app.schemas.admin import (
     OverviewUsers,
     PipelineRunResponse,
 )
+from app.services.jobs.catalog_counts import get_catalog_counts
 from app.services.maintenance import load_status
 
 from .shared import BOARD_OVERDUE_DAYS
@@ -47,7 +47,13 @@ async def get_overview(
     request: Request,
     _admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
 ) -> AdminOverviewResponse:
+    """System status. Everything is read now, except the job counts (see ``catalog_counts``)."""
+    # Hand back the connection the sign-in check used: counting may take a while.
+    await db.rollback()
+    jobs = await get_catalog_counts(session_factory)
+
     now = datetime.now(timezone.utc)
     overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
     d7 = now - timedelta(days=7)
@@ -74,18 +80,6 @@ async def get_overview(
                 func.count(PipelineCommand.id)
                 .filter(PipelineCommand.status == PipelineCommandStatus.running)
                 .label("running"),
-            )
-        )
-    ).one()
-
-    jobs = (
-        await db.execute(
-            select(
-                func.count(Job.id).label("total"),
-                func.count(Job.id).filter(Job.is_active.is_(True)).label("active"),
-                func.count(func.distinct(Job.company)).filter(Job.is_active.is_(True)).label("companies"),
-                func.max(Job.last_seen).filter(Job.is_active.is_(True)).label("newest_seen"),
-                func.max(Job.posted_at).filter(Job.is_active.is_(True)).label("newest_posted"),
             )
         )
     ).one()
@@ -161,9 +155,9 @@ async def get_overview(
             running_commands=int(commands.running or 0),
         ),
         jobs=OverviewJobs(
-            total=int(jobs.total or 0),
-            active=int(jobs.active or 0),
-            companies=int(jobs.companies or 0),
+            total=jobs.total,
+            active=jobs.active,
+            companies=jobs.active_companies,
             newest_seen_at=jobs.newest_seen,
             newest_posted_at=jobs.newest_posted,
         ),

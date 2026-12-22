@@ -220,7 +220,7 @@ async def test_the_location_facet_is_planned_for_text_search_too(client, monkeyp
         return heavy_query_session(factory, text_search=text_search)
 
     monkeypatch.setattr(jobs_api, "heavy_query_session", recording)
-    monkeypatch.setattr(jobs_api, "get_cache_service", InMemoryCacheService)
+    monkeypatch.setattr(jobs_api, "get_search_cache_store", InMemoryCacheService)
 
     assert (await client.get(f"/jobs/filters/locations?{query}")).status_code == 200
     assert asked == [expected]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -27,7 +28,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture(autouse=True)
 def fresh_cache(monkeypatch: pytest.MonkeyPatch) -> InMemoryCacheService:
     cache = InMemoryCacheService()
-    monkeypatch.setattr("app.api.jobs.get_cache_service", lambda: cache)
+    monkeypatch.setattr("app.api.jobs.get_search_cache_store", lambda: cache)
     return cache
 
 
@@ -226,12 +227,13 @@ async def test_saved_only_listing_and_facet_still_work(client, db_session, place
 
 @pytest.fixture
 def real_sessions(engine):
-    """Give each request its own session, as in production, and log every statement on ``jobs``."""
+    """Give each request its own session, as in production, and log every statement on ``jobs``,
+    except the catalog version's look at the end of one index."""
     factory = async_sessionmaker(engine)
     statements: list[str] = []
 
     def record(_conn, _cursor, statement, *_rest) -> None:
-        if "FROM jobs" in statement:
+        if "FROM jobs" in statement and not statement.startswith("SELECT max(jobs.last_seen)"):
             statements.append(statement)
 
     async def own_session():
@@ -382,6 +384,14 @@ async def test_slow_reads_are_planned_for_their_own_search_words(engine) -> None
         assert await session.scalar(select(func.current_setting("plan_cache_mode"))) == "auto"
 
 
+async def _until(condition: Callable[[], bool]) -> None:
+    """Wait for ``condition``, then long enough for anything beyond it to show."""
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.005)
+    await asyncio.sleep(0.05)
+
+
 async def test_one_visitor_cannot_take_every_slot(client, real_sessions, monkeypatch) -> None:
     """Distinct slow filters from one address wait for each other, not for everybody else."""
     from app.api import jobs as jobs_api
@@ -402,10 +412,10 @@ async def test_one_visitor_cannot_take_every_slot(client, real_sessions, monkeyp
         return asyncio.create_task(client.get(f"/jobs?search={term}", headers={"x-test-visitor": visitor}))
 
     requests = [search(f"mine{index}", "a") for index in range(4)]
-    await asyncio.sleep(0.05)
-    requests.append(search("theirs", "b"))
-    await asyncio.sleep(0.05)
     try:
+        await _until(lambda: len(running) == 2)
+        requests.append(search("theirs", "b"))
+        await _until(lambda: len(running) == 3)
         assert len(running) == 3
         assert "theirs" in running
     finally:
@@ -434,11 +444,11 @@ async def test_one_visitor_cannot_take_every_slot_through_the_facet(client, real
         return asyncio.create_task(client.get(path, headers={"x-test-visitor": visitor}))
 
     requests = [facet(f"mine{index}", "a") for index in range(4)]
-    await asyncio.sleep(0.05)
     try:
+        await _until(lambda: running == 2)
         assert running == 2
         requests.append(facet("theirs", "b"))
-        await asyncio.sleep(0.05)
+        await _until(lambda: running == 3)
         assert running == 3
     finally:
         release.set()

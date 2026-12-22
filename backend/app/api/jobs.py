@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -25,9 +26,10 @@ from app.schemas.jobs import (
 )
 from app.schemas.mappers import enum_to_str, job_to_response
 from app.services.jobs.cache_invalidation import job_detail_cache_key
+from app.services.jobs.catalog_version import get_catalog_version
 from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
-from app.infra.cache.cache_service import CacheService, get_cache_service
+from app.infra.cache.cache_service import CacheService, get_cache_service, get_search_cache_store
 from app.infra.cache.single_flight import get_or_compute
 from app.infra.config import get_settings
 from app.infra.ip_pseudonym import pseudonymize_ip
@@ -107,6 +109,10 @@ def _get_cache_service_dependency() -> CacheService:
     return get_cache_service()
 
 
+def _get_search_cache_dependency() -> CacheService:
+    return get_search_cache_store()
+
+
 async def _get_saved_job_ids(db: AsyncSession, user: User | None, saved_only: bool) -> list[UUID] | None:
     if not saved_only:
         return None
@@ -126,7 +132,7 @@ async def _get_saved_job_ids(db: AsyncSession, user: User | None, saved_only: bo
 
 
 def _get_job_search_service_dependency(
-    cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
+    cache: Annotated[CacheService, Depends(_get_search_cache_dependency)],
     session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
 ) -> JobSearchService:
     return get_job_search_service(cache, session_factory)
@@ -173,23 +179,27 @@ async def list_jobs(
     return await service.search(params, client=visitor_key(request))
 
 
+async def _cached_filter_list(
+    cache: CacheService, session_factory: SessionFactory, name: str, compute: Callable[[], Awaitable[list[str]]]
+) -> list[str]:
+    version = await get_catalog_version(session_factory)
+    return await get_or_compute(cache, f"filters:v3:{name}:{version.key}", compute, ttl=version.ttl(900))
+
+
 @router.get("/jobs/filters/companies")
 @limiter.limit(RATE_LIMITS["filters"])
 async def get_companies(
     request: Request,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
+    cache: Annotated[CacheService, Depends(_get_search_cache_dependency)],
 ) -> list[str]:
-    """Get all distinct company names (cached 15 min)."""
-    cache_key = "filters:v2:companies"
-    cached = await cache.get(cache_key)
-    if cached is not None:
-        return cached
+    """Get all distinct company names (cached until jobs change)."""
 
-    repo = JobRepository(db)
-    companies = await repo.get_distinct_companies()
-    await cache.set(cache_key, companies, ttl=900)
-    return companies
+    async def compute() -> list[str]:
+        async with session_factory() as session:
+            return await JobRepository(session).get_distinct_companies()
+
+    return await _cached_filter_list(cache, session_factory, "companies", compute)
 
 
 @router.get("/jobs/filters/locations", responses={401: {"description": "Authentication required for saved jobs"}})
@@ -198,7 +208,7 @@ async def get_locations(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
-    cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
+    cache: Annotated[CacheService, Depends(_get_search_cache_dependency)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
     search: Annotated[str | None, Query()] = None,
     company: Annotated[str | None, Query()] = None,
@@ -237,7 +247,9 @@ async def get_locations(
         active_only=True,
     )
 
+    version = await get_catalog_version(session_factory)
     facet_cache_payload = {
+        "version": version.key,
         "search": params.search or "",
         "company": params.company or "",
         "category": params.category or "",
@@ -269,26 +281,23 @@ async def get_locations(
         async with heavy if params.facet_may_scan else session_factory() as session:
             return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
 
-    return await get_or_compute(cache, cache_key, compute, ttl=900, turns=turns)
+    return await get_or_compute(cache, cache_key, compute, ttl=params.facet_ttl(version), turns=turns)
 
 
 @router.get("/jobs/filters/categories")
 @limiter.limit(RATE_LIMITS["filters"])
 async def get_categories(
     request: Request,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
+    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
+    cache: Annotated[CacheService, Depends(_get_search_cache_dependency)],
 ) -> list[str]:
-    """Get all distinct job categories (cached 15 min)."""
-    cache_key = "filters:v2:categories"
-    cached = await cache.get(cache_key)
-    if cached is not None:
-        return cached
+    """Get all distinct job categories (cached until jobs change)."""
 
-    repo = JobRepository(db)
-    categories = await repo.get_distinct_categories()
-    await cache.set(cache_key, categories, ttl=900)
-    return categories
+    async def compute() -> list[str]:
+        async with session_factory() as session:
+            return await JobRepository(session).get_distinct_categories()
+
+    return await _cached_filter_list(cache, session_factory, "categories", compute)
 
 
 # Must stay above /jobs/{job_id}: FastAPI matches in declaration order, and the

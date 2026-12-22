@@ -30,11 +30,6 @@ SYNC_BATCH_SIZE = 5000
 # 0x494E5445524E0001 — "INTER" + sequence; constant across all pipeline instances.
 JOB_SYNC_LOCK_KEY = 0x494E5445524E0001
 
-# Non-blocking advisory lock held for the whole of a pipeline run, so a second
-# process never adopts or duplicates a run a live process is still executing.
-# Distinct from JOB_SYNC_LOCK_KEY, which is taken blocking for the sync steps.
-PIPELINE_RUN_LOCK_KEY = 0x494E5445524E0002
-
 _MARK_STALE_SQL = """
     WITH batch AS (
         SELECT jobs.id FROM jobs

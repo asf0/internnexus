@@ -25,6 +25,7 @@ from app.models import (
     User,
     WorkMode,
 )
+from app.services.jobs import catalog_counts
 from tests.auth_helpers import oauth_sign_in
 
 pytestmark = pytest.mark.integration
@@ -117,6 +118,8 @@ class TestOverview:
         )
         db_session.add(PipelineCommand(status=PipelineCommandStatus.pending, requested_by=user_id))
         await db_session.commit()
+        # Jobs written past the admin routes and the pipeline would show only hours later.
+        catalog_counts.reset()
 
         response = await client.get("/admin/overview", headers=headers)
         assert response.status_code == 200, response.text

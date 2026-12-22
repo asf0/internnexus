@@ -22,6 +22,7 @@ from app.infra.cache.cache_service import CacheService
 from app.infra.cache.single_flight import get_or_compute
 from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import Job, JobType, WorkMode
+from app.services.jobs.catalog_version import LONG_TTL_SECONDS, CatalogVersion, get_catalog_version
 from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
 from app.services.jobs.keyword_filter import (
     MAX_SEARCH_WORDS,
@@ -64,9 +65,15 @@ MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
 # ranking every match. The rank needs each one's search vector, stored outside
 # the row: with a cold cache 38,000 took 6 s on a fast disk.
 MAX_RANKED_MATCHES = 20_000
-# Longer than counts are cached (5 minutes), so that a count crossing the limit
-# does not reorder the pages of a search somebody is reading.
-_RANKING_TTL_SECONDS = 3600
+# Longer than any count or page is cached, and renewed for every page, so that a
+# count crossing the limit does not reorder the pages of a search somebody is
+# reading: all pages of one catalog version agree.
+_RANKING_TTL_SECONDS = LONG_TTL_SECONDS + 3600
+
+# How long results are kept while jobs are changing, or when few people would
+# read the same entry again.
+_SHORT_TTL_SECONDS = 300
+_SHORT_FACET_TTL_SECONDS = 900
 
 # Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
 _INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
@@ -150,6 +157,24 @@ class JobSearchParams:
         """
         return not self._selects_by_id and bool(self.search or self.category or self.job_type or self.work_mode)
 
+    # Seconds to cache the results. What is quick to look up in an index is kept
+    # briefly where there are very many such entries: one person's saved jobs or
+    # resume matches, every page of a listing and every company, which crawlers
+    # walk. Kept for hours, those would push out the searches that are slow.
+
+    def page_ttl(self, version: CatalogVersion) -> int:
+        return version.ttl(_SHORT_TTL_SECONDS, self.posted_within) if self.may_scan else _SHORT_TTL_SECONDS
+
+    def count_ttl(self, version: CatalogVersion) -> int:
+        if self._selects_by_id or (self.company and not self.may_scan):
+            return _SHORT_TTL_SECONDS
+        return version.ttl(_SHORT_TTL_SECONDS, self.posted_within)
+
+    def facet_ttl(self, version: CatalogVersion) -> int:
+        if self._selects_by_id or (self.company and not self.facet_may_scan):
+            return _SHORT_FACET_TTL_SECONDS
+        return version.ttl(_SHORT_FACET_TTL_SECONDS, self.posted_within)
+
 
 class JobSearchService:
     """Service for job search with full-text search.
@@ -189,21 +214,23 @@ class JobSearchService:
             ),
         ]
 
-    def _cache_key(self, params: JobSearchParams) -> str:
+    def _cache_key(self, params: JobSearchParams, version: str = "") -> str:
         """Generate the response cache key (page-specific)."""
         key_parts = [
+            f"version:{version}",
             f"page:{params.page}",
             f"size:{params.page_size}",
             *self._filter_cache_parts(params),
         ]
         return "jobs:v2:" + hashlib.sha256("|".join(key_parts).encode()).hexdigest()
 
-    def _count_cache_key(self, params: JobSearchParams) -> str:
+    def _count_cache_key(self, params: JobSearchParams, version: str = "") -> str:
         """Generate the count cache key (shared across pages)."""
-        return "jobs:count:v1:" + self._filter_digest(params)
+        return "jobs:count:v1:" + self._filter_digest(params, version)
 
-    def _filter_digest(self, params: JobSearchParams) -> str:
-        return hashlib.sha256("|".join(self._filter_cache_parts(params)).encode()).hexdigest()
+    def _filter_digest(self, params: JobSearchParams, version: str = "") -> str:
+        parts = [f"version:{version}", *self._filter_cache_parts(params)]
+        return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
     async def search(self, params: JobSearchParams, client: str | None = None) -> JobListResponse:
         """Execute job search with given parameters.
@@ -216,9 +243,11 @@ class JobSearchService:
         async def compute() -> dict[str, Any]:
             return (await self._execute_search(params)).model_dump()
 
+        version = await get_catalog_version(self._session_factory)
+        key = self._cache_key(params, version.key)
         turns = heavy_request_turns(client) if client and params.may_scan else None
         return JobListResponse(
-            **await get_or_compute(self.cache, self._cache_key(params), compute, ttl=300, turns=turns)
+            **await get_or_compute(self.cache, key, compute, ttl=params.page_ttl(version), turns=turns)
         )
 
     async def _execute_search(self, params: JobSearchParams) -> JobListResponse:
@@ -281,8 +310,12 @@ class JobSearchService:
 
         if self.cache is None:
             return await decide()
-        key = "jobs:ranked:v1:" + self._filter_digest(params)
-        return bool(await get_or_compute(self.cache, key, decide, ttl=_RANKING_TTL_SECONDS))
+        version = await get_catalog_version(self._session_factory)
+        key = "jobs:ranked:v1:" + self._filter_digest(params, version.key)
+        ranked = bool(await get_or_compute(self.cache, key, decide, ttl=_RANKING_TTL_SECONDS))
+        # The page about to be cached must not outlive the decision it was made with.
+        await self.cache.set(key, ranked, ttl=_RANKING_TTL_SECONDS)
+        return ranked
 
     def build_filtered_stmt(
         self,
@@ -495,9 +528,14 @@ class JobSearchService:
         if self.cache is None:
             return await self._count_results(stmt, params)
 
+        # Never older than the version the page is cached under, so neither is the count.
+        version = await get_catalog_version(self._session_factory)
         return int(
             await get_or_compute(
-                self.cache, self._count_cache_key(params), lambda: self._count_results(stmt, params), ttl=300
+                self.cache,
+                self._count_cache_key(params, version.key),
+                lambda: self._count_results(stmt, params),
+                ttl=params.count_ttl(version),
             )
         )
 
