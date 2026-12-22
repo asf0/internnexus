@@ -511,9 +511,9 @@ class JobSearchService:
         `maintain_column_froms=True` preserves the FROM that the original
         columns clause implied, so the filters still apply unchanged.
 
-        Plain `count(*)` is correct because the builder never joins: every
-        filter in `_apply_filters` is on `jobs` itself. Revisit if a join is
-        ever introduced -- a one-to-many join would need `count(DISTINCT id)`.
+        Plain `count(*)` is correct because no filter joins: all of them are on
+        `jobs` itself. The one join, in `_order_by_relevance`, is for the order
+        only and by primary key. A one-to-many join would need `count(DISTINCT id)`.
         """
         count_stmt = (
             stmt.order_by(None)

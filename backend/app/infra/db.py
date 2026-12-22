@@ -66,9 +66,12 @@ _TEXT_SEARCH_PLANNING = {
     "enable_indexscan": "off",
     # Row estimates for text are often far too low, which is what makes this one slow.
     "enable_nestloop": "off",
-    # In pages, about what loading a vector takes (the default is 0.01). This is
-    # what makes the text index worth adding even for a word in most jobs.
-    "cpu_tuple_cost": "3",
+    # In pages; the default is 0.01. Loading a vector takes about three, but at that
+    # price the planner still tests every job for a word that nine in ten contain.
+    "cpu_tuple_cost": "10",
+    # It charges a hash join for that too, though not a merge join, which would
+    # sort all matching rows on disk to join the title matches.
+    "enable_mergejoin": "off",
     # Compiling a query pays off by estimated cost, which no longer means time.
     "jit": "off",
 }

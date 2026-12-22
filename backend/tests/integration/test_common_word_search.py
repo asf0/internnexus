@@ -44,7 +44,8 @@ async def jobs(db_session: AsyncSession) -> dict[UUID, dict]:
                 ["manager"] * rng.randint(1, 5) + ["python"] * rng.randint(1, 3) + ["teamwork"] * (rng.random() < 0.8)
             ),
             "is_active": True,
-            "posted_at": now - timedelta(days=rng.randint(1, 40)),
+            # A few without a date, which only posted_within=all lists: they come last.
+            "posted_at": now - timedelta(days=rng.randint(1, 40)) if rng.random() < 0.95 else None,
         }
         for _ in range(COUNT)
     ]
@@ -76,13 +77,18 @@ async def _all_pages(service: JobSearchService, page_size: int = 7, **params) ->
 
 
 def _newest_first(rows: list[dict]) -> list[UUID]:
-    return [row["id"] for row in sorted(rows, key=lambda row: (-row["posted_at"].timestamp(), row["id"]))]
+    def key(row: dict) -> tuple:
+        posted_at = row["posted_at"]
+        return (posted_at is None, -posted_at.timestamp() if posted_at else 0, row["id"])
+
+    return [row["id"] for row in sorted(rows, key=key)]
 
 
 @pytest.mark.parametrize(
     ("params", "in_title"),
     [
         ({"search": "manager"}, lambda title: "Manag" in title),
+        ({"search": "manager", "posted_within": "all"}, lambda title: "Manag" in title),
         ({"search": "python manager"}, lambda title: title == "Python Manager"),
         ({"search": "python manager", "match_mode": "any"}, lambda title: "Manag" in title or "Python" in title),
         ({"search": "python OR manager"}, lambda title: "Manag" in title or "Python" in title),
@@ -127,11 +133,11 @@ async def test_the_order_does_not_change_while_somebody_is_paging(service, jobs,
     first = await service.search(JobSearchParams(search="manager", page_size=50))
 
     await service.cache.delete_pattern("jobs:count:*")
-    monkeypatch.setattr(search_module, "MAX_RANKED_MATCHES", COUNT - 1)
+    monkeypatch.setattr(search_module, "MAX_RANKED_MATCHES", 5)
     rest = [await service.search(JobSearchParams(search="manager", page_size=50, page=page)) for page in range(2, 7)]
 
     found = [item.id for result in (first, *rest) for item in result.items]
-    assert len(found) == len(set(found)) == COUNT
+    assert len(found) == len(set(found)) == sum(row["posted_at"] is not None for row in jobs.values())
 
 
 class _Explain(Executable, ClauseElement):
@@ -159,6 +165,15 @@ async def _plan(session: AsyncSession, statement) -> list[dict]:
 @pytest.mark.parametrize("filters", [{}, {"company": "Acme"}, {"posted_within": "30d"}, {"job_type": "internship"}])
 async def test_a_word_in_most_jobs_is_looked_up_in_the_text_index(service, jobs, db_session, filters) -> None:
     """The planner does not know that reading a vector for a filter costs more than the row itself."""
+    # Enough rows that the size of the index, which earlier tests leave bloated, does not decide.
+    await db_session.execute(
+        text(
+            "INSERT INTO jobs (id, fingerprint, source, title, company, location, apply_url, description_text, posted_at)"
+            " SELECT gen_random_uuid(), 'filler-' || n, 'greenhouse', 'Clerk', 'Acme', 'Berlin', 'https://example.com',"
+            " CASE WHEN n % 10 < 9 THEN 'teamwork' ELSE 'alone' END, now() - n % 40 * interval '1 day'"
+            " FROM generate_series(1, 3000) n"
+        )
+    )
     await db_session.execute(text("ANALYZE jobs"))
     stmt, _ = service.build_filtered_stmt(JobSearchParams(search="teamwork", active_only=True, **filters))
     factory = app.dependency_overrides[get_session_factory]()
@@ -176,7 +191,7 @@ async def test_only_text_searches_change_how_queries_are_planned(engine) -> None
     factory = async_sessionmaker(engine)
     setting = select(func.current_setting("cpu_tuple_cost"))
     async with db_runtime.heavy_query_session(factory, text_search=True) as session:
-        assert await session.scalar(setting) == "3"
+        assert await session.scalar(setting) == "10"
     async with db_runtime.heavy_query_session(factory) as session:
         assert await session.scalar(setting) == "0.01"
     async with factory() as session:
@@ -192,3 +207,20 @@ async def test_title_searches_use_the_title_index(service, jobs, db_session) -> 
 
     assert "idx_jobs_title_words" in {node.get("Index Name") for node in nodes}
     assert "idx_jobs_search_vector" not in {node.get("Index Name") for node in nodes}
+
+
+@pytest.mark.parametrize(("query", "expected"), [("search=manager", True), ("job_type=internship", False)])
+async def test_the_location_facet_is_planned_for_text_search_too(client, monkeypatch, query, expected) -> None:
+    from app.api import jobs as jobs_api
+
+    asked: list[bool] = []
+
+    def recording(factory, *, text_search: bool = False):
+        asked.append(text_search)
+        return heavy_query_session(factory, text_search=text_search)
+
+    monkeypatch.setattr(jobs_api, "heavy_query_session", recording)
+    monkeypatch.setattr(jobs_api, "get_cache_service", InMemoryCacheService)
+
+    assert (await client.get(f"/jobs/filters/locations?{query}")).status_code == 200
+    assert asked == [expected]
