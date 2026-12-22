@@ -1906,6 +1906,14 @@
     },
     {
       "source_file": "runtime/sync_lock.py",
+      "from_module": "internnexus_core.locks",
+      "imported_names": [
+        "PIPELINE_RUN_LOCK_KEY"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/sync_lock.py",
       "from_module": "logging",
       "imported_names": [
         "logging"
@@ -1924,8 +1932,7 @@
       "source_file": "runtime/sync_lock.py",
       "from_module": "pipeline.repositories.sync_ops",
       "imported_names": [
-        "JOB_SYNC_LOCK_KEY",
-        "PIPELINE_RUN_LOCK_KEY"
+        "JOB_SYNC_LOCK_KEY"
       ],
       "kind": "top-level"
     },

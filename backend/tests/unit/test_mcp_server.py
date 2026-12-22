@@ -379,7 +379,7 @@ async def test_identical_searches_are_answered_from_the_cache(monkeypatch: pytes
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
     monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
     cache = InMemoryCacheService()
-    monkeypatch.setattr(mcp_server, "get_cache_service", lambda: cache, raising=False)
+    monkeypatch.setattr(mcp_server, "get_search_cache_store", lambda: cache)
     executed: list[tuple[str | None, int]] = []
 
     async def execute(self, params):

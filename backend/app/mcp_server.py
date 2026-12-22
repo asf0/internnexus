@@ -31,7 +31,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.infra import db as db_runtime
-from app.infra.cache.cache_service import get_cache_service, get_redis
+from app.infra.cache.cache_service import get_redis, get_search_cache_store
 from app.infra.config import get_settings
 from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
@@ -459,7 +459,7 @@ async def search_jobs(
     take precedence. Follow next_page, and broaden sparse searches with any, fewer filters, or posted_within=all.
     """
     user = await _current_user()
-    result = await JobSearchService(get_cache_service()).search(
+    result = await JobSearchService(get_search_cache_store()).search(
         JobSearchParams(
             page=page,
             page_size=min(page_size, 50),

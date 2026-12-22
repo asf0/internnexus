@@ -8,6 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
 from app.models import Job
+from app.services.jobs import search as search_module
+from app.services.jobs.catalog_version import CatalogVersion
 from app.services.jobs.search import JobSearchParams, JobSearchService, parse_match_ids
 from app.services.jobs.posted_within import POSTED_WITHIN_VALUES
 from app.services.jobs.query_parser import parse_search_query
@@ -361,3 +363,30 @@ def test_match_ids_are_bounded() -> None:
     raw = "|".join(str(UUID(int=index + 1)) for index in range(5_000))
 
     assert len(parse_match_ids(JobSearchParams(match_ids=raw).match_ids)) <= 2_000
+
+
+@pytest.mark.parametrize(
+    ("params", "page", "count", "facet"),
+    [
+        ({"search": "python"}, 10800, 10800, 10800),
+        ({"search": "python", "posted_within": "24h"}, 864, 864, 864),
+        # Looked up in an index; crawlers read all of these.
+        ({"company": "Acme"}, 300, 300, 900),
+        ({"company": "Acme", "search": "python"}, 10800, 10800, 10800),
+        ({"category": "design"}, 300, 10800, 10800),
+        ({}, 300, 10800, 10800),
+        # One person's own results.
+        ({"search": "python", "saved_only": True}, 300, 300, 900),
+        ({"search": "python", "match_ids": str(UUID(int=1))}, 300, 300, 900),
+    ],
+)
+def test_how_long_results_are_kept(params, page, count, facet) -> None:
+    search = JobSearchParams(**params)
+    settled, changing = CatalogVersion("v", settled=True), CatalogVersion("v", settled=False)
+
+    assert (search.page_ttl(settled), search.count_ttl(settled), search.facet_ttl(settled)) == (page, count, facet)
+    assert (search.page_ttl(changing), search.count_ttl(changing), search.facet_ttl(changing)) == (300, 300, 900)
+
+
+def test_the_ranking_decision_outlives_every_count() -> None:
+    assert search_module._RANKING_TTL_SECONDS > JobSearchParams(search="x").count_ttl(CatalogVersion("v", settled=True))

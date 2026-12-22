@@ -179,7 +179,7 @@ def _engine_returning(*conns):
 
 @pytest.mark.asyncio
 async def test_run_lock_is_non_blocking_session_lock_with_its_own_key():
-    from pipeline.repositories.sync_ops import PIPELINE_RUN_LOCK_KEY
+    from internnexus_core.locks import PIPELINE_RUN_LOCK_KEY
     from pipeline.runtime.sync_lock import pipeline_run_lock
 
     conn = _TryLockConn(acquired=True)

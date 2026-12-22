@@ -19,10 +19,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
+from internnexus_core.locks import PIPELINE_RUN_LOCK_KEY
 from sqlalchemy import text
 
 from pipeline.infra.db import async_engine
-from pipeline.repositories.sync_ops import JOB_SYNC_LOCK_KEY, PIPELINE_RUN_LOCK_KEY
+from pipeline.repositories.sync_ops import JOB_SYNC_LOCK_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,10 @@ async def job_sync_lock() -> AsyncIterator[None]:
 @asynccontextmanager
 async def pipeline_run_lock() -> AsyncIterator[bool]:
     """Try to take the process-wide "a pipeline run is active" lock.
+
+    Distinct from ``JOB_SYNC_LOCK_KEY``, which is taken blocking for the sync
+    steps. The backend reads this one from ``pg_locks`` to know that jobs are
+    changing (``app/services/jobs/catalog_version.py``).
 
     Non-blocking (``pg_try_advisory_lock``) and session-level on a dedicated
     connection, like :func:`job_sync_lock`. Yields ``True`` when held (or when
