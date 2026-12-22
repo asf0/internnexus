@@ -83,8 +83,7 @@ def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement
     search = build_tsquery(expression)
     if not search:
         return None
-    # The terms that must all hold, split by where they can be checked. One that
-    # mixes both kinds ("title:nurse OR python") is checked on the stored vector.
+    # The terms that must all hold, split by where they can be checked.
     required = [term for term in _conjuncts(expression) if build_tsquery(term)]
     short = [term for term in required if _is_short(term)]
     rest = [term for term in required if not _is_short(term)]
@@ -94,16 +93,17 @@ def keyword_filter(expression: Node) -> tuple[ColumnElement[bool], ColumnElement
     short_node = BooleanExpr("AND", short)
     short_vector = _short_vector(_fields(short_node))
     short_search = build_tsquery(short_node)
-    conditions = []
-    if candidates := _candidate_tsquery(short_node):
+    # Nothing but stop words matches nothing; said first, it saves looking.
+    conditions = [_has_words(search)]
+    # The index finds the words that must be present. Absent ones only narrow that down.
+    present = [term for term in short if not _is_negation(term)]
+    if candidates := build_tsquery(BooleanExpr("AND", present), index_only=True):
         conditions.append(_matches_unless_empty(Job.search_vector, candidates))
+    conditions.append(_matches_unless_empty(short_vector, short_search))
     if not rest:
-        conditions.append(_matches(short_vector, short_search))
         return and_(*conditions), func.ts_rank_cd(short_vector, _to_tsquery(search))
 
-    conditions.append(_matches_unless_empty(short_vector, short_search))
     conditions.append(_matches_unless_empty(Job.search_vector, build_tsquery(BooleanExpr("AND", rest))))
-    conditions.append(_has_words(search))
     return and_(*conditions), func.ts_rank_cd(Job.search_vector, _to_tsquery(search))
 
 
@@ -120,7 +120,19 @@ def _fields(node: Node) -> set[str | None]:
 
 
 def _is_short(node: Node) -> bool:
-    return _fields(node) <= _SHORT_FIELDS.keys()
+    """Whether to check ``node``, one of the terms that must hold, on the short columns.
+
+    Not if it reaches beyond them ("title:nurse OR python"). Nor if it is a choice
+    involving an absent word ("(title:nurse NOT title:senior) OR title:clerk"):
+    no word is sure to be present then, so the index would have nothing to find.
+    """
+    if not _fields(node) <= _SHORT_FIELDS.keys():
+        return False
+    return _is_negation(node) or not _has_negation(node)
+
+
+def _is_negation(node: Node) -> bool:
+    return isinstance(node, BooleanExpr) and node.operator == "NOT"
 
 
 def _short_vector(fields: set[str | None]) -> ColumnElement:
@@ -141,24 +153,8 @@ def _short_vector(fields: set[str | None]) -> ColumnElement:
     return vector
 
 
-def _candidate_tsquery(node: Node) -> str:
-    """A tsquery the index can answer and every match of ``node`` satisfies; empty if there is none to offer.
-
-    The words that must be absent are left out of a conjunction. An alternative
-    that has any offers nothing: a job may match through their absence alone.
-    """
-    if isinstance(node, SearchTerm):
-        return build_tsquery(node, index_only=True)
-    if node.operator == "AND":
-        parts = [part for term in node.terms if (part := _candidate_tsquery(term))]
-        return f"({' & '.join(parts)})" if parts else ""
-    if node.operator == "NOT" or _has_negation(node):
-        return ""
-    return build_tsquery(node, index_only=True)
-
-
 def _has_negation(node: Node) -> bool:
-    return isinstance(node, BooleanExpr) and (node.operator == "NOT" or any(map(_has_negation, node.terms)))
+    return isinstance(node, BooleanExpr) and (_is_negation(node) or any(map(_has_negation, node.terms)))
 
 
 def _to_tsquery(search: str) -> ColumnElement:

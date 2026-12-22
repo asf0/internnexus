@@ -200,3 +200,25 @@ def test_a_scoped_phrase_asks_the_index_for_its_words_only() -> None:
     assert re.findall(r"jobs\.search_vector @@ to_tsquery\('english'::REGCONFIG, '([^']*)'", where) == [
         "((software & engineer))"
     ]
+
+
+async def test_a_field_search_of_only_stop_words_reads_nothing(corpus: AsyncSession) -> None:
+    """ "title:it" matches nothing, and must not look at every job to find that out."""
+    compiled = (
+        JobSearchService()
+        .build_filtered_stmt(JobSearchParams(search="title:it"))[0]
+        .with_only_columns(Job.id)
+        .compile(dialect=postgresql.asyncpg.dialect())
+    )
+    arguments = tuple(compiled.params[name] for name in compiled.positiontup)
+    connection = await corpus.connection()
+    plan = (await connection.exec_driver_sql(f"EXPLAIN {compiled}", arguments)).scalars().all()
+
+    assert any("One-Time Filter: false" in line for line in plan), plan
+
+
+def test_alternatives_with_a_negation_stay_on_the_index() -> None:
+    """Short columns cannot offer the index any candidates for these; the weighted query can."""
+    where = _sql("(title:nurse NOT title:senior) OR title:physician").split("WHERE", 1)[1]
+    assert "to_tsvector" not in where
+    assert "jobs.search_vector @@ to_tsquery('english'::REGCONFIG, '((nurse:*A & !(senior:*A)) | (physician:*A))'" in where

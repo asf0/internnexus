@@ -121,7 +121,14 @@ async def heavy_query_session(session_factory: SessionFactory | None = None) -> 
         async with (session_factory or get_session_factory())() as session:
             # Transaction-local (is_local = true), so pooled connections are unaffected.
             await session.execute(
-                text("SELECT set_config('statement_timeout', :limit, true), set_config('work_mem', :work_mem, true)"),
+                # Planning is cheap beside these queries, and a plan cached for other
+                # parameters can miss the index: some conditions of a keyword
+                # search only fold away once its words are known.
+                text(
+                    "SELECT set_config('statement_timeout', :limit, true),"
+                    " set_config('work_mem', :work_mem, true),"
+                    " set_config('plan_cache_mode', 'force_custom_plan', true)"
+                ),
                 {"limit": f"{HEAVY_QUERY_TIMEOUT_SECONDS}s", "work_mem": HEAVY_QUERY_WORK_MEM},
             )
             yield session
