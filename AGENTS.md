@@ -223,6 +223,18 @@ cd frontend && pnpm run lint && pnpm test
   pushes them to GHCR, and the `deploy` job runs the VPS forced command
   `internnexus <sha>` (pull + `up -d --wait --wait-timeout 1800`, rollback on failure; the
   script is root-owned `/usr/local/bin/deploy-app`, not in this repo).
+- **Deploys without downtime:** the server script runs `migrate` while the old version
+  still serves, then replaces `backend`, `mcp` and `frontend` one at a time, starting the
+  new container before stopping the old one. A failed migration leaves the running site
+  untouched. So a migration always runs against live traffic: it must work with the
+  previous version's code, build indexes `CONCURRENTLY`, and set a `lock_timeout` for DDL
+  that takes a strong lock (see migration 0026). Old and new versions also serve side by
+  side for a few seconds.
+- That path is used only while `compose.yml` and `.env` on the server are those of the last
+  successful deploy (their hash is in `/srv/internnexus/.deploy.inputs`). The first deploy
+  after editing either one is a plain `up -d`, with about 20 seconds of downtime.
+- Container numbers change with every deploy (`internnexus-backend-3`): use
+  `docker compose exec backend`, not a container name.
 - The deploy does **not** update `/srv/internnexus/compose.yml`: it only changes image
   tags. After merging a change to `deploy/compose.prod.yml` (CI prints a warning), back
   up the server's file, copy the new one over it, check it with
@@ -247,10 +259,9 @@ The `migrate` one-shot in `deploy/compose.prod.yml` exits 0 when Alembic fails w
 same message on a forward deploy means no migration ran. `MIGRATE_ALLOW_NEWER_SCHEMA`
 controls it: `1` (default, current behavior) tolerates it and prints a
 `WARNING: NO MIGRATION WAS APPLIED` line to the migrate logs; `0` makes it fail the
-deploy. The root-owned deploy script is not in this repo, so the default stays `1`.
-Follow-up: change that script to pass `MIGRATE_ALLOW_NEWER_SCHEMA=1` (as a process
-environment variable, which wins over `--env-file`) only on the rollback path, then flip the
-default in the compose file to `0`.
+deploy. The root-owned deploy script (not in this repo) passes `0` when deploying and `1`
+only when rolling back, as a process environment variable, which wins over `--env-file`. The
+default matters only for an `up` by hand; it could now become `0`.
 
 ## Environment and Security
 

@@ -37,8 +37,8 @@ export async function fetchJobs(
 ): Promise<JobListResponse> {
   // Deliberately no-store: arbitrary search/filter values make the URL space
   // unbounded, and Next's on-disk fetch cache has no size or entry limit. The
-  // backend already caches this response for five minutes in a bounded
-  // (maxsize=1000) in-memory cache, so repeated renders still avoid the DB.
+  // backend already caches this response in a bounded in-memory cache until jobs
+  // change (for a few hours at most), so repeated renders still avoid the DB.
   const response = await fetch(`${API_BASE}/jobs?${buildJobFilterParams(filters).toString()}`, {
     cache: 'no-store',
     headers: await visitorHeaders(backendToken),
