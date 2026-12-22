@@ -357,6 +357,31 @@ async def test_a_slow_query_is_cancelled_and_reported_as_busy(client, engine, mo
         assert await session.scalar(select(func.current_setting("statement_timeout"))) == "0"
 
 
+async def test_slow_reads_get_enough_memory_for_an_exact_page_bitmap(engine) -> None:
+    """With less, PostgreSQL rechecks every row of a page, loading each one's search vector."""
+    from sqlalchemy import func
+
+    factory = async_sessionmaker(engine)
+    work_mem = select(func.pg_size_bytes(func.current_setting("work_mem")))
+
+    async with db_runtime.heavy_query_session(factory) as session:
+        # A page takes 64 bytes; leave room above today's 1.1 GB of jobs.
+        assert await session.scalar(work_mem) >= 1.5 * 1.1 * 2**30 / 8192 * 64
+    async with factory() as session:  # transaction-local, like the timeout
+        assert await session.scalar(work_mem) < 1.5 * 1.1 * 2**30 / 8192 * 64
+
+
+async def test_slow_reads_are_planned_for_their_own_search_words(engine) -> None:
+    """A cached generic plan cannot use the text index: whether a word is a stop word is only known with the word."""
+    from sqlalchemy import func
+
+    factory = async_sessionmaker(engine)
+    async with db_runtime.heavy_query_session(factory) as session:
+        assert await session.scalar(select(func.current_setting("plan_cache_mode"))) == "force_custom_plan"
+    async with factory() as session:
+        assert await session.scalar(select(func.current_setting("plan_cache_mode"))) == "auto"
+
+
 async def test_one_visitor_cannot_take_every_slot(client, real_sessions, monkeypatch) -> None:
     """Distinct slow filters from one address wait for each other, not for everybody else."""
     from app.api import jobs as jobs_api

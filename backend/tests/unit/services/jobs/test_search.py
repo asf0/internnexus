@@ -148,24 +148,19 @@ def test_posted_within_all_bypasses_filter() -> None:
 
 def test_ordinary_keyword_match_modes_build_all_or_any_queries() -> None:
     service = JobSearchService()
-    parsed = parse_search_query("python backend")
 
-    assert service._build_tsquery("python backend", parsed, "all") == "python:* & backend:*"
-    assert service._build_tsquery("python backend", parsed, "any") == "python:* | backend:*"
+    assert service._build_fulltext_query("python backend", "all") == "python:* & backend:*"
+    assert service._build_fulltext_query("python backend", "any") == "python:* | backend:*"
 
 
-def test_explicit_boolean_operators_override_match_mode() -> None:
-    service = JobSearchService()
+@pytest.mark.parametrize("match_mode", ["all", "any"])
+def test_explicit_boolean_operators_override_match_mode(match_mode: str) -> None:
+    def tsquery(search: str) -> object:
+        stmt, _ = JobSearchService().build_filtered_stmt(JobSearchParams(search=search, match_mode=match_mode))
+        return stmt.compile(dialect=postgresql.dialect()).params["to_tsquery_2"]
 
-    explicit_or = service._build_tsquery(
-        "python OR backend", parse_search_query("python OR backend"), "all"
-    )
-    explicit_and = service._build_tsquery(
-        "python AND backend", parse_search_query("python AND backend"), "any"
-    )
-
-    assert " | " in explicit_or
-    assert " & " in explicit_and
+    assert tsquery("python OR backend") == "((python:*) | (backend:*))"
+    assert tsquery("python AND backend") == "(python:* & backend:*)"
 
 
 def test_match_mode_is_normalized_and_included_in_cache_key() -> None:

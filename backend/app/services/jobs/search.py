@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Collection
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -24,12 +23,12 @@ from app.infra.cache.single_flight import get_or_compute
 from app.infra.db import SessionFactory, get_session_factory, heavy_query_session, heavy_request_turns
 from app.models import Job, JobType, WorkMode
 from app.services.jobs.filter_values import canonical_filter, job_types_in, work_modes_in
+from app.services.jobs.keyword_filter import MAX_SEARCH_WORDS, keyword_filter, search_words, tsquery_word
 from app.services.jobs.location_filter import find_known_places, location_condition
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import (
     MAX_FILTER_LENGTH,
     ParsedSearch,
-    SearchTerm,
     parse_search_query,
     split_pipe_values,
 )
@@ -56,21 +55,6 @@ MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
 
 # Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
 _INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
-
-
-# Words of a search. Text search stores "C++", "C#" and "F#" as the bare letter,
-# so those are looked up as that exact word: the usual prefix match would turn
-# them into "every word starting with c".
-_SEARCH_WORD_RE = re.compile(r"(\w+)([+#]+(?!\w))?")
-
-# Weight of each field in jobs.search_vector (update_job_search_vector, migration
-# 0005). "location" also covers the city, state, country and region.
-_FIELD_WEIGHTS = {"title": "A", "company": "B", "location": "C", "description": "D"}
-
-
-def _tsquery_word(word: str, symbol: str, weight: str = "") -> str:
-    flags = weight if symbol else f"*{weight}"
-    return f"{word}:{flags}" if flags else word
 
 
 def parse_match_ids(match_ids: str | None) -> list[UUID]:
@@ -323,9 +307,12 @@ class JobSearchService:
         match_mode: str = "all",
     ) -> tuple[JobSelect, tuple[Any, ...]]:
         """Apply keyword search in SQL without materializing every matching ID."""
-        tsquery = self._build_tsquery(search, parsed, match_mode)
-
-        if tsquery:
+        if parsed.is_boolean and parsed.expression:
+            boolean = keyword_filter(parsed.expression)
+            if boolean is not None:
+                condition, rank = boolean
+                return stmt.where(condition), (rank.desc(), Job.id.asc())
+        elif tsquery := self._build_fulltext_query(search, match_mode):
             query = func.to_tsquery("english", tsquery)
             return (
                 stmt.where(Job.search_vector.op("@@")(query)),
@@ -344,47 +331,13 @@ class JobSearchService:
             (Job.id.asc(),),
         )
 
-    def _build_tsquery(self, search: str, parsed: ParsedSearch, match_mode: str = "all") -> str:
-        """Build PostgreSQL tsquery from search."""
-        if parsed.is_boolean and parsed.expression:
-            return self._build_expr_tsquery(parsed.expression)
-        return self._build_fulltext_query(search, match_mode)
-
     def _build_fulltext_query(self, search: str, match_mode: str = "all") -> str:
         """Convert search terms to PostgreSQL tsquery format."""
-        terms = _SEARCH_WORD_RE.findall(search.lower())
+        terms = search_words(search)
         if not terms:
             return ""
         operator = " | " if match_mode == "any" else " & "
-        return operator.join(_tsquery_word(word, symbol) for word, symbol in terms[:10])
-
-    def _build_term_tsquery(self, term: SearchTerm) -> str:
-        words = _SEARCH_WORD_RE.findall(term.value.lower())[:5]
-        if not words:
-            return ""
-        weight = _FIELD_WEIGHTS.get(term.field or "", "")
-        if term.is_exact:
-            return "(" + " <-> ".join(f"{word}:{weight}" if weight else word for word, _ in words) + ")"
-        return " & ".join(_tsquery_word(word, symbol, weight) for word, symbol in words)
-
-    def _build_expr_tsquery(self, expr: Any) -> str:
-        if isinstance(expr, SearchTerm):
-            return self._build_term_tsquery(expr)
-
-        parts = [self._build_expr_tsquery(term) for term in expr.terms if term]
-        parts = [part for part in parts if part]
-        if not parts:
-            return ""
-
-        operator_map = {
-            "NOT": lambda tokens: f"!({tokens[0]})",
-            "AND": lambda tokens: "(" + " & ".join(tokens) + ")",
-            "OR": lambda tokens: "(" + " | ".join(tokens) + ")",
-        }
-        formatter = operator_map.get(expr.operator)
-        if formatter is None:
-            return ""
-        return formatter(parts)
+        return operator.join(tsquery_word(word, symbol) for word, symbol in terms[:MAX_SEARCH_WORDS])
 
     def _apply_filters(
         self,
