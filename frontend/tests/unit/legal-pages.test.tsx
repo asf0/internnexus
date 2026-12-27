@@ -35,12 +35,6 @@ describe('Footer', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     expect(link).toHaveTextContent('(opens in a new tab)');
   });
-
-  it('no longer opens legal text in a dialog', () => {
-    render(<Footer />);
-
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  });
 });
 
 describe('InfoPageLayout', () => {

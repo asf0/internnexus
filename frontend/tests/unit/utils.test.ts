@@ -125,23 +125,18 @@ describe('generateJobSlug', () => {
   it('truncates long titles', () => {
     const longTitle = 'A'.repeat(100);
     const result = generateJobSlug(longTitle, 'Company', '12345678-abcd-1234-5678-123456789abc');
-    const parts = result.split('-');
-    // Title part should be limited
-    expect(parts.length).toBeGreaterThan(0);
+    expect(result).toBe(`${'a'.repeat(50)}-at-company-12345678`);
   });
 
   it('truncates long company names', () => {
     const longCompany = 'B'.repeat(100);
     const result = generateJobSlug('Job', longCompany, '12345678-abcd-1234-5678-123456789abc');
-    const parts = result.split('-');
-    // Company part should be limited
-    expect(parts.length).toBeGreaterThan(0);
+    expect(result).toBe(`job-at-${'b'.repeat(30)}-12345678`);
   });
 
   it('removes leading/trailing hyphens', () => {
     const result = generateJobSlug('-Job-', '-Company-', '12345678-abcd-1234-5678-123456789abc');
-    expect(result.startsWith('-')).toBe(false);
-    expect(result.endsWith('-')).toBe(false);
+    expect(result).toBe('job-at-company-12345678');
   });
 
   it('uses first 8 chars of id as suffix', () => {

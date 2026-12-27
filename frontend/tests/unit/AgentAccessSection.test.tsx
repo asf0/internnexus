@@ -24,6 +24,8 @@ const activeKey: MCPApiKey = {
   revoked_at: null,
 };
 
+const initialConfirm = window.confirm;
+
 describe('AgentAccessSection', () => {
   beforeEach(() => {
     mocks.createMCPApiKey.mockReset();
@@ -59,7 +61,6 @@ describe('AgentAccessSection', () => {
     const user = userEvent.setup();
     const confirm = vi.fn(() => true);
     vi.stubGlobal('confirm', confirm);
-    Object.defineProperty(window, 'confirm', { configurable: true, value: confirm });
     mocks.revokeMCPApiKey.mockResolvedValue({ success: true });
     render(
       <AgentAccessSection initialKeys={[activeKey]} mcpEndpoint="https://mcp.example.com/mcp" />
@@ -84,7 +85,10 @@ describe('AgentAccessSection', () => {
 
   it('reports a revocation that fails on the network', async () => {
     const user = userEvent.setup();
-    Object.defineProperty(window, 'confirm', { configurable: true, value: () => true });
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true)
+    );
     mocks.revokeMCPApiKey.mockRejectedValue(new Error('network down'));
     render(
       <AgentAccessSection initialKeys={[activeKey]} mcpEndpoint="https://mcp.example.com/mcp" />
@@ -93,6 +97,23 @@ describe('AgentAccessSection', () => {
     await user.click(screen.getByRole('button', { name: 'Revoke Codex' }));
 
     expect(await screen.findByText(/failed to revoke key/i)).toBeInTheDocument();
+  });
+
+  it('does not revoke a key when confirmation is cancelled', async () => {
+    expect(window.confirm).toBe(initialConfirm);
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => false)
+    );
+    render(
+      <AgentAccessSection initialKeys={[activeKey]} mcpEndpoint="https://mcp.example.com/mcp" />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Revoke Codex' }));
+
+    expect(mocks.revokeMCPApiKey).not.toHaveBeenCalled();
+    expect(screen.getByText('inx_mcp_preview…')).toBeInTheDocument();
   });
 
   it('handles clipboard rejection gracefully when copying a one-time secret', async () => {

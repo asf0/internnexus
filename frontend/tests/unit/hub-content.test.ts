@@ -77,17 +77,20 @@ describe('hub copy accuracy', () => {
   });
   const many = (n: number, cat: string | null, mode: string | null) =>
     Array.from({ length: n }, () => job('Acme', cat, mode));
-  const company = (total: number, sample: ReturnType<typeof many>, locations = [] as never[]) =>
-    buildCompanyHubSection('Acme', { total, sample, locations })!;
+  const company = (
+    total: number,
+    sample: ReturnType<typeof many>,
+    locations: ReturnType<typeof loc>[] = []
+  ) => buildCompanyHubSection('Acme', { total, sample, locations })!;
 
   it('says "Most" only when the top locations hold over half of the openings', () => {
     const spread = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'].map((l) => loc(l, 1));
-    const s = company(10, many(10, 'design', 'remote'), spread as never[]);
+    const s = company(10, many(10, 'design', 'remote'), spread);
     expect(s.intro).not.toContain('Most');
     expect(s.intro).toContain('Common locations include A, B, and C.');
-    const t = company(10, many(10, 'design', 'remote'), [loc('X', 6), loc('Y', 1)] as never[]);
+    const t = company(10, many(10, 'design', 'remote'), [loc('X', 6), loc('Y', 1)]);
     expect(t.intro).toContain('Most openings are in X and Y.');
-    const u = company(300, many(100, 'design', 'remote'), [loc('X', 200)] as never[]);
+    const u = company(300, many(100, 'design', 'remote'), [loc('X', 200)]);
     expect(u.intro).toContain('Most openings are in X.');
   });
 

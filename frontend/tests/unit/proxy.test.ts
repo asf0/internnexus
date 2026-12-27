@@ -158,7 +158,9 @@ describe('proxy maintenance gate', () => {
   it('does not loop on the maintenance page itself', async () => {
     getMaintenanceStatus.mockResolvedValue({ enabled: true, message: null });
     const response = await run('/maintenance');
+    expect(response.status).toBe(200);
     expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+    expect(getMaintenanceStatus).not.toHaveBeenCalled();
   });
 });
 

@@ -54,23 +54,27 @@ describe('Input', () => {
   });
 
   it('renders with left icon', () => {
-    // Arrange
-    render(<Input icon={Search} placeholder="Search..." />);
+    const { container } = render(<Input icon={Search} placeholder="Search..." />);
 
-    // Assert
     const input = screen.getByPlaceholderText('Search...');
-    expect(input).toBeDefined();
+    const icon = container.querySelector('svg');
+    expect(icon).toBeInTheDocument();
+    expect(icon).toHaveClass('left-3');
+    expect(icon).not.toHaveClass('right-3');
     expect(input.className).toContain('pl-10');
     expect(input.className).toContain('pr-3');
   });
 
   it('renders with right icon', () => {
-    // Arrange
-    render(<Input icon={Search} iconPosition="right" placeholder="Search..." />);
+    const { container } = render(
+      <Input icon={Search} iconPosition="right" placeholder="Search..." />
+    );
 
-    // Assert
     const input = screen.getByPlaceholderText('Search...');
-    expect(input).toBeDefined();
+    const icon = container.querySelector('svg');
+    expect(icon).toBeInTheDocument();
+    expect(icon).toHaveClass('right-3');
+    expect(icon).not.toHaveClass('left-3');
     expect(input.className).toContain('pl-3');
     expect(input.className).toContain('pr-10');
   });
@@ -116,14 +120,14 @@ describe('Input', () => {
 
   it('renders with different input types', () => {
     const { rerender } = render(<Input type="text" />);
-    expect(screen.getByRole('textbox')).toBeDefined();
+    expect(screen.getByRole('textbox')).toHaveAttribute('type', 'text');
 
     rerender(<Input type="email" />);
-    expect(screen.getByRole('textbox')).toBeDefined();
+    expect(screen.getByRole('textbox')).toHaveAttribute('type', 'email');
 
     rerender(<Input type="password" />);
-    // Password inputs don't have role="textbox"
-    expect(screen.getByDisplayValue('')).toBeDefined();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('')).toHaveAttribute('type', 'password');
   });
 
   it('applies custom className', () => {
@@ -179,15 +183,13 @@ describe('Input', () => {
   });
 
   it('focuses on click', async () => {
-    // Arrange
+    const user = userEvent.setup();
     render(<Input placeholder="Focus me" />);
 
-    // Act
     const input = screen.getByPlaceholderText('Focus me');
-    input.focus();
+    await user.click(input);
 
-    // Assert
-    expect(document.activeElement).toBe(input);
+    expect(input).toHaveFocus();
   });
 
   it('forwards its input ref', () => {

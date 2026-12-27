@@ -120,10 +120,11 @@ describe('LocationSelect', () => {
 
     const trigger = screen.getByRole('button', { name: 'Location' });
     await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Search countries...')).toHaveFocus();
 
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 });

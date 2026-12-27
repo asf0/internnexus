@@ -195,6 +195,12 @@ describe('match actions', () => {
       mockedGetBackendToken.mockResolvedValue({ ok: false, reason: 'missing' });
       expect((await matchProfileResume()).code).toBe('unauthorized');
       expect((await matchResume(createFormData())).code).toBe('unauthorized');
+
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(new Response(JSON.stringify({ detail: 'nope' }), { status: 401 }));
+      expect((await matchProfileResume()).code).toBe('unauthorized');
+      stubFetch(new Response(JSON.stringify({ detail: 'nope' }), { status: 401 }));
+      expect((await matchResume(createFormData())).code).toBe('unauthorized');
     });
 
     it('distinguishes 401 from an expired match session on page fetches', async () => {
