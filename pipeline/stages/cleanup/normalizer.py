@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import case, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import Update
 
@@ -48,14 +48,18 @@ def _statements(since: datetime | None) -> list[Update]:
             )
         )
 
-    for state, country in COUNTRIES_AS_STATES.items():
+    if COUNTRIES_AS_STATES:
         statements.append(
-            scoped(update(Job).where(Job.state == state).values(country=country, state=None))
+            scoped(
+                update(Job)
+                .where(Job.state.in_(list(COUNTRIES_AS_STATES)))
+                .values(country=case(COUNTRIES_AS_STATES, value=Job.state), state=None)
+            )
         )
 
     if CITIES_AS_STATES:
         statements.append(
-            scoped(update(Job).where(Job.state.in_(list(CITIES_AS_STATES.keys()))).values(state=None))
+            scoped(update(Job).where(Job.state.in_(list(CITIES_AS_STATES))).values(state=None))
         )
 
     if INVALID_STATES:
@@ -63,18 +67,20 @@ def _statements(since: datetime | None) -> list[Update]:
             scoped(update(Job).where(Job.state.in_(list(INVALID_STATES))).values(state=None))
         )
 
-    # Identity entries (e.g. "Quebec" -> "Quebec") would emit
-    # `UPDATE jobs SET state = 'Quebec' WHERE state = 'Quebec'`, rewriting every
-    # matching row to the value it already holds. That costs a new row version,
-    # WAL, an idx_jobs_state update, and -- because `state` feeds search_vector --
-    # a tsvector recompute plus GIN maintenance, all for no semantic change.
-    # 24 of the 55 valued mappings are currently identities.
+    # Identity entries (e.g. "North Holland" -> "North Holland") would emit
+    # no-op UPDATEs that still rewrite rows, WAL, and search_vector indexes.
+    # STATE_MAPPINGS is acyclic (verified by unit tests), so all non-identity
+    # remaps can run in a single CASE UPDATE.
     state_mappings_with_values = {k: v for k, v in STATE_MAPPINGS.items() if v is not None and k != v}
     state_mappings_null = [k for k, v in STATE_MAPPINGS.items() if v is None]
 
-    for old_state, new_state in state_mappings_with_values.items():
+    if state_mappings_with_values:
         statements.append(
-            scoped(update(Job).where(Job.state == old_state).values(state=new_state))
+            scoped(
+                update(Job)
+                .where(Job.state.in_(list(state_mappings_with_values)))
+                .values(state=case(state_mappings_with_values, value=Job.state))
+            )
         )
 
     if state_mappings_null:

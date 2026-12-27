@@ -640,6 +640,55 @@ async def test_quiet_when_empty_skips_parked_warning_and_query(caplog):
 
 
 @pytest.mark.asyncio
+async def test_quiet_when_empty_skips_parked_query_even_when_jobs_exist():
+    mock_db = AsyncMock()
+    total_res = MagicMock()
+    total_res.scalar = MagicMock(return_value=1)
+    batch_res = MagicMock()
+    batch_res.all = MagicMock(return_value=_rows(1))
+    mock_db.execute.side_effect = [total_res, batch_res, MagicMock()]
+    mock_db.commit = AsyncMock()
+    mock_db.rollback = AsyncMock()
+    mock_db.expunge_all = MagicMock()
+
+    result = await run_classify_step(
+        db=mock_db,
+        classifier=_FakeClassifier([("finance", "ok")]),
+        commit_batch_size=10,
+        quiet_when_empty=True,
+    )
+
+    assert result.success_count == 1
+    assert all("classification_failures >=" not in _sql(c.args[0]) for c in mock_db.execute.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_run_classify_step_rolls_back_read_transaction_before_llm_wait():
+    events: list[str] = []
+    mock_db = _db_returning(_rows(1))
+
+    async def _rollback():
+        events.append("rollback")
+
+    mock_db.rollback = AsyncMock(side_effect=_rollback)
+
+    class _TrackingClassifier(_FakeClassifier):
+        async def classify_batch_with_reasons(self, inputs):
+            await asyncio.sleep(0)
+            events.append("llm")
+            return await super().classify_batch_with_reasons(inputs)
+
+    await run_classify_step(
+        db=mock_db,
+        classifier=_TrackingClassifier([("finance", "ok")]),
+        commit_batch_size=10,
+    )
+
+    assert "rollback" in events
+    assert events.index("rollback") < events.index("llm")
+
+
+@pytest.mark.asyncio
 async def test_a_group_whose_jobs_are_all_gone_does_not_end_the_step():
     """Skipping earlier jobs lists the candidates up front; some may be classified or changed since."""
     mock_db = _db_returning([])

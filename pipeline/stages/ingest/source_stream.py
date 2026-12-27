@@ -182,6 +182,37 @@ def log_fetch_errors(source_name: str, fetch_errors: list[SlugFetchError], run_i
     )
 
 
+def _partition_settled_boards(
+    source_name: str,
+    active_slugs: list[str],
+    settled_boards: Mapping[str, tuple[int, datetime | None]],
+    *,
+    refresh_days: int,
+    now: datetime,
+    label: str,
+) -> tuple[list[str], list[tuple[str, int]]]:
+    """Partition ``active_slugs`` into due boards to fetch and settled boards to skip."""
+    if not settled_boards or refresh_days <= 1:
+        return active_slugs, []
+    to_fetch: list[str] = []
+    skipped: list[tuple[str, int]] = []
+    for slug in active_slugs:
+        entry = settled_boards.get(slug)
+        if entry is not None and not _due_for_refresh(source_name, slug, entry[1], refresh_days, now):
+            skipped.append((slug, entry[0]))
+        else:
+            to_fetch.append(slug)
+    if skipped:
+        logger.info(
+            "%s: skipping %d %s board(s) (refreshed every %d days)",
+            source_name,
+            len(skipped),
+            label,
+            refresh_days,
+        )
+    return to_fetch, skipped
+
+
 async def fetch_source_jobs_streamed(
     source_name: str,
     slugs: list[str],
@@ -233,55 +264,34 @@ async def fetch_source_jobs_streamed(
         yield retired_board_result(source_name, slug, run_id)
 
     now = now or datetime.now(timezone.utc)
-    skipped_empty_slugs: list[str] = []
-    if settled_empty_boards and empty_board_refresh_days > 1:
-        to_fetch: list[str] = []
-        for slug in active_slugs:
-            if slug in settled_empty_boards and not _due_for_refresh(
-                source_name, slug, settled_empty_boards[slug], empty_board_refresh_days, now
-            ):
-                skipped_empty_slugs.append(slug)
-            else:
-                to_fetch.append(slug)
-        if skipped_empty_slugs:
-            logger.info(
-                "%s: skipping %d settled-empty board(s) (refreshed every %d days)",
-                source_name,
-                len(skipped_empty_slugs),
-                empty_board_refresh_days,
-            )
-            for slug in skipped_empty_slugs:
-                yield BoardFetchResult(source=source_name.lower(), slug=slug, jobs=[], requested=False)
-        active_slugs = to_fetch
+    active_slugs, skipped_empty = _partition_settled_boards(
+        source_name,
+        active_slugs,
+        {slug: (0, verified_at) for slug, verified_at in (settled_empty_boards or {}).items()},
+        refresh_days=empty_board_refresh_days,
+        now=now,
+        label="settled-empty",
+    )
+    for slug, _job_count in skipped_empty:
+        yield BoardFetchResult(source=source_name.lower(), slug=slug, jobs=[], requested=False)
 
-    skipped_dormant_slugs: list[str] = []
-    if settled_dormant_boards and dormant_board_refresh_days > 1:
-        to_fetch = []
-        for slug in active_slugs:
-            if slug in settled_dormant_boards and not _due_for_refresh(
-                source_name, slug, settled_dormant_boards[slug][1], dormant_board_refresh_days, now
-            ):
-                skipped_dormant_slugs.append(slug)
-            else:
-                to_fetch.append(slug)
-        if skipped_dormant_slugs:
-            logger.info(
-                "%s: skipping %d settled dormant board(s) (refreshed every %d days)",
-                source_name,
-                len(skipped_dormant_slugs),
-                dormant_board_refresh_days,
-            )
-            for slug in skipped_dormant_slugs:
-                job_count = settled_dormant_boards[slug][0]
-                stats.jobs_fetched += job_count
-                yield BoardFetchResult(
-                    source=source_name.lower(),
-                    slug=slug,
-                    jobs=[],
-                    unchanged_job_count=job_count,
-                    requested=False,
-                )
-        active_slugs = to_fetch
+    active_slugs, skipped_dormant = _partition_settled_boards(
+        source_name,
+        active_slugs,
+        settled_dormant_boards or {},
+        refresh_days=dormant_board_refresh_days,
+        now=now,
+        label="settled dormant",
+    )
+    for slug, job_count in skipped_dormant:
+        stats.jobs_fetched += job_count
+        yield BoardFetchResult(
+            source=source_name.lower(),
+            slug=slug,
+            jobs=[],
+            unchanged_job_count=job_count,
+            requested=False,
+        )
 
     if not active_slugs:
         return
@@ -292,7 +302,6 @@ async def fetch_source_jobs_streamed(
     executor = ThreadPoolExecutor(
         max_workers=max(1, api_fetch_concurrency), thread_name_prefix=f"ingest-{source_name.lower()}"
     )
-    cache_lock = asyncio.Lock()
     fetch_errors: list[SlugFetchError] = []
 
     async def _fetch_one(slug: str) -> tuple[list[JobSchema], SlugFetchError | None]:
@@ -302,7 +311,6 @@ async def fetch_source_jobs_streamed(
             semaphore=semaphore,
             source_name=source_name,
             source_404_cache=source_cache,
-            cache_lock=cache_lock,
             cooldown_hours=not_found_cooldown_hours,
             run_id=run_id,
             executor=executor,
@@ -452,7 +460,7 @@ async def fetch_source_jobs_streamed(
     # Slugs still in first-404 cooldown count as 404s (their expiries are
     # staggered, so a run can see only part of an outage as expired); slugs
     # already confirmed retired or skipped as settled-empty/dormant are excluded from the base.
-    considered = len(slugs) - len(retired_slugs) - len(skipped_empty_slugs) - len(skipped_dormant_slugs)
+    considered = len(slugs) - len(retired_slugs) - len(skipped_empty) - len(skipped_dormant)
     not_found_total = fresh_404_count + transient_suppressed_count
     source_wide_404 = considered >= not_found_source_min_slugs and not_found_total > considered * not_found_source_ratio
     if source_wide_404 and deferred_confirmed:

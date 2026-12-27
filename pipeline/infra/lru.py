@@ -47,3 +47,6 @@ class LRUDict[KT, VT]:
 
     def values(self):
         return self._data.values()
+
+    def clear(self) -> None:
+        self._data.clear()

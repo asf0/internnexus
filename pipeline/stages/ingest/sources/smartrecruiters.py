@@ -19,27 +19,21 @@ of the unchanged postings in full, whatever the run schedule.
 
 from __future__ import annotations
 
-import logging
 import re
-import zlib
-from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Any, ClassVar, Literal
-from urllib.parse import quote
 
 from internnexus_core.text import strip_control_chars
 
 from pipeline.domain import JobSchema
-from pipeline.stages.ingest.sources.client_base import DetailResults, ListedJobs, PipelineATSClient
+from pipeline.stages.ingest.sources.client_base import DetailHydratingATSClient
 from pipeline.stages.ingest.sources.utils import (
     join_location,
     parse_iso_datetime,
     parse_work_mode,
     resolve_job_type,
 )
-
-logger = logging.getLogger(__name__)
 
 PAGE_LIMIT = 100
 #: Guard against a listing whose offset never advances. Hitting it raises
@@ -81,93 +75,23 @@ class SmartRecruitersListingTooLarge(RuntimeError):
     pass
 
 
-class SmartRecruitersClient(PipelineATSClient):
+class SmartRecruitersClient(DetailHydratingATSClient):
     settings_attr: ClassVar[str] = "smartrecruiters_api_url"
-    detail_concurrency: ClassVar[int] = 8
-
-    def __init__(self, timeout_seconds: float = 20.0) -> None:
-        super().__init__(timeout_seconds)
-        self._known: Set[int] = frozenset()
-        self._refresh_days = 0
-        self._today = date.today()
-
-    def set_known_postings(self, signatures: Set[int], *, refresh_days: int, today: date | None = None) -> None:
-        """Skip detail requests for listed postings matching ``signatures`` (see :func:`posting_signature`).
-
-        A run still fetches about one in every ``refresh_days`` of them in
-        full. ``refresh_days`` of 1 or less fetches every posting.
-        ``signatures`` is kept, not copied (it can hold ~400,000 entries), and
-        is only read, from the fetch threads.
-        """
-        self._known = signatures if refresh_days > 1 else frozenset()
-        self._refresh_days = refresh_days
-        self._today = today or date.today()
-
-    def clear_known_postings(self) -> None:
-        self._known = frozenset()
-
-    def _due_for_refresh(self, posting_id: str) -> bool:
-        """Pick about 1/``refresh_days`` of postings per run day, a different set each day.
-
-        Hashed with the date rather than a fixed rotation (``id % N == day % N``),
-        which would refresh the same postings on every run of a weekly schedule.
-        Stable within a day, so a resumed run picks the same postings.
-        """
-        key = zlib.crc32(f"{posting_id}:{self._today.toordinal()}".encode())
-        return key % self._refresh_days == 0
-
-    def _is_unchanged(self, company_slug: str, posting: dict[str, Any]) -> bool:
-        if not self._known:
-            return False
-        posting_id = str(posting["id"])
-        signature = posting_signature(
-            company_slug, posting_id, parse_iso_datetime(posting.get("releasedDate")), posting.get("name")
-        )
-        return signature in self._known and not self._due_for_refresh(posting_id)
+    source_name: ClassVar[str] = "smartrecruiters"
 
     def _jobs_url(self, company_slug: str) -> str:
         return f"{self.base_url}/{company_slug}/postings"
 
-    def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
-        postings = self._list_postings(company_slug)
-        to_fetch: list[dict[str, Any]] = []
-        unchanged: set[str] = set()
-        for posting in postings:
-            if self._is_unchanged(company_slug, posting):
-                unchanged.add(str(posting["id"]))
-            else:
-                to_fetch.append(posting)
+    def _posting_id(self, item: dict[str, Any]) -> str:
+        return str(item["id"])
 
-        def normalize(detail: dict[str, Any]) -> JobSchema | None:
-            try:
-                return self._normalize_job(company_slug, detail)
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed smartrecruiters posting for %s: %s", company_slug, exc)
-                return None
+    def _posting_signature(self, company_slug: str, posting_id: str, item: dict[str, Any]) -> int:
+        return posting_signature(
+            company_slug, posting_id, parse_iso_datetime(item.get("releasedDate")), item.get("name")
+        )
 
-        try:
-            details = self._fetch_details(
-                to_fetch,
-                lambda posting: f"{self._jobs_url(company_slug)}/{quote(str(posting['id']), safe='')}",
-                normalize=normalize,
-            )
-        except Exception:
-            if not unchanged:
-                raise
-            # Every fetched detail failed, but the board listed fine and its
-            # other postings are unchanged. Failing the board would stop it
-            # verifying (and could get it retired over one broken posting):
-            # report the failed postings instead, whose stored entries the
-            # reconciler keeps, as for any failed detail.
-            logger.warning("All %d smartrecruiters detail request(s) failed for %s", len(to_fetch), company_slug)
-            details = DetailResults()
-            details.failed = len(to_fetch)
-            details.failed_items.extend(to_fetch)
-        normalized = [job for _, job in details]
-        failed = frozenset(str(posting["id"]) for posting in details.failed_items)
-        if not unchanged and not failed:
-            return normalized
-        return ListedJobs(normalized, unchanged_posting_ids=frozenset(unchanged), failed_posting_ids=failed)
+    def _normalize_detail(self, company_slug: str, _item: dict[str, Any], detail: dict[str, Any]) -> JobSchema:
+        return self._normalize_job(company_slug, detail)
 
     def _list_postings(self, company_slug: str) -> list[dict[str, Any]]:
         url = self._jobs_url(company_slug)

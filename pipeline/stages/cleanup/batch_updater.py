@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pipeline.stages.cleanup.exporter import _process_test_mode_chunked
 from pipeline.stages.cleanup.loop import CleanupRecord, run_cleanup_loop
 from pipeline.stages.cleanup.normalizer import _normalize_existing_states
-from pipeline.stages.cleanup.location_parser import _parse_location_only
 from pipeline.repositories import LocationUpdate
 from pipeline.repositories.filter_fields_fill import fill_filter_fields
 from pipeline.infra.db import AsyncSessionLocal
@@ -31,7 +29,6 @@ async def _apply_batch_updates(repo: SQLAlchemyJobRepository, updates: list[dict
             city=update["city"],
             state=update["state"],
             country=update["country"],
-            is_remote=False,
             expected_location=update.get("location"),
         )
         for update in updates
@@ -44,30 +41,13 @@ async def _process_production_mode_chunked(
     since,
     process_all,
     limit: int | None,
-    parse_concurrency: int = 12,
     chunk_size: int = 5000,
     location_cache_max_size: int = 10_000,
-    warm_batch: int = 500,
 ) -> int:
     repo = SQLAlchemyJobRepository(session)
     location_cache: LRUDict[str, dict] = LRUDict(max_size=location_cache_max_size)
 
     logger.info("Building unique location cache and applying changes...")
-
-    async def _warm(locations: list[str]) -> None:
-        if not locations:
-            return
-        semaphore = asyncio.Semaphore(max(1, parse_concurrency))
-
-        async def _parse_one(location: str) -> tuple[str, dict]:
-            async with semaphore:
-                return location, _parse_location_only(location)
-
-        for i in range(0, len(locations), warm_batch):
-            batch = locations[i : i + warm_batch]
-            parsed_pairs = await asyncio.gather(*[_parse_one(loc) for loc in batch])
-            for loc, parsed in parsed_pairs:
-                location_cache[loc] = parsed
 
     async def emit(records: list[CleanupRecord]) -> int:
         changed = [r for r in records if r.changed]
@@ -92,7 +72,6 @@ async def _process_production_mode_chunked(
         chunk_size=chunk_size,
         location_cache=location_cache,
         emit=emit,
-        prepare_unknown=_warm,
         after_batch=session.expunge_all,
         limit=limit,
     )
@@ -107,10 +86,8 @@ async def cleanup_locations(
     process_all: bool = False,
     test_mode: bool = False,
     limit: int | None = None,
-    parse_concurrency: int = 12,
     chunk_size: int = 5000,
     location_cache_max_size: int = 10_000,
-    warm_batch: int = 500,
     normalize_since: datetime | None = None,
 ) -> int:
     logger.info("=" * 60)
@@ -161,10 +138,8 @@ async def cleanup_locations(
             since,
             process_all,
             limit,
-            parse_concurrency=parse_concurrency,
             chunk_size=chunk_size,
             location_cache_max_size=location_cache_max_size,
-            warm_batch=warm_batch,
         )
     finally:
         if should_close_session:

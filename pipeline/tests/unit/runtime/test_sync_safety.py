@@ -207,7 +207,7 @@ def _finalize_runner(assessment: SyncSafetyAssessment, calls: list[str]) -> Pipe
     async def cleanup(_sync_id, session=None):
         calls.append("cleanup_sightings")
 
-    async def mark_stale(_state, _sync_id):
+    async def mark_stale(_sync_id):
         calls.append("global_mark_stale")
         return 0
 

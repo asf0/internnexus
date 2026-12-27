@@ -41,7 +41,6 @@ sync:
     bootstrap_min_board_coverage: 0.8
 
 cleanup:
-    parse_concurrency: 12
     chunk_size: 5000
 
 embeddings:

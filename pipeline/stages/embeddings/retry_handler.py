@@ -64,27 +64,22 @@ def _retry_delay(
 async def _process_retry_queue(
     retry_queue: list[tuple[UUID, str, str, int]],
     embedder: EmbeddingService,
-    db: AsyncSession,
     semaphore: asyncio.Semaphore,
     batch_size: int,
-    parallel_batches: int = 2,
     sleep: Callable[[float], Awaitable[None]] | None = None,
     random_value: Callable[[], float] | None = None,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]]]:
-    """Process all retry attempts for failed jobs.
+    """Process all retry attempts for failed jobs sequentially.
 
     Args:
-        retry_queue: List of (job_id, error, retry_attempt) tuples
-        embedder: Embedding service instance
-        db: Database session for fetching jobs
-        semaphore: Semaphore for concurrency control
-        batch_size: Number of jobs per batch
-        parallel_batches: Reserved for retry parallelism tuning
+        retry_queue: List of ``RetryItem(job_id, error_type, message, attempt)`` tuples.
+        embedder: Embedding service instance.
+        semaphore: Semaphore for concurrency control.
+        batch_size: Number of jobs per batch.
 
     Returns:
-        Tuple of (success_count, error_count, skipped_count, remaining_queue)
+        Tuple of (success_count, error_count, skipped_count, remaining_queue).
     """
-    del db, parallel_batches
     total_success, total_errors, total_skipped = 0, 0, 0
     permanent_failed_ids: set[UUID] = set()
 

@@ -124,10 +124,10 @@ class SQLAlchemyJobRepository:
         self,
         updates: list[LocationUpdate],
     ) -> int:
-        """Batch update job locations using SQLAlchemy 2.0 bulk update.
+        """Batch update job locations using SQLAlchemy 2.0 executemany UPDATEs.
 
-        Uses bulk_update_mappings for optimal performance - reduces many individual
-        UPDATE statements to a single bulk operation.
+        Splits updates into unguarded and ``expected_location``-guarded batches
+        and executes at most one bulk ``update()`` statement per group.
 
         Args:
             updates: List of location updates to apply

@@ -822,11 +822,11 @@
     {
       "input": "Turkiye",
       "expected": {
-        "full": "Turkiye, Turkey",
-        "city": "Turkiye",
+        "full": "Turkey",
+        "city": null,
         "state": null,
         "country": "Turkey",
-        "all_cities": "Turkiye",
+        "all_cities": null,
         "is_remote": false,
         "is_multi_location": false
       }
@@ -1302,11 +1302,11 @@
     {
       "input": "Türkiye",
       "expected": {
-        "full": "Türkiye, Turkey",
-        "city": "Türkiye",
+        "full": "Turkey",
+        "city": null,
         "state": null,
         "country": "Turkey",
-        "all_cities": "Türkiye",
+        "all_cities": null,
         "is_remote": false,
         "is_multi_location": false
       }

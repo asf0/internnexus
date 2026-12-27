@@ -10,20 +10,17 @@ slug cooldown handles.
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timezone
 from typing import Any, ClassVar
 
 from pipeline.domain import JobSchema
-from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
+from pipeline.stages.ingest.sources.client_base import PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
     detect_work_mode_from_text,
     join_location,
     parse_iso_datetime,
     resolve_job_type,
 )
-
-logger = logging.getLogger(__name__)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -33,6 +30,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 class WorkableClient(PipelineATSClient):
     settings_attr: ClassVar[str] = "workable_api_url"
+    source_name: ClassVar[str] = "workable"
 
     def _jobs_url(self, company_slug: str) -> str:
         return f"{self.base_url}/{company_slug}"
@@ -40,29 +38,14 @@ class WorkableClient(PipelineATSClient):
     def _request_params(self) -> dict[str, str]:
         return {"details": "true"}
 
-    def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
-        unchanged, payload, etag, body_sha256 = self._fetch_board_payload(
-            company_slug,
-            self._jobs_url(company_slug),
-            params=self._request_params(),
-        )
-        if unchanged is not None:
-            return unchanged
+    def _normalize_payload(self, company_slug: str, payload: Any) -> list[JobSchema]:
         if not isinstance(payload, dict):
-            return FetchedJobs([], etag=etag, body_sha256=body_sha256) if body_sha256 is not None else []
+            return []
         company = (payload.get("name") or "").strip() or company_slug
         by_url: dict[str, list[JobSchema]] = {}
-        for job in payload.get("jobs") or []:
-            try:
-                normalized = self._normalize_job(company, job)
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed workable posting for %s: %s", company_slug, exc)
-                continue
+        for normalized in self._normalize_jobs(company, payload.get("jobs") or []):
             by_url.setdefault(normalized.apply_url, []).append(normalized)
-        merged = [self._merge_locations(entries) for entries in by_url.values()]
-        if body_sha256 is not None:
-            return FetchedJobs(merged, etag=etag, body_sha256=body_sha256)
-        return merged
+        return [self._merge_locations(entries) for entries in by_url.values()]
 
     @staticmethod
     def _merge_locations(entries: list[JobSchema]) -> JobSchema:

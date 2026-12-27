@@ -58,7 +58,6 @@ class TestStaleCountAndLocationGuards:
                     city="Denver",
                     state="CO",
                     country="US",
-                    is_remote=False,
                     expected_location="Denver, CO",
                 )
             ]

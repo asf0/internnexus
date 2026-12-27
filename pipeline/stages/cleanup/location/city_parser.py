@@ -7,7 +7,6 @@ import re
 from pipeline.stages.cleanup.location._patterns import (
     _CITY_SUFFIX_PATTERN,
     _FAKE_CITY_PATTERNS,
-    _FAKE_CITY_PREFIX_PATTERN,
     _STREET_NUMBER_PATTERN,
     _STREET_TYPE_PATTERN,
     _SUITE_PATTERN,
@@ -43,10 +42,6 @@ def is_fake_city(city: str) -> bool:
     for pattern in _FAKE_CITY_PATTERNS:
         if pattern.search(city_lower):
             return True
-
-    # Check for patterns like "Suite 1", "Remote Us"
-    if _FAKE_CITY_PREFIX_PATTERN.match(city_lower):
-        return True
 
     return False
 

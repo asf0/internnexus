@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any, ClassVar, Literal
 
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
 from pipeline.stages.ingest.sources.utils import join_location, parse_iso_datetime, parse_work_mode, resolve_job_type
 from pipeline.domain import JobSchema
-
-logger = logging.getLogger(__name__)
 
 # Known Ashby company slugs (same as v1)
 ASHBY_KNOWN_SLUGS = [
@@ -35,6 +32,7 @@ class AshbyClient(PipelineATSClient):
     """Enhanced Ashby client that extracts all available fields."""
 
     settings_attr: ClassVar[str] = "ashby_api_url"
+    source_name: ClassVar[str] = "ashby"
 
     def _jobs_url(self, company_slug: str) -> str:
         return f"{self.base_url}/{company_slug}"
@@ -44,21 +42,6 @@ class AshbyClient(PipelineATSClient):
 
     def _extract_jobs(self, payload: Any) -> list[dict[str, Any]]:
         return payload.get("jobs", [])
-
-    def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:
-        """Normalize Ashby jobs to JobSchema objects with all fields."""
-        normalized: list[JobSchema] = []
-
-        for job in jobs:
-            try:
-                normalized_job = self._normalize_job(company_slug, job)
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed ashby posting for %s: %s", company_slug, exc)
-                continue
-            if normalized_job is not None:
-                normalized.append(normalized_job)
-
-        return normalized
 
     def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema | None:
         title = (job.get("title") or "").strip()

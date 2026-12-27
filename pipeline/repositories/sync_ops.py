@@ -1,14 +1,10 @@
-"""Shared batched sync operations for the job sync model.
+"""Batched stale-job deactivation and advisory lock key for the sightings sync path.
 
-These helpers implement the mass UPDATE/DELETE operations used by the sync
-lifecycle (ingest -> mark_stale -> delete_inactive / reactivate). They use
-CTE-based batched locking with ``ORDER BY id ... FOR UPDATE SKIP LOCKED`` to
-ensure deterministic lock ordering, prevent deadlocks, and limit the WAL/lock
-footprint of each operation.
-
-All three operations are single-source-of-truth: both ``pipeline/ingest/core.py``
-and ``pipeline/repositories/sqlalchemy_repo.py`` delegate here instead of
-duplicating SQL.
+Provides ``JOB_SYNC_LOCK_KEY`` (used by ``pipeline.runtime.sync_lock``) and
+``batched_mark_stale_jobs_inactive`` (called by ``StepsMixin.step_mark_stale_jobs``
+on the legacy sightings sync path). Deactivation uses CTE-based batched locking
+with ``ORDER BY id ... FOR UPDATE SKIP LOCKED`` to ensure deterministic lock
+ordering, prevent deadlocks, and bound each batch's WAL/lock footprint.
 """
 
 from __future__ import annotations
@@ -50,19 +46,17 @@ _MARK_STALE_SQL = """
 """
 
 
-async def _batched_sync_op(
+async def batched_mark_stale_jobs_inactive(
     session: AsyncSession,
-    sql: str,
+    sync_id: UUID,
     *,
-    params: dict | None = None,
     commit: bool = True,
     batch_size: int = SYNC_BATCH_SIZE,
     max_attempts: int | None = None,
     base_delay: float | None = None,
     max_delay: float | None = None,
-    invalidate_cache: bool = False,
 ) -> int:
-    """Run a batched CTE sync operation with retry.
+    """Mark active non-manual jobs that were not seen this run as inactive.
 
     Iterates in id-ordered batches of *batch_size*, committing per batch (when
     *commit* is True) to limit the lock-holding window. Each batch attempt is
@@ -70,29 +64,26 @@ async def _batched_sync_op(
 
     Args:
         session: SQLAlchemy async session.
-        sql: CTE batch SQL template with a ``:n`` parameter for the batch size.
-        params: Optional additional parameters passed to every batch execution.
+        sync_id: Synchronization run whose sightings define active jobs.
         commit: Whether to commit after each batch.
         batch_size: Number of rows per batch.
 
     Returns:
-        Total number of rows affected across all batches.
+        Number of jobs marked inactive.
     """
-    params = params or {}
     total = 0
     while True:
         changed_ids: list[UUID] = []
 
         async def _batch() -> int:
             result = await session.execute(
-                text(sql),
-                {"n": batch_size, **params},
+                text(_MARK_STALE_SQL),
+                {"n": batch_size, "sync_id": sync_id},
             )
             rows = result.fetchall()
             if commit:
                 await session.commit()
-            if invalidate_cache:
-                changed_ids.extend(job_id for row in rows if isinstance((job_id := getattr(row, "id", None)), UUID))
+            changed_ids.extend(job_id for row in rows if isinstance((job_id := getattr(row, "id", None)), UUID))
             return len(rows)
 
         n = await with_db_retry(
@@ -110,43 +101,6 @@ async def _batched_sync_op(
         # makes no progress (rows perpetually locked) is an empty batch.
         if n == 0:
             break
-    return total
-
-
-async def batched_mark_stale_jobs_inactive(
-    session: AsyncSession,
-    sync_id: UUID,
-    *,
-    commit: bool = True,
-    batch_size: int = SYNC_BATCH_SIZE,
-    max_attempts: int | None = None,
-    base_delay: float | None = None,
-    max_delay: float | None = None,
-) -> int:
-    """Mark active non-manual jobs that were not seen this run as inactive.
-
-    Uses absence from the run-scoped sightings table to identify stale jobs.
-
-    Args:
-        session: SQLAlchemy async session.
-        sync_id: Synchronization run whose sightings define active jobs.
-        commit: Whether to commit after each batch.
-        batch_size: Number of rows per batch.
-
-    Returns:
-        Number of jobs marked inactive.
-    """
-    total = await _batched_sync_op(
-        session,
-        _MARK_STALE_SQL,
-        params={"sync_id": sync_id},
-        commit=commit,
-        batch_size=batch_size,
-        max_attempts=max_attempts,
-        base_delay=base_delay,
-        max_delay=max_delay,
-        invalidate_cache=True,
-    )
     if total:
         logger.info("Marked %d jobs absent from sync %s as inactive", total, sync_id)
     return total

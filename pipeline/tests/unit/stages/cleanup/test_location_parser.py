@@ -1,10 +1,9 @@
 """Unit tests for pipeline/stages/cleanup/location_parser.py."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from pipeline.stages.cleanup.location.cache import ParsedLocation
 from pipeline.stages.cleanup.location_parser import (
     _is_plain_remote,
     _parse_location_only,
@@ -15,10 +14,7 @@ _CACHE_TARGET = "pipeline.stages.cleanup.location_parser.get_location_cache"
 
 @pytest.fixture
 def mock_cache():
-    cache = MagicMock()
-    cache.get = MagicMock(return_value=None)
-    cache.set = MagicMock(return_value=None)
-    return cache
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -92,24 +88,21 @@ def test_parse_location_only(raw, city, state, country, mock_cache):
 
 
 def test_parse_returns_cached_result_without_rewriting(mock_cache):
-    mock_cache.get = MagicMock(
-        return_value=ParsedLocation(city="Cached City", state="Cached State", country="Cached Country")
-    )
+    mock_cache["Any Location"] = {"city": "Cached City", "state": "Cached State", "country": "Cached Country"}
 
     with patch(_CACHE_TARGET, return_value=mock_cache):
         result = _parse_location_only("Any Location")
 
-    assert result["city"] == "Cached City"
-    assert result["state"] == "Cached State"
-    assert result["country"] == "Cached Country"
-    mock_cache.set.assert_not_called()
+    assert result == {"city": "Cached City", "state": "Cached State", "country": "Cached Country"}
+    assert result is not mock_cache["Any Location"]
 
 
 def test_parse_caches_result(mock_cache):
     with patch(_CACHE_TARGET, return_value=mock_cache):
         _parse_location_only("Seattle, WA")
 
-    mock_cache.set.assert_called_once_with(
-        "Seattle, WA",
-        ParsedLocation(city="Seattle", state="Washington", country="United States", is_remote=False),
-    )
+    assert mock_cache["Seattle, WA"] == {
+        "city": "Seattle",
+        "state": "Washington",
+        "country": "United States",
+    }

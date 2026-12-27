@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import logging
 from typing import Any, ClassVar
 
 from internnexus_core.text import _strip_tags
@@ -16,13 +15,12 @@ from pipeline.stages.ingest.sources.utils import (
 )
 from pipeline.domain import JobSchema
 
-logger = logging.getLogger(__name__)
-
 
 class GreenhouseClient(PipelineATSClient):
     """Enhanced Greenhouse client that extracts all available fields."""
 
     settings_attr: ClassVar[str] = "greenhouse_api_url"
+    source_name: ClassVar[str] = "greenhouse"
 
     METADATA_DESCRIPTION_FIELDS = [
         "In short",
@@ -73,18 +71,6 @@ class GreenhouseClient(PipelineATSClient):
             return True
         text = html.unescape(_strip_tags(html.unescape(content))).strip()
         return len(text) < 10
-
-    def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:
-        """Normalize Greenhouse jobs, skipping (not failing the board on) malformed postings."""
-        normalized: list[JobSchema] = []
-
-        for job in jobs:
-            try:
-                normalized.append(self._normalize_job(company_slug, job))
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed greenhouse posting for %s: %s", company_slug, exc)
-
-        return normalized
 
     def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema:
         # Extract location (raw, no parsing)

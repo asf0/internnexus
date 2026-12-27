@@ -70,9 +70,6 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch, make_ingest_
         yield
         calls.append("lock_exit")
 
-    async def _cleanup_resources(_label):
-        return None
-
     runner = PipelineRunner(
         dry_run=True,
         sync_lock_factory=_no_lock,
@@ -105,7 +102,7 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch, make_ingest_
     runner.step_classify = _classify
     runner.step_embed = _embed
     monkeypatch.setattr(runner_module, "job_sync_lock", _no_lock)
-    monkeypatch.setattr(runner_module, "cleanup_step_resources", _cleanup_resources)
+    monkeypatch.setattr(runner_module, "trim_process_memory", lambda: None)
 
     result = await runner.run()
 

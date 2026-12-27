@@ -47,7 +47,6 @@ _FAKE_CITY_PATTERNS = [
         "europe",
     ]
 ]
-_FAKE_CITY_PREFIX_PATTERN = re.compile(r"^(remote|zone|region)\s+\w+", re.IGNORECASE)
 
 # Region code patterns (to strip from country)
 _REGION_CODE_PATTERN = re.compile(r",?\s*(EMEA|AMER|APAC|LATAM)\s*$", re.IGNORECASE)

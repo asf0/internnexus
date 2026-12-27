@@ -40,16 +40,6 @@ def trim_process_memory() -> None:
             pass
 
 
-async def cleanup_step_resources(label: str = "") -> None:
-    """Release per-step memory without disposing DB engines.
-
-    The classifier singleton is reset by ``step_classify``'s own ``finally``;
-    this only returns freed heap pages to the OS between steps.
-    """
-    logger.debug("Cleaning up step resources%s", f" for {label}" if label else "")
-    trim_process_memory()
-
-
 async def cleanup_resources() -> None:
     """Clean up global resources to free memory between pipeline runs."""
     logger.debug("Cleaning up resources...")
@@ -169,14 +159,14 @@ async def run_selected_step(runner, args) -> None:
         try:
             await runner.step_classify(None, limit=args.limit)
         finally:
-            await cleanup_step_resources("classify")
+            trim_process_memory()
         _raise_if_skipped(runner, "classify")
     elif args.step == "embed":
         _forget_skip(runner, "embed")
         try:
             await runner.step_embed(None)
         finally:
-            await cleanup_step_resources("embed")
+            trim_process_memory()
         _raise_if_skipped(runner, "embed")
 
 

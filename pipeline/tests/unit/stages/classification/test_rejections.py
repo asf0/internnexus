@@ -9,12 +9,10 @@ import pytest
 
 from pipeline.stages.classification import JobClassifier
 from pipeline.stages.classification.mapping import _log_unmapped_category
-from pipeline.stages.classification.classifier import (
-    _get_rejection_log_path,
-    _rotate_rejection_logs,
-)
 from pipeline.stages.classification.rejections import (
     _append_rejection_events,
+    _get_rejection_log_path,
+    _rejection_logger,
     _write_unmapped_categories,
 )
 
@@ -107,7 +105,7 @@ def test_rejection_log_rotation_deletes_old_files(tmp_path, monkeypatch):
     old_log = tmp_path / f"classification_rejections_{old_date}.jsonl"
     old_log.write_text("{}")
 
-    _rotate_rejection_logs()
+    _rejection_logger.rotate(force=True)
 
     assert not old_log.exists()
 
@@ -118,7 +116,7 @@ def test_rejection_log_rotation_keeps_recent_files(tmp_path, monkeypatch):
     recent_log = tmp_path / f"classification_rejections_{recent_date}.jsonl"
     recent_log.write_text("{}")
 
-    _rotate_rejection_logs()
+    _rejection_logger.rotate(force=True)
 
     assert recent_log.exists()
 
@@ -169,7 +167,7 @@ def test_log_unmapped_category_is_resilient_to_permission_errors(tmp_path, monke
     with caplog.at_level("WARNING"):
         _log_unmapped_category("unmapped_category")
 
-    assert "Failed to write unmapped category" in caplog.text
+    assert "Failed to write unmapped categories" in caplog.text
     assert "Permission denied" in caplog.text
 
 

@@ -1,66 +1,11 @@
-"""Unit tests for pipeline/location/cache.py."""
+"""Unit tests for pipeline/stages/cleanup/location/cache.py."""
 
-import hashlib
-
-from pipeline.stages.cleanup.location.cache import LocationCache, ParsedLocation, close_location_cache, get_location_cache
-
-
-class TestParsedLocation:
-    def test_roundtrip_json(self):
-        original = ParsedLocation(city="Tokyo", state=None, country="Japan", is_remote=False)
-        restored = ParsedLocation.model_validate_json(original.model_dump_json())
-
-        assert restored == original
-
-    def test_default_is_remote(self):
-        location = ParsedLocation(city="Paris", state=None, country="France")
-        assert location.is_remote is False
-
-
-class TestLocationCacheKeyGeneration:
-    def test_key_generation_format(self):
-        cache = LocationCache()
-        location = "Test Location"
-        key = cache._key(location)
-
-        assert key.startswith("location:v1:")
-        assert key == f"location:v1:{hashlib.md5(location.encode()).hexdigest()[:16]}"
-
-
-class TestLocationCacheInMemory:
-    def test_get_returns_none_when_missing(self):
-        cache = LocationCache()
-
-        assert cache.get("Missing") is None
-
-    def test_set_and_get_round_trip(self):
-        cache = LocationCache()
-        location = ParsedLocation(city="New York", state="New York", country="United States")
-
-        cache.set("New York, NY", location)
-        cached = cache.get("New York, NY")
-
-        assert cached == location
-
-    def test_expired_entries_are_evicted(self, monkeypatch):
-        cache = LocationCache()
-        location = ParsedLocation(city="Berlin", state=None, country="Germany")
-        current_time = 100.0
-
-        monkeypatch.setattr("pipeline.stages.cleanup.location.cache.time.monotonic", lambda: current_time)
-        cache.set("Berlin", location)
-
-        current_time += cache.TTL_SECONDS + 1
-        assert cache.get("Berlin") is None
-
-    def test_close_clears_entries(self):
-        cache = LocationCache()
-        location = ParsedLocation(city="London", state=None, country="United Kingdom")
-
-        cache.set("London", location)
-        cache.close()
-
-        assert cache.get("London") is None
+from pipeline.infra.lru import LRUDict
+from pipeline.stages.cleanup.location.cache import (
+    DEFAULT_LOCATION_CACHE_MAX_SIZE,
+    close_location_cache,
+    get_location_cache,
+)
 
 
 class TestGlobalCacheFunctions:
@@ -69,18 +14,19 @@ class TestGlobalCacheFunctions:
 
         cache_module._location_cache = None
 
-    def test_get_location_cache_creates_singleton(self):
+    def test_get_location_cache_creates_bounded_lru_singleton(self):
         cache1 = get_location_cache()
         cache2 = get_location_cache()
 
         assert cache1 is cache2
+        assert isinstance(cache1, LRUDict)
+        assert cache1.max_size == DEFAULT_LOCATION_CACHE_MAX_SIZE
 
-    def test_close_location_cache_resets_singleton(self):
+    def test_close_location_cache_resets_and_clears_singleton(self):
         import pipeline.stages.cleanup.location.cache as cache_module
 
         cache = get_location_cache()
-        assert cache is not None
-        cache.set("London", ParsedLocation(city="London", state=None, country="United Kingdom"))
+        cache["London"] = {"city": "London", "state": None, "country": "United Kingdom"}
 
         close_location_cache()
 

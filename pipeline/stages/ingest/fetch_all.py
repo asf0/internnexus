@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,10 +25,6 @@ from pipeline.repositories.board_snapshots import (
     load_settled_board_hashes,
     load_settled_dormant_boards,
     load_settled_empty_boards,
-)
-from pipeline.repositories.sync_ops import (
-    SYNC_BATCH_SIZE,
-    batched_mark_stale_jobs_inactive,
 )
 from pipeline.stages.ingest.board_processing import IngestTotals, process_ingest_board
 from pipeline.stages.ingest.response_cache import (
@@ -109,10 +105,17 @@ async def _pump(source_name: str, stream: AsyncGenerator[BoardFetchResult, None]
     await queue.put(_SourceDone(source_name))
 
 
-async def _skip_unchanged_smartrecruiters_postings(
-    db: AsyncSession, client: SmartRecruitersClient, *, refresh_days: int
+async def _skip_unchanged_postings(
+    db: AsyncSession,
+    client: SmartRecruitersClient | RipplingClient,
+    *,
+    source: str,
+    label: str,
+    refresh_days: int,
+    parse_posting_id: Callable[[str], str | None],
+    build_signature: Callable[[str, str, datetime | None, str | None], int],
 ) -> None:
-    """Give the client the stored postings it need not fetch again (see ``smartrecruiters``).
+    """Give a detail-hydrating client the stored postings it need not fetch again.
 
     Best-effort: if the stored postings can't be read, every posting is fetched.
     """
@@ -120,44 +123,20 @@ async def _skip_unchanged_smartrecruiters_postings(
         return
     signatures: set[int] = set()
     try:
-        async for slug, apply_url, posted_at, title in iter_settled_member_jobs(db, "smartrecruiters"):
-            posting_id = posting_id_from_apply_url(apply_url)
+        async for slug, apply_url, posted_at, title in iter_settled_member_jobs(db, source):
+            posting_id = parse_posting_id(apply_url)
             if posting_id is not None:
-                signatures.add(posting_signature(slug, posting_id, posted_at, title))
+                signatures.add(build_signature(slug, posting_id, posted_at, title))
         # End the read transaction instead of holding it open through the fetch.
         await db.commit()
     except Exception:  # noqa: BLE001  # an optimization must not fail ingest
-        logger.exception("SmartRecruiters: could not load stored postings; fetching every posting in full")
+        logger.exception("%s: could not load stored postings; fetching every posting in full", label)
         await db.rollback()
         return
     client.set_known_postings(signatures, refresh_days=refresh_days)
     logger.info(
-        "SmartRecruiters: %d stored posting(s) are fetched again only if changed or due for their %d-day refresh",
-        len(signatures),
-        refresh_days,
-    )
-
-
-async def _skip_unchanged_rippling_postings(
-    db: AsyncSession, client: RipplingClient, *, refresh_days: int
-) -> None:
-    """Give the Rippling client the stored postings it need not hydrate again."""
-    if refresh_days <= 1:
-        return
-    signatures: set[int] = set()
-    try:
-        async for slug, apply_url, _posted_at, title in iter_settled_member_jobs(db, "rippling"):
-            posting_id = rippling_posting_id_from_apply_url(apply_url)
-            if posting_id is not None:
-                signatures.add(rippling_posting_signature(slug, posting_id, title))
-        await db.commit()
-    except Exception:  # noqa: BLE001  # an optimization must not fail ingest
-        logger.exception("Rippling: could not load stored postings; fetching every posting in full")
-        await db.rollback()
-        return
-    client.set_known_postings(signatures, refresh_days=refresh_days)
-    logger.info(
-        "Rippling: %d stored posting(s) are fetched again only if changed or due for their %d-day refresh",
+        "%s: %d stored posting(s) are fetched again only if changed or due for their %d-day refresh",
+        label,
         len(signatures),
         refresh_days,
     )
@@ -180,8 +159,7 @@ async def _prepare_response_cache(
             verified = filter_verified_cache(raw_cache, settled_hashes)
         except Exception:  # noqa: BLE001  # cache is an optimization; never fail ingest
             logger.exception("Could not load settled board hashes; starting with an empty response cache")
-            if hasattr(db, "rollback"):
-                await db.rollback()
+            await db.rollback()
 
     armed = sum(len(entries) for entries in verified.values())
     for source_key, client in clients.items():
@@ -208,8 +186,7 @@ async def _load_settled_empty_boards_by_source(
         await db.commit()
     except Exception:  # noqa: BLE001  # optimization must never fail ingest
         logger.exception("Could not load settled empty boards; fetching all empty boards")
-        if hasattr(db, "rollback"):
-            await db.rollback()
+        await db.rollback()
         return {}
     grouped: dict[str, dict[str, datetime | None]] = {}
     for (source_key, slug), last_verified_at in rows.items():
@@ -237,8 +214,7 @@ async def _load_settled_dormant_boards_by_source(
         await db.commit()
     except Exception:  # noqa: BLE001  # optimization must never fail ingest
         logger.exception("Could not load settled dormant boards; fetching all non-empty boards")
-        if hasattr(db, "rollback"):
-            await db.rollback()
+        await db.rollback()
         return {}
     grouped: dict[str, dict[str, tuple[int, datetime | None]]] = {}
     for (source_key, slug), info in rows.items():
@@ -342,12 +318,26 @@ async def fetch_and_ingest_streamed(
         # sights) only fetched jobs, and its global mark-stale would deactivate
         # skipped postings.
         if smartrecruiters_slugs and not bootstrap:
-            await _skip_unchanged_smartrecruiters_postings(
-                db, smartrecruiters_client, refresh_days=ingest_config.smartrecruiters_refresh_days
+            await _skip_unchanged_postings(
+                db,
+                smartrecruiters_client,
+                source="smartrecruiters",
+                label="SmartRecruiters",
+                refresh_days=ingest_config.smartrecruiters_refresh_days,
+                parse_posting_id=posting_id_from_apply_url,
+                build_signature=posting_signature,
             )
         if rippling_slugs and not bootstrap:
-            await _skip_unchanged_rippling_postings(
-                db, rippling_client, refresh_days=ingest_config.rippling_refresh_days
+            await _skip_unchanged_postings(
+                db,
+                rippling_client,
+                source="rippling",
+                label="Rippling",
+                refresh_days=ingest_config.rippling_refresh_days,
+                parse_posting_id=rippling_posting_id_from_apply_url,
+                build_signature=lambda slug, posting_id, _posted_at, title: rippling_posting_signature(
+                    slug, posting_id, title
+                ),
             )
         if not bootstrap:
             response_cache = await _prepare_response_cache(db, single_request_clients)
@@ -489,39 +479,4 @@ async def fetch_and_ingest_streamed(
         change_reasons=dict(totals.change_reasons),
         configured_sources=tuple(source for source, stats in source_stats.items() if stats.configured_slugs > 0),
         source_timings=source_timings,
-    )
-
-
-async def mark_stale_jobs_inactive(
-    session: AsyncSession,
-    sync_id: UUID,
-    batch_size: int | None = None,
-    max_attempts: int | None = None,
-    base_delay: float | None = None,
-    max_delay: float | None = None,
-) -> int:
-    """Mark active non-manual jobs that were not seen this run as inactive.
-
-    Uses the run-scoped sightings table to identify jobs not observed this run.
-
-    Args:
-        session: SQLAlchemy async session.
-        sync_id: Synchronization run whose sightings define active jobs.
-        batch_size: Number of rows per batch. Defaults to SYNC_BATCH_SIZE.
-        max_attempts: Maximum retry attempts. Defaults to 3.
-        base_delay: Base delay in seconds. Defaults to 0.5.
-        max_delay: Maximum delay in seconds. Defaults to 4.0.
-
-    Returns:
-        Number of jobs marked inactive.
-    """
-    if batch_size is None:
-        batch_size = SYNC_BATCH_SIZE
-    return await batched_mark_stale_jobs_inactive(
-        session,
-        sync_id,
-        batch_size=batch_size,
-        max_attempts=max_attempts,
-        base_delay=base_delay,
-        max_delay=max_delay,
     )

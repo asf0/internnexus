@@ -10,14 +10,13 @@ anywhere else (e.g. a custom careers domain serving HTML) is reported as a
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime
 
 import httpx
 from typing import Any, ClassVar, Literal
 
 from pipeline.domain import JobSchema
-from pipeline.stages.ingest.sources.client_base import FetchedJobs, PipelineATSClient
+from pipeline.stages.ingest.sources.client_base import PipelineATSClient, UnchangedBoard
 from pipeline.stages.ingest.sources.registry import is_valid_slug
 from pipeline.stages.ingest.sources.utils import (
     join_location,
@@ -25,8 +24,6 @@ from pipeline.stages.ingest.sources.utils import (
     parse_work_mode,
     resolve_job_type,
 )
-
-logger = logging.getLogger(__name__)
 
 #: Hops followed within recruitee.com (renamed subdomains, trailing slashes).
 MAX_REDIRECTS = 3
@@ -48,21 +45,16 @@ def _parse_recruitee_datetime(value: str | None) -> datetime | None:
 
 class RecruiteeClient(PipelineATSClient):
     settings_attr: ClassVar[str] = "recruitee_api_url"
+    source_name: ClassVar[str] = "recruitee"
 
-    def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
+    def _fetch_payload(self, company_slug: str) -> tuple[UnchangedBoard | None, Any, str | None, str | None]:
         url = self._jobs_url(company_slug)
         for _ in range(MAX_REDIRECTS + 1):
             try:
-                unchanged, payload, etag, body_sha256 = self._fetch_board_payload(company_slug, url)
+                return self._fetch_board_payload(company_slug, url)
             except httpx.HTTPStatusError as exc:
                 url = self._next_board_url(company_slug, exc)
                 continue
-            if unchanged is not None:
-                return unchanged
-            normalized = self._normalize_jobs(company_slug, self._extract_jobs(payload))
-            if body_sha256 is not None:
-                return FetchedJobs(normalized, etag=etag, body_sha256=body_sha256)
-            return normalized
         raise _gone(company_slug, f"more than {MAX_REDIRECTS} redirects", httpx.Request("GET", url))
 
     @staticmethod
@@ -84,15 +76,6 @@ class RecruiteeClient(PipelineATSClient):
 
     def _extract_jobs(self, payload: Any) -> list[dict[str, Any]]:
         return payload.get("offers", []) if isinstance(payload, dict) else []
-
-    def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:
-        normalized: list[JobSchema] = []
-        for job in jobs:
-            try:
-                normalized.append(self._normalize_job(company_slug, job))
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed recruitee posting for %s: %s", company_slug, exc)
-        return normalized
 
     def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema:
         title = (job.get("title") or "").strip()

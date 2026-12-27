@@ -5,17 +5,18 @@ from __future__ import annotations
 import re
 
 from pipeline.stages.cleanup.location._patterns import _REGION_CODE_PATTERN
-from pipeline.stages.cleanup.location.city_parser import infer_country_from_city
+from pipeline.stages.cleanup.location.city_parser import infer_country_from_city, is_country_or_state_name
 from pipeline.stages.cleanup.location.state_parser import extract_state, infer_country_from_state
 from pipeline.stages.cleanup.location.constants import (
     CANADIAN_PROVINCE_ABBREVIATIONS,
     COUNTRIES,
     COUNTRY_ABBREV_FULL_MATCH,
-    COUNTRY_ALIASES,
     COUNTRY_NAME_ALIASES,
     COUNTRY_UNITED_STATES,
     EXTRA_COUNTRIES,
+    INVALID_CITY_PATTERNS,
     ISO2_COUNTRIES,
+    STATE_CODE_PATTERN,
     US_STATE_ABBREVIATIONS,
 )
 
@@ -25,7 +26,6 @@ from pipeline.stages.cleanup.location.constants import (
 #: just because it was absent from a hand-picked pattern list.
 _COUNTRY_NAMES: dict[str, str] = {
     **{name.lower(): name for name in COUNTRIES | EXTRA_COUNTRIES},
-    **COUNTRY_ALIASES,
     **COUNTRY_NAME_ALIASES,
     # Superseded names in ``countries`` resolve to the current one.
     "czech republic": "Czechia",
@@ -83,8 +83,34 @@ def canonical_country(value: str | None, *, allow_iso2: bool = True) -> str | No
         if allow_iso2 and text.upper() in ISO2_COUNTRIES:
             return ISO2_COUNTRIES[text.upper()]
         # Two-letter aliases that are not ISO codes ("UK").
-        return _COUNTRY_NAMES.get(text.lower()) if text.lower() in COUNTRY_ALIASES else None
+        return _COUNTRY_NAMES.get(text.lower()) if text.lower() in COUNTRY_NAME_ALIASES else None
     return _COUNTRY_NAMES.get(text.lower())
+
+
+_STATE_CODE_RE = re.compile(STATE_CODE_PATTERN)
+
+
+def is_state_named_city(city: str, state: str | None, country: str | None) -> bool:
+    """Whether a city named after a state or country is a distinct city under ``state``.
+
+    "Washington, DC", "Victoria, British Columbia" and "Peru, Indiana" name a
+    city: the explicit full state name is a different place from the one the
+    city is named after. An unexpanded region code ("QLD", "US-TX") cannot
+    prove that, and "Italy, Lombardy" repeats the location's own country.
+    """
+    if not state:
+        return False
+    city_clean = city.strip()
+    if (
+        city_clean.lower() == state.lower()
+        or _STATE_CODE_RE.match(state) is not None
+        or not is_country_or_state_name(city_clean)
+    ):
+        return False
+    if any(pattern.search(city_clean) for pattern in INVALID_CITY_PATTERNS):
+        return False
+    named_country = canonical_country(city_clean, allow_iso2=False)
+    return named_country is None or named_country not in (country, infer_country_from_state(state))
 
 
 def _trailing_code_country(code: str, city: str | None) -> str | None:

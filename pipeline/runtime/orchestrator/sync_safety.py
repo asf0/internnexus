@@ -313,7 +313,7 @@ class SyncSafetyMixin(_Base):
             await self.cleanup_sync_sightings(ingest.sync_id, session=run_session)
             return 0
 
-        marked = await self.step_mark_stale_jobs(state, ingest.sync_id)
+        marked = await self.step_mark_stale_jobs(ingest.sync_id)
         await self.cleanup_sync_sightings(ingest.sync_id, session=run_session)
 
         if ingest.snapshot_bootstrap:

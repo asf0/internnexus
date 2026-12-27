@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 
 import httpx
 
+from internnexus_core.ats import retry_after_seconds
 from internnexus_core.embedding import MAX_RETRY_AFTER_SECONDS
 from pipeline.stages.classification.response_parser import (
     _extract_batch_categories,
@@ -429,14 +430,7 @@ class ClassificationClient:
         detail = exc.response.text[:500] if exc.response is not None else ""
 
         if status_code == 429:
-            retry_after = None
-            if exc.response and "retry-after" in exc.response.headers:
-                try:
-                    parsed = float(exc.response.headers["retry-after"])
-                    if math.isfinite(parsed) and parsed > 0:
-                        retry_after = parsed
-                except (ValueError, TypeError):
-                    pass
+            retry_after = retry_after_seconds(exc.response) if exc.response is not None else None
             raise RateLimitError(
                 f"{_PROVIDER} rate limited. Retry-After: {retry_after}",
                 retry_after=retry_after,

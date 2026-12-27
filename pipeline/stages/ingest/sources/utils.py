@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import re
 from typing import Literal
 
-from pipeline.domain.filter_fields import INTERN_RE, REMOTE_RE, apply_intern_title, work_mode_from_text
+from pipeline.domain.filter_fields import INTERN_RE, job_type_from_title, work_mode_from_text
 
 
 def parse_iso_datetime(value: str | None) -> datetime | None:
@@ -37,24 +36,15 @@ def parse_job_type(value: str | None) -> Literal["internship", "full_time", "par
         return "part_time"
     if "full" in value_lower and "time" in value_lower:
         return "full_time"
-    if value_lower in ("full-time", "fulltime", "permanent"):
+    if value_lower == "permanent":
         return "full_time"
-    if value_lower in ("part-time", "parttime"):
-        return "part_time"
     return None
 
 
 def parse_work_mode(value: str | None) -> Literal["remote", "hybrid", "on_site"] | None:
     if not value:
         return None
-    value_lower = value.lower().strip()
-    if REMOTE_RE.search(value_lower):
-        return "remote"
-    if "hybrid" in value_lower:
-        return "hybrid"
-    if any(p in value_lower for p in ["on-site", "onsite", "in-office", "inoffice"]):
-        return "on_site"
-    return None
+    return work_mode_from_text(value, "", None)
 
 
 def detect_job_type_from_title(
@@ -62,12 +52,7 @@ def detect_job_type_from_title(
 ) -> Literal["internship", "full_time", "part_time"] | None:
     if not title:
         return None
-    title_lower = title.lower()
-    if INTERN_RE.search(title_lower):
-        return "internship"
-    if re.search(r"part[\s-]?time", title_lower):
-        return "part_time"
-    return None
+    return job_type_from_title(title, None)
 
 
 def resolve_job_type(
@@ -78,7 +63,7 @@ def resolve_job_type(
     ``apply_intern_title`` weighs the two when the title says "intern".
     Otherwise the field decides, then the rest of the title.
     """
-    return apply_intern_title(title, parse_job_type(employment)) or detect_job_type_from_title(title)
+    return job_type_from_title(title, parse_job_type(employment))
 
 
 def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "hybrid", "on_site"] | None:

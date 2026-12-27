@@ -9,7 +9,11 @@ from uuid import uuid4
 import pytest
 
 from pipeline.stages.ingest import fetch_all
-from pipeline.stages.ingest.sources.smartrecruiters import SmartRecruitersClient, posting_signature
+from pipeline.stages.ingest.sources.smartrecruiters import (
+    SmartRecruitersClient,
+    posting_id_from_apply_url,
+    posting_signature,
+)
 
 RELEASED = datetime(2026, 5, 16, 22, 8, 22, tzinfo=timezone.utc)
 
@@ -35,7 +39,15 @@ async def test_stored_postings_become_known_signatures(monkeypatch) -> None:
     monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
     session = _Session()
     with SmartRecruitersClient() as client:
-        await fetch_all._skip_unchanged_smartrecruiters_postings(session, client, refresh_days=7)  # type: ignore[arg-type]
+        await fetch_all._skip_unchanged_postings(  # type: ignore[arg-type]
+            session,
+            client,
+            source="smartrecruiters",
+            label="SmartRecruiters",
+            refresh_days=7,
+            parse_posting_id=posting_id_from_apply_url,
+            build_signature=posting_signature,
+        )
         assert client._known == {posting_signature("Acme", "11", RELEASED, "Intern")}
     assert session.calls == ["commit"]
 
@@ -49,7 +61,15 @@ async def test_unreadable_stored_postings_fall_back_to_fetching_everything(monke
     monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
     session = _Session()
     with SmartRecruitersClient() as client:
-        await fetch_all._skip_unchanged_smartrecruiters_postings(session, client, refresh_days=7)  # type: ignore[arg-type]
+        await fetch_all._skip_unchanged_postings(  # type: ignore[arg-type]
+            session,
+            client,
+            source="smartrecruiters",
+            label="SmartRecruiters",
+            refresh_days=7,
+            parse_posting_id=posting_id_from_apply_url,
+            build_signature=posting_signature,
+        )
         assert not client._known
     assert session.calls == ["rollback"]
 
@@ -63,7 +83,15 @@ async def test_disabled_refresh_reads_nothing(monkeypatch, refresh_days) -> None
     monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
     session = _Session()
     with SmartRecruitersClient() as client:
-        await fetch_all._skip_unchanged_smartrecruiters_postings(session, client, refresh_days=refresh_days)  # type: ignore[arg-type]
+        await fetch_all._skip_unchanged_postings(  # type: ignore[arg-type]
+            session,
+            client,
+            source="smartrecruiters",
+            label="SmartRecruiters",
+            refresh_days=refresh_days,
+            parse_posting_id=posting_id_from_apply_url,
+            build_signature=posting_signature,
+        )
         assert not client._known
     assert session.calls == []
 

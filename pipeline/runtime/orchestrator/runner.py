@@ -21,7 +21,7 @@ from pipeline.runtime import (
 from pipeline.runtime.orchestrator.steps import StepsMixin
 from pipeline.runtime.orchestrator.summary import SummaryMixin
 from pipeline.runtime.orchestrator.sync_safety import SyncSafetyMixin
-from pipeline.runtime.services import cleanup_step_resources
+from pipeline.runtime.services import trim_process_memory
 from pipeline.runtime.step_order import PIPELINE_STEPS, get_resume_step
 from pipeline.runtime.sync_lock import job_sync_lock, null_sync_lock, pipeline_run_lock
 
@@ -216,8 +216,6 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                         and not self.test_mode
                         and self.limit is None
                         and self.config.pipeline.overlap_ai_with_ingest
-                        and _should_run("embed", start_from_step)
-                        and _should_run("classify", start_from_step)
                     )
                     try:
                         ingest_result = await self.step_ingest(state)
@@ -253,7 +251,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                     self.results["embeddings_success"] = self._bg_embed_success + success
                     self.results["embeddings_errors"] = self._bg_embed_errors + errors
                 finally:
-                    await cleanup_step_resources("embed")
+                    trim_process_memory()
 
             if _should_run("classify", start_from_step):
                 self.current_step = "classify"
@@ -265,7 +263,7 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                     )
                     self.results["classification_errors"] = self._bg_classify_errors + errors
                 finally:
-                    await cleanup_step_resources("classify")
+                    trim_process_memory()
 
             if state:
                 await state.mark_completed(self.results)

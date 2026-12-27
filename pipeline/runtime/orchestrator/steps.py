@@ -20,8 +20,9 @@ from pipeline.stages.classification.llm_client import ClassificationUnavailableE
 from pipeline.stages.cleanup import cleanup_locations
 from pipeline.infra.db import AsyncSessionLocal
 from pipeline.repositories.filter_fields_fill import fill_filter_fields
+from pipeline.repositories.sync_ops import batched_mark_stale_jobs_inactive
 from pipeline.stages.embeddings import generate_embeddings
-from pipeline.stages.ingest import IngestResult, fetch_and_ingest, mark_stale_jobs_inactive
+from pipeline.stages.ingest import IngestResult, fetch_and_ingest
 from pipeline.infra.settings import get_settings
 from pipeline.runtime import PipelineStateManager, health, run_and_report_health
 from pipeline.runtime.classify_step import run_classify_step
@@ -339,10 +340,8 @@ class StepsMixin(_Base):
             process_all=self.process_all,
             test_mode=test_mode,
             limit=limit,
-            parse_concurrency=self.config.cleanup.parse_concurrency,
             chunk_size=self.config.cleanup.chunk_size,
             location_cache_max_size=self.config.cleanup.location_cache_max_size,
-            warm_batch=self.config.cleanup.warm_batch,
         )
         self.step_times[step_name] = time.time() - step_start
         logger.info(f"Step 'cleanup' completed in {self.step_times[step_name]:.1f}s")
@@ -475,7 +474,6 @@ class StepsMixin(_Base):
 
     async def step_mark_stale_jobs(
         self,
-        state: PipelineStateManager | None,
         sync_id: UUID,
     ) -> int:
         """Mark jobs that were not seen this run as inactive."""
@@ -491,7 +489,7 @@ class StepsMixin(_Base):
 
         async with AsyncSessionLocal() as session:
             logger.info("Marking jobs absent from sync %s inactive...", sync_id)
-            count = await mark_stale_jobs_inactive(
+            count = await batched_mark_stale_jobs_inactive(
                 session,
                 sync_id,
                 batch_size=batch_size,

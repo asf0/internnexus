@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipeline.stages.classification import (
+from pipeline.stages.classification.response_parser import (
     _extract_canonical_category,
     _map_category_strict,
     _normalize_slug_token,

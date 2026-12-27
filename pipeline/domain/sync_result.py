@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from internnexus_core.jobs import JobSource
 
-SYNC_SOURCES = ("greenhouse", "lever", "ashby", "recruitee", "workable", "rippling", "smartrecruiters")
+
+SYNC_SOURCES: tuple[str, ...] = tuple(s.value for s in JobSource if s is not JobSource.manual)
 
 
 @dataclass

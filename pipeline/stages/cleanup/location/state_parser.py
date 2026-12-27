@@ -9,18 +9,22 @@ from pipeline.stages.cleanup.location.constants import (
     AUSTRALIAN_STATES,
     BRAZILIAN_STATES,
     CANADIAN_PROVINCES,
+    CITIES_AS_STATES,
+    COUNTRIES,
+    COUNTRIES_AS_STATES,
     COUNTRY_AUSTRALIA,
     COUNTRY_CANADA,
     COUNTRY_FRANCE,
     COUNTRY_GERMANY,
     COUNTRY_INDIA,
-    COUNTRY_NAMES_AS_STATES,
     COUNTRY_UNITED_KINGDOM,
     COUNTRY_UNITED_STATES,
+    EXTRA_COUNTRIES,
     FRENCH_REGIONS,
     GERMAN_STATES,
     INDIAN_STATE_ABBR,
     INDIAN_STATES,
+    INVALID_STATES,
     ITALIAN_REGIONS,
     MEXICAN_STATES,
     SPANISH_REGIONS,
@@ -28,6 +32,9 @@ from pipeline.stages.cleanup.location.constants import (
     UK_REGIONS,
     US_STATES_FULL,
 )
+
+_COUNTRY_STATE_BLOCKLIST: frozenset[str] = COUNTRIES | EXTRA_COUNTRIES | frozenset(COUNTRIES_AS_STATES)
+_NULL_STATES: frozenset[str] = frozenset(COUNTRIES_AS_STATES) | CITIES_AS_STATES | INVALID_STATES
 
 _STATE_TO_COUNTRY: dict[str, str] = {
     **{state: COUNTRY_CANADA for state in CANADIAN_PROVINCES},
@@ -80,7 +87,7 @@ def _lookup_special_state_mapping(text_clean: str) -> str | None:
     if text_clean not in STATE_MAPPINGS:
         return None
     mapped = STATE_MAPPINGS[text_clean]
-    if mapped is None or mapped in COUNTRY_NAMES_AS_STATES:
+    if mapped is None or mapped in _COUNTRY_STATE_BLOCKLIST:
         return None
     return mapped
 
@@ -147,6 +154,9 @@ def normalize_state_name(state: str | None) -> str | None:
 
     # Strip whitespace
     state = state.strip()
+
+    if state in _NULL_STATES:
+        return None
 
     # Check for exact matches in mapping
     if state in STATE_MAPPINGS:

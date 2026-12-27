@@ -16,18 +16,18 @@ from pipeline.stages.embeddings.batch_records import BatchResult
 def test_auth_error_in_any_batch_stops_the_step():
     auth = EmbeddingAuthError("401")
     with pytest.raises(EmbeddingAuthError) as info:
-        embed_stage._process_results([(1, 0, 0, []), auth], [], 50)
+        embed_stage._process_results([(1, 0, 0, []), auth])
     assert info.value is auth
 
 
 def test_auth_error_wins_over_cancellation_in_the_same_round():
     with pytest.raises(EmbeddingAuthError):
-        embed_stage._process_results([asyncio.CancelledError(), EmbeddingAuthError("403")], [], 50)
+        embed_stage._process_results([asyncio.CancelledError(), EmbeddingAuthError("403")])
 
 
 def test_other_batch_exceptions_are_logged_not_raised():
-    assert embed_stage._process_results([EmbeddingError("boom", retryable=True)], [], 50) is False
-    assert embed_stage._process_results([asyncio.CancelledError()], [], 50) is True
+    assert embed_stage._process_results([EmbeddingError("boom", retryable=True)]) is False
+    assert embed_stage._process_results([asyncio.CancelledError()]) is True
 
 
 def test_unusable_api_key_fails_the_step_instead_of_skipping(monkeypatch):
@@ -66,8 +66,7 @@ def _id_source(batches: int, batch_size: int = 50):
     ids = [uuid.UUID(int=i + 1) for i in range(batches * batch_size)]
     fetches: list[uuid.UUID | None] = []
 
-    async def _fetch(_db, size, after_id=None, excluded_ids=None):
-        del excluded_ids
+    async def _fetch(_db, size, after_id=None):
         fetches.append(after_id)
         start = 0 if after_id is None else ids.index(after_id) + 1
         return ids[start : start + size]
@@ -108,7 +107,7 @@ async def test_step_ends_when_the_estimate_is_positive_but_nothing_is_fetchable(
     """Rows counted by the cheap estimate but filtered by the fetch don't keep the step spinning."""
     fetches: list[int] = []
 
-    async def _no_candidates(_db, _batch_size, after_id=None, excluded_ids=None):
+    async def _no_candidates(_db, _batch_size, after_id=None):
         fetches.append(1)
         return []
 
@@ -335,7 +334,7 @@ async def test_stop_event_is_forwarded_and_skips_retries(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_generate_embeddings_forwards_stop_event_only_when_given(monkeypatch):
+async def test_generate_embeddings_forwards_options_directly(monkeypatch):
     calls = []
 
     async def _run(db, embedder, batch_size, parallel_batches, **extra):
@@ -355,9 +354,12 @@ async def test_generate_embeddings_forwards_stop_event_only_when_given(monkeypat
     stop = asyncio.Event()
 
     await embed_stage.generate_embeddings()
-    await embed_stage.generate_embeddings(stop_event=stop)
+    await embed_stage.generate_embeddings(stop_event=stop, log_exact_remaining=False, quiet_when_empty=True)
 
-    assert calls == [{}, {"stop_event": stop}]
+    assert calls == [
+        {"log_exact_remaining": True, "quiet_when_empty": False, "stop_event": None},
+        {"log_exact_remaining": False, "quiet_when_empty": True, "stop_event": stop},
+    ]
 
 
 @pytest.mark.asyncio
@@ -462,7 +464,18 @@ async def test_run_embedding_pipeline_aggregates_batch_and_retry_counts(
     async def get_remaining(_db):
         return next(remaining, 0)
 
-    async def process_batches(_db, semaphore, _embedder, _batch_size, _parallel_batches, pending_estimate=None):
+    async def process_batches(
+        _db,
+        semaphore,
+        _embedder,
+        _batch_size,
+        _parallel_batches,
+        pending_estimate=None,
+        stop_event=None,
+        quiet_when_empty=False,
+        counters=None,
+    ):
+        del stop_event, quiet_when_empty, counters
         observed["pending_estimate"] = pending_estimate or 0
         observed["parallelism"] = semaphore._value
         return (*batch_result, list(retry_queue), False)
@@ -515,7 +528,6 @@ async def test_exhausted_retry_is_counted_once_by_pipeline(monkeypatch) -> None:
         db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=1,
-        parallel_batches=1,
         total_success=0,
         total_errors=0,
         total_skipped=0,

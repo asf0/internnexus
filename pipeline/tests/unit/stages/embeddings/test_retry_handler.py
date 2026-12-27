@@ -28,7 +28,6 @@ async def test_retry_backoff_includes_jitter(monkeypatch):
     await retry_handler._process_retry_queue(
         [(retry_job_id, "transient", "failed", 0)],
         embedder=object(),
-        db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=1,
         sleep=fake_sleep,
@@ -80,7 +79,6 @@ async def test_retry_queue_accumulates_across_batches(monkeypatch):
     _, _, _, remaining = await retry_handler._process_retry_queue(
         [(i, "x", "m", 0) for i in ids],
         embedder=object(),
-        db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=1,
         sleep=fake_sleep,
@@ -117,7 +115,6 @@ async def test_auth_error_during_retries_stops_instead_of_logging_jobs(monkeypat
             db=object(),
             semaphore=asyncio.Semaphore(1),
             batch_size=1,
-            parallel_batches=1,
             total_success=0,
             total_errors=0,
             total_skipped=0,
@@ -154,7 +151,6 @@ async def test_retry_queue_preserves_permanent_errors_when_later_batches_have_re
     success, errors, skipped, remaining = await retry_handler._process_retry_queue(
         [(i, "rate_limit", "429", 0) for i in ids],
         embedder=object(),
-        db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=2,
         sleep=fake_sleep,
@@ -178,7 +174,6 @@ async def test_retry_queue_succeeds_on_retry(monkeypatch) -> None:
     result = await retry_handler._process_retry_queue(
         [(job_id, "embedding_error", "temporary", 0)],
         embedder=object(),
-        db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=1,
         sleep=no_sleep,
@@ -205,7 +200,6 @@ async def test_exhausted_retry_remains_queued_for_single_final_log(monkeypatch) 
     result = await retry_handler._process_retry_queue(
         [(job_id, "embedding_error", "temporary", 0)],
         embedder=object(),
-        db=object(),
         semaphore=asyncio.Semaphore(1),
         batch_size=1,
         sleep=no_sleep,
