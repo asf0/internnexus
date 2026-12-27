@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback, useId, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import JobDetailPanel from './JobDetailPanel';
 import type { JobSummary } from '@/lib/types';
 import type { JobDetailView } from './fetchJobDetail';
@@ -65,7 +65,7 @@ export function JobDetailPanelContainer({
   const modalRef = useRef<HTMLDialogElement>(null);
   const sidePanelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
-  const titleId = useId();
+  const titleId = 'job-detail-title';
   const viewport = useSyncExternalStore(
     subscribeViewport,
     getViewportSnapshot,
