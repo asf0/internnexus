@@ -1,5 +1,6 @@
 # Development-only services. Do not add deployment concerns here; production is
-# defined by ../docker-compose.yml.
+# defined by ../deploy/compose.prod.yml (and the local full-stack Compose file
+# is ../docker-compose.yml).
 services:
   workspace:
     build:
@@ -34,7 +35,7 @@ services:
       - internjobs_claude_data:/home/vscode/.claude
       # Persist GitHub CLI authentication across container rebuilds.
       - shared_gh_config:/home/vscode/.config/gh
-      # Containers started from in here — the production compose stack, one-off database or
+      # Containers started from in here — the local full-stack compose stack, one-off database or
       # tooling images — are siblings on the host daemon rather than children. The devcontainer
       # CLI cannot add a feature's mounts to a compose service, so the docker-outside-of-docker
       # feature's expected source path is bound explicitly; it proxies a vscode-owned socket at

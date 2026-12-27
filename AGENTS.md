@@ -368,14 +368,14 @@ owner or `ALTER ROLE internnexus_app RESET statement_timeout`.
   under the old key could then not be read by anything. In order:
   1. Move the current key into `RESUME_ENCRYPTION_KEYS_PREVIOUS` (comma-separated,
      decrypt-only) and set the new key as `RESUME_ENCRYPTION_KEY`; redeploy.
-  2. Dry run: `docker compose run --rm backend python -m app.rotate_resumes`. It must
+  2. Dry run: `docker compose --env-file .env --env-file .deploy.env run --rm backend python -m app.rotate_resumes`. It must
      report `undecryptable=0`; it exits non-zero and lists the row ids otherwise.
-  3. Apply: `docker compose run --rm backend python -m app.rotate_resumes --apply`.
+  3. Apply: `docker compose --env-file .env --env-file .deploy.env run --rm backend python -m app.rotate_resumes --apply`.
   4. Only after a clean apply, empty `RESUME_ENCRYPTION_KEYS_PREVIOUS`.
 - **`IP_HASH_SECRET`** (optional) keys the click-analytics IP pseudonym; falls back to
   `AUTH_SECRET` when unset.
 - **Analytics retention.** `mcp_invocations` is pruned by
-  `docker compose run --rm backend python -m app.prune_analytics --apply` (retention
+  `docker compose --env-file .env --env-file .deploy.env run --rm backend python -m app.prune_analytics --apply` (retention
   window: `MCP_INVOCATION_RETENTION_DAYS`, default 90). The former weekly Gitea
   retention job was removed with the migration and will return as a GitHub
   Actions workflow. `pipeline_runs` and job sightings are pruned inline

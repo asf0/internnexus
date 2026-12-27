@@ -369,12 +369,13 @@ Postgres connections are pooled at two tiers:
 
 1. **Per-process pool (`DatabaseRuntime`).** Each backend/mcp/pipeline process
    owns an async SQLAlchemy engine (asyncpg) plus a lazily-created sync
-   engine, sized by `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` (backend and mcp default
-   5/5; pipeline defaults to 5/5 too, set independently via
-   `PIPELINE_DB_POOL_SIZE`/`PIPELINE_DB_MAX_OVERFLOW`; the embed step caps
-   its batches in flight at pool size + overflow - 1). This bounds
-   connections held by a single process; it does nothing to cap total
-   connections across replicas.
+   engine, sized by `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` for `backend` (default
+   5/5), `MCP_DB_POOL_SIZE`/`MCP_DB_MAX_OVERFLOW` for `mcp` (default 5/5), and
+   `PIPELINE_DB_POOL_SIZE`/`PIPELINE_DB_MAX_OVERFLOW` for `pipeline` (default
+   5/5; the embed step caps its batches in flight at pool size + overflow - 1).
+   `migrate` runs Alembic with SQLAlchemy's `NullPool` (no persistent pool).
+   This bounds connections held by a single process; it does nothing to cap
+   total connections across replicas.
 2. **Shared transaction-mode PgBouncer pooler.** In `docker-compose.yml`,
    `backend` and `mcp` connect through the `pgbouncer` service
    (`POOL_MODE=transaction`) instead of directly to `db`. PgBouncer
@@ -411,8 +412,10 @@ asyncpg's client-side statement cache instead.
 
 | Variable | Default | Affects |
 |---|---|---|
-| `DB_POOL_SIZE` | `5` | `backend`, `mcp`, `migrate` per-process pool size |
-| `DB_MAX_OVERFLOW` | `5` | `backend`, `mcp`, `migrate` per-process pool overflow |
+| `DB_POOL_SIZE` | `5` | `backend` per-process pool size (`migrate` uses `NullPool`) |
+| `DB_MAX_OVERFLOW` | `5` | `backend` per-process pool overflow |
+| `MCP_DB_POOL_SIZE` | `5` | `mcp` per-process pool size |
+| `MCP_DB_MAX_OVERFLOW` | `5` | `mcp` per-process pool overflow |
 | `PIPELINE_DB_POOL_SIZE` | `5` | `pipeline` per-process pool size; with overflow, caps embedding batches in flight |
 | `PIPELINE_DB_MAX_OVERFLOW` | `5` | `pipeline` per-process pool overflow |
 | `DB_STATEMENT_CACHE_SIZE` | unset | Optional PgBouncer-compat fallback; disables asyncpg's prepared-statement cache when set (e.g. to `0`) |

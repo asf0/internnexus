@@ -11,7 +11,7 @@ trap 'rm -f "$response_file"' EXIT
 
 pg_stat_snapshot() {
   docker exec "${BENCH_DB_CONTAINER:-jobs-db}" sh -c \
-    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F "\t" -c "SELECT coalesce(sum(calls), 0), coalesce(sum(total_exec_time), 0) FROM pg_stat_statements;"' \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F "|" -c "SELECT coalesce(sum(calls), 0), coalesce(sum(total_exec_time), 0) FROM pg_stat_statements;"' \
     2>/dev/null || true
 }
 
@@ -36,8 +36,8 @@ done
 frontend_status | awk -F= '$1 == "VmHWM" { print "frontend_VmHWM_kB\t" $2 }'
 pg_after="$(pg_stat_snapshot)"
 if [[ -n "$pg_before" && -n "$pg_after" ]]; then
-  IFS=$'\t' read -r pg_before_calls pg_before_time <<< "$pg_before"
-  IFS=$'\t' read -r pg_after_calls pg_after_time <<< "$pg_after"
+  IFS='|' read -r pg_before_calls pg_before_time <<< "$pg_before"
+  IFS='|' read -r pg_after_calls pg_after_time <<< "$pg_after"
   metric pg_stat_statements_calls_before "$pg_before_calls"
   metric pg_stat_statements_calls_after "$pg_after_calls"
   metric pg_stat_statements_calls_delta "$(awk -v before="$pg_before_calls" -v after="$pg_after_calls" 'BEGIN { print after - before }')"
@@ -46,6 +46,4 @@ if [[ -n "$pg_before" && -n "$pg_after" ]]; then
   metric pg_stat_statements_total_exec_ms_delta "$(awk -v before="$pg_before_time" -v after="$pg_after_time" 'BEGIN { print after - before }')"
 fi
 
-if docker exec "$FRONTEND_CONTAINER" true >/dev/null 2>&1; then
-  metric job_detail_workload_warm_requests "$warm_requests"
-fi
+metric job_detail_workload_warm_requests "$warm_requests"

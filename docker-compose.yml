@@ -102,10 +102,14 @@ services:
             - "-c"
             - "track_wal_io_timing=on"
         healthcheck:
-            test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+            # TCP, not the socket: on first boot the entrypoint's temporary server
+            # answers on the socket only, before the real server is listening.
+            test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
             interval: 30s
             timeout: 5s
             retries: 5
+            start_period: 60s
+            start_interval: 2s
         mem_limit: ${DB_MEMORY_LIMIT:-2g}
         cpus: ${DB_CPU_LIMIT:-2.0}
         # pgvector HNSW builds use dynamic shared memory when parallel
@@ -204,6 +208,9 @@ services:
             TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-true}
             TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12}
             RESUME_ENCRYPTION_KEY: ${RESUME_ENCRYPTION_KEY}
+            RESUME_ENCRYPTION_KEYS_PREVIOUS: ${RESUME_ENCRYPTION_KEYS_PREVIOUS:-}
+            IP_HASH_SECRET: ${IP_HASH_SECRET:-}
+            REDIS_URL: ${REDIS_URL:-}
             FRONTEND_INTERNAL_URL: ${FRONTEND_INTERNAL_URL:-http://frontend:3000}
             JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET}
             BENCHMARK_COUNTERS_ENABLED: ${BENCHMARK_COUNTERS_ENABLED:-false}
@@ -244,7 +251,9 @@ services:
             POSTGRES_PORT: "6432"
             DB_POOL_SIZE: ${MCP_DB_POOL_SIZE:-5}
             DB_MAX_OVERFLOW: ${MCP_DB_MAX_OVERFLOW:-5}
-            AUTH_SECRET: ${AUTH_SECRET}
+            # No AUTH_SECRET here on purpose: this internet-facing service never
+            # signs or verifies a login, so it does not hold the signing secret.
+            REDIS_URL: ${REDIS_URL:-}
             MCP_HOST: 0.0.0.0
             MCP_PORT: "8001"
             MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://localhost:8001}
@@ -324,7 +333,7 @@ services:
             dockerfile: Dockerfile
             args:
                 - VCS_REF=${FRONTEND_IMAGE_TAG:-unknown}
-                - BACKEND_URL=${BACKEND_URL}
+                - BACKEND_URL=${DOCKER_BACKEND_URL:-http://backend:8000}
                 - NEXT_PUBLIC_BASE_URL=${NEXT_PUBLIC_BASE_URL:-https://jobfinder.asf0.dev}
         container_name: jobs-frontend
         restart: unless-stopped
@@ -342,7 +351,7 @@ services:
             # ~128m of the 512m for code, stacks, and native buffers.
             - NODE_OPTIONS=--max-old-space-size=384
             - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-http://localhost:8001}
-            - BACKEND_URL=${BACKEND_URL}
+            - BACKEND_URL=${DOCKER_BACKEND_URL:-http://backend:8000}
             - AUTH_SECRET=${AUTH_SECRET}
             - NEXTAUTH_URL=${NEXTAUTH_URL}
             - AUTH_URL=${AUTH_URL}
@@ -355,9 +364,7 @@ services:
             backend:
                 condition: service_healthy
         healthcheck:
-            # curl is in the current image; the node fallback keeps the
-            # healthcheck valid for the previous image during a rollback.
-            test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/health || node -e \"fetch('http://localhost:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+            test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/health"]
             interval: 30s
             timeout: 10s
             retries: 3

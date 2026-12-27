@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BENCH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_DIR="${BENCH_OUT_DIR:-$BENCH_ROOT/out}"
 FRONTEND_CONTAINER="${FRONTEND_CONTAINER:-jobs-frontend}"
-
-mkdir -p "$OUT_DIR"
 
 metric() { printf '%s\t%s\n' "$1" "$2"; }
 
