@@ -216,4 +216,19 @@ describe('useToolbarFilters', () => {
     act(() => result.current.updateFilter('category', ''));
     expect(navigation.replace).toHaveBeenLastCalledWith('/?company=Stripe', { scroll: false });
   });
+
+  it('preserves in-progress search input and pending filter pushes when ?selected= changes', () => {
+    const { result, rerender } = renderHook(() => useToolbarFilters());
+
+    act(() => result.current.setSearchInput('python'));
+    navigation.query = 'selected=some-job-12345678';
+    rerender();
+
+    expect(result.current.searchInput).toBe('python');
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(navigation.replace).toHaveBeenLastCalledWith('/?search=python', { scroll: false });
+  });
 });

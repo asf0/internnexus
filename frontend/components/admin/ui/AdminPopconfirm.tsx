@@ -24,9 +24,26 @@ export function AdminPopconfirm({
   children,
 }: AdminPopconfirmProps) {
   const [open, setOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isBusy = isSubmitting || Boolean(okButtonProps?.loading);
 
   const handleOpen = () => setOpen(true);
-  const handleClose = () => setOpen(false);
+  const handleClose = () => {
+    if (!isBusy) setOpen(false);
+  };
+
+  const handleConfirm = async () => {
+    if (isBusy) return;
+    setIsSubmitting(true);
+    try {
+      await onConfirm();
+      setOpen(false);
+    } catch {
+      // Keep the dialog open if the confirm callback rejects.
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const trigger = isValidElement(children)
     ? cloneElement(children, { onClick: handleOpen })
@@ -42,18 +59,15 @@ export function AdminPopconfirm({
         size="sm"
       >
         <div className="space-y-4">
-          {description && <p className="text-foreground-muted">{description}</p>}
+          {description && <div className="text-foreground-muted">{description}</div>}
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={handleClose}>
+            <Button variant="secondary" onClick={handleClose} disabled={isBusy}>
               {cancelText}
             </Button>
             <Button
               variant="primary"
-              onClick={async () => {
-                await onConfirm();
-                if (!okButtonProps?.loading) setOpen(false);
-              }}
-              disabled={okButtonProps?.loading}
+              onClick={handleConfirm}
+              disabled={isBusy}
               className={okButtonProps?.danger ? 'bg-red-600 hover:bg-red-700' : ''}
             >
               {okText}

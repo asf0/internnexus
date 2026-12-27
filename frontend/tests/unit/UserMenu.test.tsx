@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import UserMenu from '@/components/common/UserMenu';
+import { logoutUser } from '@/app/actions/auth';
 
 const query = vi.hoisted(() => ({ current: '' }));
 const authModal = vi.hoisted(() => vi.fn());
@@ -80,5 +82,37 @@ describe('UserMenu', () => {
     render(<UserMenu user={{ name: 'Alex Rivera', email: 'alex@example.test' }} />);
 
     expect(screen.getByRole('button', { name: 'Alex Rivera, account menu' })).toBeInTheDocument();
+  });
+
+  it('catches rejected logoutUser calls and surfaces an error alert', async () => {
+    const user = userEvent.setup();
+    vi.mocked(logoutUser).mockRejectedValueOnce(new Error('Network down'));
+
+    render(<UserMenu user={{ name: 'Alex Rivera', email: 'alex@example.test' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'Alex Rivera, account menu' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Sign out' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to sign out. Please try again.'
+    );
+  });
+
+  it('renders a non-focusable backdrop above z-50 so it is not a keyboard tab stop', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <UserMenu user={{ name: 'Alex Rivera', email: 'alex@example.test' }} />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Alex Rivera, account menu' });
+    await user.click(trigger);
+
+    const backdrop = container.querySelector('button[aria-hidden="true"]');
+    expect(backdrop).not.toBeNull();
+    expect(backdrop).toHaveAttribute('tabindex', '-1');
+    expect(backdrop?.className).toContain('z-[59]');
+
+    await user.tab();
+    expect(screen.getByRole('menuitem', { name: 'My Profile' })).toHaveFocus();
   });
 });

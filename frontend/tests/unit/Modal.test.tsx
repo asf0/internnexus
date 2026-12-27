@@ -66,7 +66,7 @@ describe('Modal focus', () => {
     expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
   });
 
-  it('wraps Tab from the last control back into the overlay', async () => {
+  it('wraps Tab from the last control back inside the dialog without focusing the backdrop', async () => {
     const user = userEvent.setup();
     render(
       <>
@@ -80,6 +80,57 @@ describe('Modal focus', () => {
     screen.getByRole('button', { name: 'Continue' }).focus();
     await user.tab();
     expect(screen.getByRole('button', { name: 'Page behind' })).not.toHaveFocus();
-    expect(screen.getByRole('button', { name: 'Close modal' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+  });
+
+  it('does not clobber document.body.style.overflow when closed or when stacked modals close', () => {
+    document.body.style.overflow = 'hidden';
+
+    const { unmount } = render(
+      <Modal isOpen={false} onClose={vi.fn()} title="Closed">
+        hidden
+      </Modal>
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+    unmount();
+    expect(document.body.style.overflow).toBe('hidden');
+
+    const { rerender } = render(
+      <>
+        <Modal isOpen onClose={vi.fn()} title="First">
+          first
+        </Modal>
+        <Modal isOpen onClose={vi.fn()} title="Second">
+          second
+        </Modal>
+      </>
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+
+    rerender(
+      <>
+        <Modal isOpen onClose={vi.fn()} title="First">
+          first
+        </Modal>
+        <Modal isOpen={false} onClose={vi.fn()} title="Second">
+          second
+        </Modal>
+      </>
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+
+    rerender(
+      <>
+        <Modal isOpen={false} onClose={vi.fn()} title="First">
+          first
+        </Modal>
+        <Modal isOpen={false} onClose={vi.fn()} title="Second">
+          second
+        </Modal>
+      </>
+    );
+    // Restores the pre-existing lock that was active before any Modal opened.
+    expect(document.body.style.overflow).toBe('hidden');
+    document.body.style.overflow = '';
   });
 });

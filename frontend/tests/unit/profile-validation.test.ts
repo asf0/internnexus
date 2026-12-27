@@ -26,6 +26,14 @@ describe('userProfileSchema', () => {
     ).toBe(true);
   });
 
+  it.each(['not-a-url', 'linkedin.com/in/alice'])(
+    'returns a validation failure instead of throwing for malformed linkedin_url %s',
+    (linkedin_url) => {
+      const result = userProfileSchema.safeParse({ linkedin_url });
+      expect(result.success).toBe(false);
+    }
+  );
+
   it('limits phone numbers to 32 characters', () => {
     expect(userProfileSchema.safeParse({ phone: '1'.repeat(32) }).success).toBe(true);
     expect(userProfileSchema.safeParse({ phone: '1'.repeat(33) }).success).toBe(false);

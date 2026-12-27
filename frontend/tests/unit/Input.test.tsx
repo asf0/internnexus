@@ -58,8 +58,10 @@ describe('Input', () => {
     render(<Input icon={Search} placeholder="Search..." />);
 
     // Assert
-    expect(screen.getByPlaceholderText('Search...')).toBeDefined();
-    // Icon should be rendered (we can't easily test for SVG presence)
+    const input = screen.getByPlaceholderText('Search...');
+    expect(input).toBeDefined();
+    expect(input.className).toContain('pl-10');
+    expect(input.className).toContain('pr-3');
   });
 
   it('renders with right icon', () => {
@@ -67,7 +69,27 @@ describe('Input', () => {
     render(<Input icon={Search} iconPosition="right" placeholder="Search..." />);
 
     // Assert
-    expect(screen.getByPlaceholderText('Search...')).toBeDefined();
+    const input = screen.getByPlaceholderText('Search...');
+    expect(input).toBeDefined();
+    expect(input.className).toContain('pl-3');
+    expect(input.className).toContain('pr-10');
+  });
+
+  it('positions icon relative to the input wrapper, not the error paragraph', () => {
+    render(<Input icon={Search} error="Invalid search" placeholder="Search..." />);
+
+    const input = screen.getByPlaceholderText('Search...');
+    const errorEl = screen.getByText('Invalid search');
+    expect(input.parentElement?.className).toContain('relative');
+    expect(input.parentElement).not.toContainElement(errorEl);
+  });
+
+  it('applies danger border styling when aria-invalid is true without error prop', () => {
+    render(<Input aria-invalid={true} placeholder="Invalid field" />);
+
+    const input = screen.getByPlaceholderText('Invalid field');
+    expect(input.className).toContain('border-danger');
+    expect(input.className).not.toContain('border-border');
   });
 
   it('displays error message when error prop is provided', () => {

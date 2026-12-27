@@ -374,7 +374,13 @@ export function AdminTable<T>({
                       aria-label={`Open row ${String(key)}`}
                     />
                   )}
-                  <div className="pointer-events-none relative z-10 space-y-3 [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_input]:pointer-events-auto">
+                  <div
+                    className={
+                      rowProps.onClick
+                        ? 'pointer-events-none relative z-10 space-y-3 [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_input]:pointer-events-auto [&_label]:pointer-events-auto [&_select]:pointer-events-auto'
+                        : 'space-y-3'
+                    }
+                  >
                     {rowSelection && selectionControl(key, 'Select row')}
                     {orderedColumns.map((column, columnIndex) => (
                       <div

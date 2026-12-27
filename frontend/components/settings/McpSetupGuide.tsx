@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui';
 
@@ -11,12 +11,36 @@ interface McpSetupGuideProps {
 }
 
 function CopyBlock({ label, value }: { readonly label: string; readonly value: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const copy = async () => {
-    await navigator.clipboard.writeText(value);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!navigator.clipboard?.writeText) {
+      setStatus('failed');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus('copied');
+      timerRef.current = window.setTimeout(() => {
+        setStatus('idle');
+        timerRef.current = null;
+      }, 1500);
+    } catch {
+      setStatus('failed');
+    }
   };
 
   return (
@@ -24,8 +48,8 @@ function CopyBlock({ label, value }: { readonly label: string; readonly value: s
       <div className="bg-surface-subtle flex items-center justify-between px-3 py-2">
         <span className="text-foreground-muted text-xs font-medium">{label}</span>
         <Button variant="ghost" onClick={copy} aria-label={`Copy ${label}`}>
-          {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-          {copied ? 'Copied' : 'Copy'}
+          {status === 'copied' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          {status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed' : 'Copy'}
         </Button>
       </div>
       {/* eslint-disable jsx-a11y/no-noninteractive-tabindex -- Keyboard users must be able to scroll long code samples. */}
@@ -116,7 +140,11 @@ export function McpSetupGuide({ endpoint }: McpSetupGuideProps) {
           ))}
         </div>
         <div className="mt-3" role="tabpanel">
-          <CopyBlock label={`${labels[client]} configuration`} value={snippets[client]} />
+          <CopyBlock
+            key={client}
+            label={`${labels[client]} configuration`}
+            value={snippets[client]}
+          />
         </div>
         {client === 'opencode' && (
           <a

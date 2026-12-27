@@ -104,21 +104,29 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
         </AdminCard>
 
         <AdminCard title="Recent clicks" flush>
-          <AdminTable
-            bordered={false}
-            dataSource={recentClicks?.items || []}
-            columns={recentClicksColumns}
-            rowKey="id"
-            pagination={false}
-            size="small"
-            emptyText="No recent clicks"
-          />
-          {recentClicks && recentClicks.total > 50 && (
-            <div className="border-border border-t px-5 py-3 text-center">
-              <span className="text-foreground-muted text-sm">
-                Showing 50 of {recentClicks.total.toLocaleString()} total clicks
-              </span>
-            </div>
+          {recentClicks ? (
+            <>
+              <AdminTable
+                bordered={false}
+                dataSource={recentClicks.items}
+                columns={recentClicksColumns}
+                rowKey="id"
+                pagination={false}
+                size="small"
+                emptyText="No recent clicks"
+              />
+              {recentClicks.total > 50 && (
+                <div className="border-border border-t px-5 py-3 text-center">
+                  <span className="text-foreground-muted text-sm">
+                    Showing 50 of {recentClicks.total.toLocaleString('en-US')} total clicks
+                  </span>
+                </div>
+              )}
+            </>
+          ) : (
+            <p role="alert" className="text-danger-text px-5 py-4 text-sm">
+              Recent clicks could not be loaded.
+            </p>
           )}
         </AdminCard>
       </div>

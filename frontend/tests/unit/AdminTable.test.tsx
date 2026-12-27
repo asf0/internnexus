@@ -58,4 +58,29 @@ describe('AdminTable', () => {
     fireEvent.click(checkboxes[0]);
     expect(onChange).toHaveBeenCalledWith(['a', 'b']);
   });
+
+  it('does not apply pointer-events-none to mobile cards when rows are not clickable', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    try {
+      const { container } = render(
+        <AdminTable<Item> dataSource={data} columns={columns} rowKey="id" />
+      );
+      expect(container.querySelector('.pointer-events-none')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

@@ -98,10 +98,20 @@ describe('bounded fetch caching', () => {
       .mockImplementation(async () => json({ items: [], total: 0, page: 1, page_size: 20 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await fetchRelatedJobs('job-1');
+    await fetchRelatedJobs('00000000-0000-0000-0000-000000000001');
 
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
     expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('next');
+  });
+
+  it('rejects non-UUID job IDs in fetchRelatedJobs before calling the backend', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (const badId of ['job-1', 'sitemap-ids', '../jobs?page_size=100#', '..']) {
+      await expect(fetchRelatedJobs(badId)).resolves.toEqual([]);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -112,7 +122,7 @@ describe('bounded fetch caching', () => {
   ])('renders no related jobs when %s', async (_name, answer) => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(answer));
 
-    await expect(fetchRelatedJobs('job-1')).resolves.toEqual([]);
+    await expect(fetchRelatedJobs('00000000-0000-0000-0000-000000000001')).resolves.toEqual([]);
   });
 });
 

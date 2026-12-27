@@ -126,4 +126,26 @@ describe('JobDetailPanelContainer focus', () => {
     expect(first).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledOnce();
   });
+
+  it('releases the mobile body scroll lock when resized to desktop width and mounts only one panel', () => {
+    setWidth(390);
+    const view = render(panel(job('a')));
+    flush();
+
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(view.getAllByRole('button', { name: 'Close job details' })).toHaveLength(1);
+    const dialog = view.getByRole('dialog');
+    const titleId = dialog.getAttribute('aria-labelledby');
+    expect(titleId).toBeTruthy();
+    expect(document.querySelectorAll(`[id="${titleId}"]`)).toHaveLength(1);
+
+    act(() => {
+      setWidth(1440);
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(document.body.style.overflow).toBe('');
+    expect(view.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(view.getAllByRole('button', { name: 'Close job details' })).toHaveLength(1);
+  });
 });

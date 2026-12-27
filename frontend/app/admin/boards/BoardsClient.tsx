@@ -187,11 +187,15 @@ export default function BoardsClient({ stats, boards, filters, pageSize }: Board
     },
   ];
 
+  const knownSourceValues = (stats?.sources ?? [])
+    .filter((source) => source.boards > 0)
+    .map((source) => source.source);
   const sourceOptions = [
     { value: '', label: 'All sources' },
-    ...(stats?.sources ?? [])
-      .filter((source) => source.boards > 0)
-      .map((source) => ({ value: source.source, label: source.source })),
+    ...knownSourceValues.map((source) => ({ value: source, label: source })),
+    ...(filters.source && !knownSourceValues.includes(filters.source)
+      ? [{ value: filters.source, label: filters.source }]
+      : []),
   ];
 
   const filtered = Boolean(filters.search || filters.source || filters.minDays);

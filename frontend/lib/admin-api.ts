@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { BackendError, requestBackend } from './api.server';
 
-export type AdminResult<T> = { data: T; error?: undefined } | { data?: undefined; error: string };
+export type AdminResult<T> =
+  | { data: T; error?: undefined; status?: undefined }
+  | { data?: undefined; error: string; status?: number };
 
 export async function fetchAdminEndpoint<T>(
   path: string,
@@ -16,12 +18,13 @@ export async function fetchAdminEndpoint<T>(
         error: result.failure.schemaFailure
           ? fallbackError
           : result.failure.message || fallbackError,
+        status: result.failure.status,
       };
     }
     return { data: result.data };
   } catch (error) {
     if (error instanceof BackendError) {
-      return { error: error.message };
+      return { error: error.message, status: error.status };
     }
     return { error: fallbackError };
   }

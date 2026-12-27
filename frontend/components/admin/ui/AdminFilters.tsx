@@ -72,6 +72,7 @@ export function FilterText({
           />
         )}
         <input
+          key={defaultValue}
           type={search ? 'search' : 'text'}
           name={name}
           defaultValue={defaultValue}
@@ -93,7 +94,7 @@ export function FilterSelect({
   return (
     <label className={`block max-w-full text-sm ${className}`}>
       <span className="text-foreground-secondary mb-1 block text-xs font-medium">{label}</span>
-      <select name={name} defaultValue={defaultValue} className={controlClass}>
+      <select key={defaultValue} name={name} defaultValue={defaultValue} className={controlClass}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -108,7 +109,13 @@ export function FilterDate({ name, label, defaultValue = '', className = 'w-40' 
   return (
     <label className={`block max-w-full text-sm ${className}`}>
       <span className="text-foreground-secondary mb-1 block text-xs font-medium">{label}</span>
-      <input type="date" name={name} defaultValue={defaultValue} className={controlClass} />
+      <input
+        key={defaultValue}
+        type="date"
+        name={name}
+        defaultValue={defaultValue}
+        className={controlClass}
+      />
     </label>
   );
 }

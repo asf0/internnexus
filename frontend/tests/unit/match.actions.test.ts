@@ -98,6 +98,52 @@ describe('match actions', () => {
 
       expect(result).toEqual(expect.objectContaining(validMatchResponse));
     });
+
+    it('falls back to raw text on non-JSON error bodies without double-reading response', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(
+        new Response('<html>502 Bad Gateway</html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      );
+
+      const result = await matchResume(createFormData());
+
+      expect(result.error).toBe('<html>502 Bad Gateway</html>');
+    });
+
+    it('accepts match items whose score_breakdown is null', async () => {
+      mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token123' });
+      stubFetch(
+        new Response(
+          JSON.stringify({
+            ...validMatchResponse,
+            total: 1,
+            total_pages: 1,
+            matches: [
+              {
+                job_id: SESSION_ID,
+                score: 0.88,
+                match_percentage: 88,
+                title: 'Software Intern',
+                company: 'Acme',
+                location: 'Remote',
+                apply_url: 'https://example.com/apply',
+                score_breakdown: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const result = await matchResume(createFormData());
+
+      expect(result.error).toBeUndefined();
+      expect(result.matches).toHaveLength(1);
+      expect(result.matches[0]?.score_breakdown).toBeNull();
+    });
   });
 
   describe('matchProfileResume', () => {

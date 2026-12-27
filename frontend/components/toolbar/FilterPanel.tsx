@@ -89,6 +89,7 @@ export function FilterPanel({
       });
     return () => {
       cancelled = true;
+      setIsLoadingCompanies(false);
     };
   }, [isOpen, isMatched, companyOptions.length]);
 
@@ -130,7 +131,7 @@ export function FilterPanel({
           onChange={(values) => onMultiSelectChange('company', values)}
           placeholder="Company"
           disabled={isMatched && isLoadingFacets}
-          loading={isLoadingCompanies}
+          loading={!isMatched && isLoadingCompanies}
         />
 
         <LocationSelect

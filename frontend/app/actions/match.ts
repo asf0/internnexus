@@ -59,24 +59,27 @@ async function fetchWithTimeout(input: string, init: RequestInit): Promise<Respo
 }
 
 async function parseMatchError(response: Response): Promise<string> {
+  let raw: string;
   try {
-    const payload = await response.json();
+    raw = await response.text();
+  } catch {
+    return '';
+  }
+  if (!raw) return '';
+  try {
+    const payload = JSON.parse(raw) as { detail?: unknown };
     if (payload && typeof payload.detail === 'string') {
       return payload.detail;
     }
     if (payload && Array.isArray(payload.detail)) {
-      return payload.detail
-        .map((item: { msg?: string }) => item?.msg)
+      const messages = payload.detail
+        .map((item: { msg?: unknown }) => (typeof item?.msg === 'string' ? item.msg : ''))
         .filter(Boolean)
         .join('; ');
+      if (messages) return messages;
     }
   } catch {
-    try {
-      const raw = await response.text();
-      if (raw) return raw.slice(0, 240);
-    } catch {
-      // Ignore parsing errors and use fallback message below.
-    }
+    return raw.slice(0, 240);
   }
   return '';
 }
@@ -163,18 +166,10 @@ export async function matchProfileResume(): Promise<MatchResponse> {
   }
 
   if (!response.ok) {
-    let detail = '';
-    try {
-      const payload = await response.json();
-      if (payload && typeof payload.detail === 'string') {
-        detail = payload.detail;
-      }
-    } catch {
-      // no-op
-    }
     if (response.status === 401) {
       return unauthorizedMatch();
     }
+    const detail = await parseMatchError(response);
     return emptyMatch(detail || `Failed to match profile resume (HTTP ${response.status}).`);
   }
 

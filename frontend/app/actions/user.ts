@@ -61,12 +61,16 @@ export async function updateUserProfile(data: UpdateUserData): Promise<{
       return { success: false, error: parsed.error.issues[0]?.message || 'Invalid profile data' };
     }
 
+    const payload = Object.fromEntries(
+      Object.entries(parsed.data).filter(([key]) => Object.prototype.hasOwnProperty.call(data, key))
+    );
+
     const updatedUser = await backendFetch(
       '/users/me',
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed.data),
+        body: JSON.stringify(payload),
       },
       UserProfileSchema
     );

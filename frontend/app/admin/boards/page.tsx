@@ -29,7 +29,10 @@ export default async function AdminBoardsPage({
     fetchAdminData('/admin/boards/stats', BoardStatsSchema),
     fetchBoards(assumed),
   ]);
-  const filters = boardsFilters(params, stats?.sources.map((source) => source.source) ?? []);
+  const filters = boardsFilters(
+    params,
+    stats ? stats.sources.map((source) => source.source) : null
+  );
   const boards =
     boardsQuery(filters) === boardsQuery(assumed) ? assumedBoards : await fetchBoards(filters);
 

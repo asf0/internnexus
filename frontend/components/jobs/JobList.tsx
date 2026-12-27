@@ -119,6 +119,7 @@ export default function JobList({
     jobs,
     total,
     totalPagesComputed,
+    hasMore,
     isLoading,
     isLoadingMore,
     listError,
@@ -219,7 +220,7 @@ export default function JobList({
             </div>
           )}
 
-          {!matched && jobs.length > 0 && jobs.length < total && (
+          {hasMore && (
             <div className="mt-6 flex flex-col items-center gap-3 sm:hidden">
               <Button onClick={handleLoadMore} disabled={isLoadingMore} variant="secondary">
                 {isLoadingMore ? 'Loading...' : `Load ${DEFAULT_PAGE_SIZE} more`}

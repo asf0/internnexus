@@ -1,7 +1,7 @@
 'use client';
 
 import { getProviders, signIn } from 'next-auth/react';
-import { useState, useEffect, useReducer } from 'react';
+import { useState, useEffect } from 'react';
 import { Modal } from '@/components/modals';
 import { Alert } from '@/components/ui';
 import { OAuthButtons, type OAuthProviderName } from './OAuthButtons';
@@ -24,10 +24,8 @@ async function loadOAuthProviders(): Promise<OAuthProviderName[]> {
 export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }: AuthModalProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [oauthProviders, setOAuthProviders] = useReducer(
-    (_current: OAuthProviderName[], next: OAuthProviderName[]) => next,
-    []
-  );
+  const [oauthProviders, setOAuthProviders] = useState<OAuthProviderName[] | null>(null);
+  const [providersError, setProvidersError] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -39,6 +37,8 @@ export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
+    setOAuthProviders(null);
+    setProvidersError(false);
 
     loadOAuthProviders()
       .then((enabled) => {
@@ -46,7 +46,9 @@ export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }
         setOAuthProviders(enabled);
       })
       .catch(() => {
-        if (active) setOAuthProviders([]);
+        if (!active) return;
+        setProvidersError(true);
+        setOAuthProviders([]);
       });
 
     return () => {
@@ -72,9 +74,9 @@ export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }
       title={
         <>
           Welcome to InternNexus
-          <p className="text-foreground-muted mt-1 text-sm font-normal">
+          <span className="text-foreground-muted mt-1 block text-sm font-normal">
             Sign in to continue your job search
-          </p>
+          </span>
         </>
       }
       size="md"
@@ -85,7 +87,15 @@ export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }
         </Alert>
       )}
 
-      {oauthProviders.length > 0 && (
+      {oauthProviders === null && (
+        <p className="text-foreground-muted py-4 text-center text-sm">Loading sign-in options…</p>
+      )}
+
+      {providersError && (
+        <Alert type="error">Unable to load sign-in providers. Please try again.</Alert>
+      )}
+
+      {oauthProviders !== null && oauthProviders.length > 0 && (
         <OAuthButtons
           isLoading={isLoading}
           providers={oauthProviders}
@@ -93,7 +103,7 @@ export default function AuthModal({ isOpen, onClose, callbackUrl, initialError }
         />
       )}
 
-      {oauthProviders.length === 0 && (
+      {oauthProviders !== null && !providersError && oauthProviders.length === 0 && (
         <p className="text-foreground-muted mt-4 text-center text-xs">
           No sign-in providers are currently configured.
         </p>

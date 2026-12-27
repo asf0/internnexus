@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useCallback, useId, useRef, useSyncExternalStore } from 'react';
 import JobDetailPanel from './JobDetailPanel';
 import type { JobSummary } from '@/lib/types';
 import type { JobDetailView } from './fetchJobDetail';
@@ -9,6 +9,29 @@ const FOCUSABLE_SELECTOR =
   'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 /** Tailwind `lg`: from here the job opens in the side panel, not the dialog. */
 const DESKTOP_MIN_WIDTH = 1024;
+
+type ViewportMode = 'mobile' | 'desktop' | 'unknown';
+
+function subscribeViewport(callback: () => void): () => void {
+  window.addEventListener('resize', callback);
+  const media =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia(`(min-width: ${DESKTOP_MIN_WIDTH}px)`)
+      : null;
+  media?.addEventListener?.('change', callback);
+  return () => {
+    window.removeEventListener('resize', callback);
+    media?.removeEventListener?.('change', callback);
+  };
+}
+
+function getViewportSnapshot(): ViewportMode {
+  return window.innerWidth >= DESKTOP_MIN_WIDTH ? 'desktop' : 'mobile';
+}
+
+function getServerViewportSnapshot(): ViewportMode {
+  return 'unknown';
+}
 
 interface JobDetailPanelContainerProps {
   readonly job: JobSummary | null;
@@ -42,12 +65,20 @@ export function JobDetailPanelContainer({
   const modalRef = useRef<HTMLDialogElement>(null);
   const sidePanelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
+  const viewport = useSyncExternalStore(
+    subscribeViewport,
+    getViewportSnapshot,
+    getServerViewportSnapshot
+  );
 
   const handleClose = useCallback(() => {
     onClose();
   }, [onClose]);
 
   const isOpen = job !== null;
+  const isMobile = viewport === 'mobile';
+  const isDesktop = viewport === 'desktop';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,11 +115,13 @@ export function JobDetailPanelContainer({
 
   // Only the mobile dialog covers the page, so only it locks the scroll and
   // takes focus, and only on open and close: switching jobs must leave both alone.
+  // Resizing past DESKTOP_MIN_WIDTH flips isMobile to false and releases the lock.
   useEffect(() => {
-    if (!isOpen || window.innerWidth >= DESKTOP_MIN_WIDTH) return;
+    if (!isOpen || !isMobile) return;
 
     const previousActiveElement = document.activeElement as HTMLElement | null;
     const trigger = triggerRef?.current;
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const focusTimer = setTimeout(() => {
@@ -99,16 +132,18 @@ export function JobDetailPanelContainer({
 
     return () => {
       clearTimeout(focusTimer);
-      document.body.style.overflow = '';
-      (trigger ?? previousActiveElement)?.focus({ preventScroll: true });
+      document.body.style.overflow = previousOverflow;
+      if (window.innerWidth < DESKTOP_MIN_WIDTH) {
+        (trigger ?? previousActiveElement)?.focus({ preventScroll: true });
+      }
     };
-  }, [isOpen, triggerRef]);
+  }, [isOpen, isMobile, triggerRef]);
 
   // The desktop panel never takes focus, but a keyboard user can tab into it.
   // Remember the card that opened the current job...
   const jobId = job?.id;
   useEffect(() => {
-    if (!isOpen || window.innerWidth < DESKTOP_MIN_WIDTH) return;
+    if (!isOpen || !isDesktop) return;
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
@@ -117,7 +152,7 @@ export function JobDetailPanelContainer({
     ) {
       openerRef.current = active;
     }
-  }, [isOpen, jobId]);
+  }, [isOpen, isDesktop, jobId]);
 
   // ...and go back to it only if removing the panel dropped the focus.
   useEffect(() => {
@@ -135,56 +170,66 @@ export function JobDetailPanelContainer({
     return null;
   }
 
-  return (
-    <>
-      <div
-        className="fixed inset-0 z-40 bg-black/50 lg:hidden"
-        onClick={handleClose}
-        aria-hidden="true"
-      />
-      <dialog
-        open
-        ref={modalRef}
-        className="fixed inset-4 z-50 flex lg:hidden"
-        aria-modal="true"
-        aria-labelledby="job-detail-title"
-      >
-        <div className="bg-surface w-full rounded-xl">
-          <JobDetailPanel
-            job={job}
-            detail={detail}
-            isLoading={isLoading}
-            error={error}
-            isUnavailable={isUnavailable}
-            onRetry={onRetry}
-            onClose={handleClose}
-            isApplied={isApplied}
-            isAppliedPending={isAppliedPending}
-            onToggleApplied={onToggleApplied}
-            onApply={onApply}
-          />
-        </div>
-      </dialog>
+  if (viewport === 'unknown') {
+    return null;
+  }
 
-      {/* --toolbar-height is published by components/toolbar/Toolbar.tsx. */}
-      <div
-        ref={sidePanelRef}
-        className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block"
-      >
-        <JobDetailPanel
-          job={job}
-          detail={detail}
-          isLoading={isLoading}
-          error={error}
-          isUnavailable={isUnavailable}
-          onRetry={onRetry}
-          onClose={handleClose}
-          isApplied={isApplied}
-          isAppliedPending={isAppliedPending}
-          onToggleApplied={onToggleApplied}
-          onApply={onApply}
+  if (isMobile) {
+    return (
+      <>
+        <div
+          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          onClick={handleClose}
+          aria-hidden="true"
         />
-      </div>
-    </>
+        <dialog
+          open
+          ref={modalRef}
+          className="fixed inset-4 z-50 flex lg:hidden"
+          aria-modal="true"
+          aria-labelledby={titleId}
+        >
+          <div className="bg-surface w-full rounded-xl">
+            <JobDetailPanel
+              job={job}
+              detail={detail}
+              isLoading={isLoading}
+              error={error}
+              isUnavailable={isUnavailable}
+              onRetry={onRetry}
+              onClose={handleClose}
+              isApplied={isApplied}
+              isAppliedPending={isAppliedPending}
+              onToggleApplied={onToggleApplied}
+              onApply={onApply}
+              titleId={titleId}
+            />
+          </div>
+        </dialog>
+      </>
+    );
+  }
+
+  return (
+    /* --toolbar-height is published by components/toolbar/Toolbar.tsx. */
+    <div
+      ref={sidePanelRef}
+      className="sticky top-[calc(var(--toolbar-height,7rem)_+_0.75rem)] hidden h-[calc(100vh_-_var(--toolbar-height,7rem)_-_1.75rem)] w-1/2 min-w-[400px] lg:block"
+    >
+      <JobDetailPanel
+        job={job}
+        detail={detail}
+        isLoading={isLoading}
+        error={error}
+        isUnavailable={isUnavailable}
+        onRetry={onRetry}
+        onClose={handleClose}
+        isApplied={isApplied}
+        isAppliedPending={isAppliedPending}
+        onToggleApplied={onToggleApplied}
+        onApply={onApply}
+        titleId={titleId}
+      />
+    </div>
   );
 }

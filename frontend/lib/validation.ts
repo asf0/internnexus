@@ -44,8 +44,12 @@ export const userProfileSchema = z.object({
     normalizeOptionalString,
     safeHttpUrl
       .refine((value) => {
-        const hostname = new URL(value).hostname.toLowerCase();
-        return hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com');
+        try {
+          const hostname = new URL(value).hostname.toLowerCase();
+          return hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com');
+        } catch {
+          return false;
+        }
       }, 'Must use a LinkedIn hostname')
       .nullable()
       .optional()

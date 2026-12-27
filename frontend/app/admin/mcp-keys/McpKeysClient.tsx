@@ -60,13 +60,18 @@ export default function McpKeysClient({ keys, filters, pageSize }: McpKeysClient
 
   const handleRevoke = async (key: AdminMcpKey) => {
     setRevokingId(key.id);
-    const result = await revokeMcpKey(key.id);
-    setRevokingId(null);
-    if (result.data) {
-      message.success(`Revoked ${key.name}`);
-      router.refresh();
-    } else {
-      message.error(result.error || 'The key could not be revoked');
+    try {
+      const result = await revokeMcpKey(key.id);
+      if (result.data) {
+        message.success(`Revoked ${key.name}`);
+        router.refresh();
+      } else {
+        message.error(result.error || 'The key could not be revoked');
+      }
+    } catch {
+      message.error('The key could not be revoked');
+    } finally {
+      setRevokingId(null);
     }
   };
 

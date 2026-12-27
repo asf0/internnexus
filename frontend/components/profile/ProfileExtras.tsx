@@ -65,25 +65,27 @@ export default function ProfileExtras({
   const [notifications, setNotifications] = useState<NotificationItem[]>(initialNotifications);
   const [savedJobs] = useState<SavedJobRecord[]>(initialSavedJobs);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string>('');
+  const [statusMessage, setStatusMessage] = useState<{
+    type: 'error' | 'success' | 'info';
+    text: string;
+  } | null>(null);
   const [selectedResumeName, setSelectedResumeName] = useState<string>('');
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasUnreadNotifications = notifications.some((notification) => !notification.is_read);
-  const messageIsError =
-    message.toLowerCase().includes('failed') || message.toLowerCase().includes('error');
 
   const onResumeUpload = async (file: File | null) => {
     if (!file) return;
     const sizeError = resumeSizeError(file);
     if (sizeError) {
-      setMessage(`Failed to upload resume. ${sizeError}`);
+      setStatusMessage({ type: 'error', text: `Failed to upload resume. ${sizeError}` });
       if (fileInputRef.current) fileInputRef.current.value = '';
+      setSelectedResumeName('');
       return;
     }
     setSelectedResumeName(file.name);
     setBusy(true);
-    setMessage('Uploading resume and generating embedding...');
+    setStatusMessage({ type: 'info', text: 'Uploading resume and generating embedding...' });
     let result: Awaited<ReturnType<typeof uploadUserResume>>;
     try {
       result = await uploadUserResume(file);
@@ -93,30 +95,30 @@ export default function ProfileExtras({
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
+    setSelectedResumeName('');
     if (!result.success || !result.data) {
-      setMessage(result.error || 'Failed to upload resume.');
+      setStatusMessage({ type: 'error', text: result.error || 'Failed to upload resume.' });
       setBusy(false);
       return;
     }
-    setSelectedResumeName('');
     setResume(result.data);
-    setMessage('Resume metadata updated.');
+    setStatusMessage({ type: 'success', text: 'Resume metadata updated.' });
     setBusy(false);
   };
 
   const onResumeDelete = async () => {
     setBusy(true);
-    setMessage('');
+    setStatusMessage(null);
     try {
       const result = await deleteUserResume();
       if (!result.success) {
-        setMessage(result.error || 'Failed to delete resume.');
+        setStatusMessage({ type: 'error', text: result.error || 'Failed to delete resume.' });
         return;
       }
       setResume(null);
-      setMessage('Resume removed.');
+      setStatusMessage({ type: 'success', text: 'Resume removed.' });
     } catch {
-      setMessage('Failed to delete resume. Please try again.');
+      setStatusMessage({ type: 'error', text: 'Failed to delete resume. Please try again.' });
     } finally {
       setBusy(false);
     }
@@ -126,14 +128,20 @@ export default function ProfileExtras({
     try {
       const result = await markNotificationRead(id);
       if (!result.success) {
-        setMessage(result.error || 'Failed to mark notification.');
+        setStatusMessage({
+          type: 'error',
+          text: result.error || 'Failed to mark notification.',
+        });
         return;
       }
       setNotifications((prev) =>
         prev.map((row) => (row.id === id ? { ...row, is_read: true } : row))
       );
     } catch {
-      setMessage('Failed to mark notification. Please try again.');
+      setStatusMessage({
+        type: 'error',
+        text: 'Failed to mark notification. Please try again.',
+      });
     }
   };
 
@@ -141,12 +149,18 @@ export default function ProfileExtras({
     try {
       const result = await markAllNotificationsRead();
       if (!result.success) {
-        setMessage(result.error || 'Failed to mark all notifications.');
+        setStatusMessage({
+          type: 'error',
+          text: result.error || 'Failed to mark all notifications.',
+        });
         return;
       }
       setNotifications((prev) => prev.map((row) => ({ ...row, is_read: true })));
     } catch {
-      setMessage('Failed to mark all notifications. Please try again.');
+      setStatusMessage({
+        type: 'error',
+        text: 'Failed to mark all notifications. Please try again.',
+      });
     }
   };
 
@@ -154,12 +168,18 @@ export default function ProfileExtras({
     try {
       const result = await deleteNotification(id);
       if (!result.success) {
-        setMessage(result.error || 'Failed to delete notification.');
+        setStatusMessage({
+          type: 'error',
+          text: result.error || 'Failed to delete notification.',
+        });
         return;
       }
       setNotifications((prev) => prev.filter((row) => row.id !== id));
     } catch {
-      setMessage('Failed to delete notification. Please try again.');
+      setStatusMessage({
+        type: 'error',
+        text: 'Failed to delete notification. Please try again.',
+      });
     }
   };
 
@@ -168,20 +188,26 @@ export default function ProfileExtras({
     try {
       const result = await clearAllNotifications();
       if (!result.success) {
-        setMessage(result.error || 'Failed to clear notifications.');
+        setStatusMessage({
+          type: 'error',
+          text: result.error || 'Failed to clear notifications.',
+        });
         return;
       }
       setNotifications([]);
     } catch {
-      setMessage('Failed to clear notifications. Please try again.');
+      setStatusMessage({
+        type: 'error',
+        text: 'Failed to clear notifications. Please try again.',
+      });
     }
   };
 
   return (
     <div className="space-y-6">
-      {message && (
+      {statusMessage && (
         <div role="status" aria-live="polite">
-          <Alert type={messageIsError ? 'error' : 'success'}>{message}</Alert>
+          <Alert type={statusMessage.type}>{statusMessage.text}</Alert>
         </div>
       )}
 

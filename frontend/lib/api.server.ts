@@ -29,7 +29,7 @@ export async function requireBackendToken(): Promise<string> {
 export async function parseBackendError(response: Response): Promise<string> {
   try {
     const body = await response.json();
-    return parseApiError(body) || `Request failed (${response.status})`;
+    return parseApiError(body, '') || `Request failed (${response.status})`;
   } catch {
     return `Request failed (${response.status})`;
   }
@@ -57,7 +57,7 @@ async function parseBackendFailure(response: Response): Promise<BackendFailure> 
     const body = await response.json();
     return {
       status: response.status,
-      message: parseApiError(body) || `Request failed (${response.status})`,
+      message: parseApiError(body, '') || `Request failed (${response.status})`,
       body,
     };
   } catch {

@@ -10,5 +10,6 @@ export default async function AdminJobDetailPage({
   const { id } = await params;
   // Only a UUID reaches the backend path; anything else is simply not found.
   const job = isUuid(id) ? await fetchJob(id) : null;
-  return <JobDetailClient jobId={id} initialJob={job?.data ?? null} />;
+  const loadError = job && !job.data && job.status !== 404 ? job.error : undefined;
+  return <JobDetailClient jobId={id} initialJob={job?.data ?? null} loadError={loadError} />;
 }

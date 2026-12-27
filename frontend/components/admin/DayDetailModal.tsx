@@ -30,36 +30,43 @@ export default function DayDetailModal({ isOpen, onClose, date }: Readonly<DayDe
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const loadData = async () => {
-      if (!isOpen || !date) {
-        setData(null);
-        setError(null);
-        return;
-      }
-
-      setIsLoading(true);
-      setError(null);
-
-      const result = await fetchDayClickStats(date);
-
-      if (result.data) {
-        setData(result.data);
-      } else {
-        setError(result.error || 'Failed to load click statistics');
-      }
-
-      setIsLoading(false);
-    };
-
-    loadData();
-  }, [isOpen, date]);
-
-  useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || !date) {
       setData(null);
       setError(null);
+      setIsLoading(false);
+      return;
     }
-  }, [isOpen]);
+
+    let cancelled = false;
+    setIsLoading(true);
+    setError(null);
+
+    const loadData = async () => {
+      try {
+        const result = await fetchDayClickStats(date);
+        if (cancelled) return;
+        if (result.data) {
+          setData(result.data);
+        } else {
+          setData(null);
+          setError(result.error || 'Failed to load click statistics');
+        }
+      } catch {
+        if (cancelled) return;
+        setData(null);
+        setError('Failed to load click statistics');
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void loadData();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, date]);
 
   const maxHourClicks = data?.clicks_by_hour
     ? Math.max(...data.clicks_by_hour.map((h) => h.clicks), 1)
@@ -98,7 +105,7 @@ export default function DayDetailModal({ isOpen, onClose, date }: Readonly<DayDe
       key: 'click_count',
       align: 'right',
       render: (count: number) => (
-        <span className="text-foreground font-semibold">{count.toLocaleString()}</span>
+        <span className="text-foreground font-semibold">{count.toLocaleString('en-US')}</span>
       ),
     },
   ];

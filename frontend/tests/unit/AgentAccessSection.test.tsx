@@ -94,4 +94,21 @@ describe('AgentAccessSection', () => {
 
     expect(await screen.findByText(/failed to revoke key/i)).toBeInTheDocument();
   });
+
+  it('handles clipboard rejection gracefully when copying a one-time secret', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    mocks.createMCPApiKey.mockResolvedValue({
+      success: true,
+      data: { ...activeKey, secret: 'inx_mcp_one_time_secret' },
+    });
+
+    render(<AgentAccessSection initialKeys={[]} mcpEndpoint="https://mcp.example.com/mcp" />);
+    await user.click(screen.getByRole('button', { name: /create key/i }));
+    expect(await screen.findByText('inx_mcp_one_time_secret')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^copy$/i }));
+    expect(await screen.findByText(/unable to copy automatically/i)).toBeInTheDocument();
+  });
 });

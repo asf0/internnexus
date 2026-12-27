@@ -29,4 +29,28 @@ describe('McpSetupGuide', () => {
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('INTERNNEXUS_MCP_API_KEY'));
     expect(writeText.mock.calls[0][0]).not.toContain('inx_mcp_');
   });
+
+  it('resets Copied state when switching tabs and handles clipboard rejection cleanly', async () => {
+    const user = userEvent.setup();
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('no'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<McpSetupGuide endpoint="https://mcp.example.com/mcp" />);
+
+    const genericCopy = screen.getByRole('button', { name: 'Copy Generic configuration' });
+    await user.click(genericCopy);
+    expect(genericCopy).toHaveTextContent('Copied');
+
+    await user.click(screen.getByRole('tab', { name: 'Codex' }));
+    const codexCopy = screen.getByRole('button', { name: 'Copy Codex configuration' });
+    expect(codexCopy).toHaveTextContent('Copy');
+    expect(codexCopy).not.toHaveTextContent('Copied');
+
+    await user.click(codexCopy);
+    expect(
+      await screen.findByRole('button', { name: 'Copy Codex configuration' })
+    ).toHaveTextContent('Copy failed');
+  });
 });

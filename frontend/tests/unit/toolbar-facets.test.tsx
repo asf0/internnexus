@@ -93,4 +93,16 @@ describe('match-mode facets', () => {
 
     expect(panel()).toMatchObject({ facets: null, isLoadingFacets: false });
   });
+
+  it('forwards saved_only=true to fetchMatchFacets when saved_only=1 is active', async () => {
+    mocks.query = 'matched=true&saved_only=1';
+    mocks.fetchMatchFacets.mockResolvedValue(facets('SavedCo'));
+    render(<Toolbar locations={[]} />);
+
+    await waitFor(() => expect(panel().facets).toEqual(facets('SavedCo')));
+    expect(mocks.fetchMatchFacets).toHaveBeenCalledWith(
+      's-1',
+      expect.objectContaining({ saved_only: 'true' })
+    );
+  });
 });

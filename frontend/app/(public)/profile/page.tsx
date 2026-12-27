@@ -51,6 +51,15 @@ export default async function ProfilePage() {
   ].filter((item): item is { label: string; value: string } => !!item.value);
   const safeLinkedInUrl = toSafeHttpUrl(profile.linkedin_url);
   const safePortfolioUrl = toSafeHttpUrl(profile.portfolio_url);
+  const hasProfessionalInfo =
+    professionalDetails.length > 0 ||
+    profile.skills.length > 0 ||
+    profile.preferred_locations.length > 0;
+  const hasAdditionalInfo =
+    Boolean(profile.bio) ||
+    hasProfessionalInfo ||
+    Boolean(safeLinkedInUrl) ||
+    Boolean(safePortfolioUrl);
 
   return (
     <div className="px-4 py-8">
@@ -140,56 +149,58 @@ export default async function ProfilePage() {
             )}
 
             {/* Professional Info */}
-            <div className="border-border bg-surface rounded-xl border p-6 shadow-sm">
-              <h3 className="text-foreground mb-4 text-lg font-semibold">
-                Professional Information
-              </h3>
+            {hasProfessionalInfo && (
+              <div className="border-border bg-surface rounded-xl border p-6 shadow-sm">
+                <h3 className="text-foreground mb-4 text-lg font-semibold">
+                  Professional Information
+                </h3>
 
-              {professionalDetails.length > 0 && (
-                <div className="border-border bg-border grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2">
-                  {professionalDetails.map((item) => (
-                    <div key={item.label} className="bg-surface px-4 py-3">
-                      <p className="text-foreground-muted text-xs font-medium">{item.label}</p>
-                      <p className="text-foreground mt-1 text-sm font-medium">{item.value}</p>
+                {professionalDetails.length > 0 && (
+                  <div className="border-border bg-border grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2">
+                    {professionalDetails.map((item) => (
+                      <div key={item.label} className="bg-surface px-4 py-3">
+                        <p className="text-foreground-muted text-xs font-medium">{item.label}</p>
+                        <p className="text-foreground mt-1 text-sm font-medium">{item.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Skills */}
+                {profile.skills.length > 0 && (
+                  <div className="mt-6">
+                    <p className="text-foreground-muted mb-2 text-sm">Skills</p>
+                    <div className="flex flex-wrap gap-2">
+                      {profile.skills.map((skill) => (
+                        <span
+                          key={skill}
+                          className="bg-surface-subtle text-foreground-secondary rounded-full px-3 py-1 text-sm"
+                        >
+                          {skill}
+                        </span>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Skills */}
-              {profile.skills.length > 0 && (
-                <div className="mt-6">
-                  <p className="text-foreground-muted mb-2 text-sm">Skills</p>
-                  <div className="flex flex-wrap gap-2">
-                    {profile.skills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="bg-surface-subtle text-foreground-secondary rounded-full px-3 py-1 text-sm"
-                      >
-                        {skill}
-                      </span>
-                    ))}
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Preferred Locations */}
-              {profile.preferred_locations.length > 0 && (
-                <div className="mt-6">
-                  <p className="text-foreground-muted mb-2 text-sm">Preferred Job Locations</p>
-                  <div className="flex flex-wrap gap-2">
-                    {profile.preferred_locations.map((loc) => (
-                      <span
-                        key={loc}
-                        className="border-border text-foreground-secondary rounded-full border px-3 py-1 text-sm"
-                      >
-                        {loc}
-                      </span>
-                    ))}
+                {/* Preferred Locations */}
+                {profile.preferred_locations.length > 0 && (
+                  <div className="mt-6">
+                    <p className="text-foreground-muted mb-2 text-sm">Preferred Job Locations</p>
+                    <div className="flex flex-wrap gap-2">
+                      {profile.preferred_locations.map((loc) => (
+                        <span
+                          key={loc}
+                          className="border-border text-foreground-secondary rounded-full border px-3 py-1 text-sm"
+                        >
+                          {loc}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {/* Links */}
             {(safeLinkedInUrl || safePortfolioUrl) && (
@@ -223,23 +234,17 @@ export default async function ProfilePage() {
             )}
 
             {/* Empty State */}
-            {!profile.bio &&
-              !profile.job_title &&
-              !profile.company &&
-              !profile.industry &&
-              profile.skills.length === 0 &&
-              !safeLinkedInUrl &&
-              !safePortfolioUrl && (
-                <div className="border-border bg-surface rounded-xl border p-6 text-center shadow-sm">
-                  <p className="text-foreground-muted">No additional profile information yet.</p>
-                  <Link
-                    href="/settings"
-                    className="text-foreground decoration-border mt-2 inline-block text-sm font-medium underline underline-offset-4"
-                  >
-                    Complete your profile →
-                  </Link>
-                </div>
-              )}
+            {!hasAdditionalInfo && (
+              <div className="border-border bg-surface rounded-xl border p-6 text-center shadow-sm">
+                <p className="text-foreground-muted">No additional profile information yet.</p>
+                <Link
+                  href="/settings"
+                  className="text-foreground decoration-border mt-2 inline-block text-sm font-medium underline underline-offset-4"
+                >
+                  Complete your profile →
+                </Link>
+              </div>
+            )}
 
             <ProfileExtras
               initialResume={resume}

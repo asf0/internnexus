@@ -55,6 +55,30 @@ describe('parseApiError', () => {
     const error = { detail: { message: '' } };
     expect(parseApiError(error)).toBe('An error occurred');
   });
+
+  it('extracts FastAPI 422 validation error arrays', () => {
+    const error = {
+      detail: [
+        {
+          type: 'value_error',
+          loc: ['body', 'apply_url'],
+          msg: 'Value error, apply_url must be an http or https URL',
+        },
+        {
+          type: 'string_too_short',
+          loc: ['body', 'title'],
+          msg: 'String should have at least 1 character',
+        },
+      ],
+    };
+    expect(parseApiError(error)).toBe(
+      'Value error, apply_url must be an http or https URL; String should have at least 1 character'
+    );
+  });
+
+  it('uses custom fallback when provided and no error text is found', () => {
+    expect(parseApiError({}, '')).toBe('');
+  });
 });
 
 describe('generateJobSlug', () => {

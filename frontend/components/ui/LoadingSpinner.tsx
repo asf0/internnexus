@@ -12,7 +12,7 @@ export function LoadingSpinner({ className = '', size = 'md' }: LoadingSpinnerPr
 
   return (
     <output
-      className={`border-border border-t-accent animate-spin rounded-full ${sizeClasses[size]} ${className}`}
+      className={`border-border border-t-accent inline-block animate-spin rounded-full ${sizeClasses[size]} ${className}`}
       aria-label="Loading"
     />
   );

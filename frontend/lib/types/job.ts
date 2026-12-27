@@ -74,7 +74,7 @@ export interface MatchResult {
     work_mode: number;
     recency: number;
     final: number;
-  };
+  } | null;
 }
 
 export interface MatchResponse {

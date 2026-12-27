@@ -20,6 +20,7 @@ interface JobDetailPanelProps {
   readonly isAppliedPending?: boolean;
   readonly onToggleApplied?: (shouldApply: boolean) => void;
   readonly onApply?: (jobId: string, applyUrl: string) => Promise<void>;
+  readonly titleId?: string;
 }
 
 export default function JobDetailPanel({
@@ -34,6 +35,7 @@ export default function JobDetailPanel({
   isAppliedPending = false,
   onToggleApplied,
   onApply,
+  titleId = 'job-detail-title',
 }: JobDetailPanelProps) {
   if (!job && !isLoading) {
     return (
@@ -50,7 +52,7 @@ export default function JobDetailPanel({
       {/* Header */}
       <div className="border-border flex items-start justify-between border-b p-6">
         <div className="flex-1 pr-4">
-          <h2 id="job-detail-title" className="text-foreground text-xl font-bold">
+          <h2 id={titleId} className="text-foreground text-xl font-bold">
             {job.title}
           </h2>
           <div className="text-foreground-secondary mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">

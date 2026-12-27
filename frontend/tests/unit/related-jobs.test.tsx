@@ -49,4 +49,10 @@ describe('RelatedJobs', () => {
     const jobLinks = container.querySelectorAll('a[href^="/jobs/"]');
     expect(jobLinks.length).toBe(5);
   });
+
+  it('returns null when category is null and there are no same-company jobs', () => {
+    const jobs = [job({ id: 'other-1', company: 'Other' })];
+    const { container } = render(<RelatedJobs company="Acme" category={null} jobs={jobs} />);
+    expect(container).toBeEmptyDOMElement();
+  });
 });

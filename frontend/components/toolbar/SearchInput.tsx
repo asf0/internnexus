@@ -16,6 +16,7 @@ export function SearchInput({ value, onChange, onSubmit, onClear, showFilters }:
   const [showTips, setShowTips] = useState(false);
   const tipsId = useId();
   const tipsRef = useRef<HTMLDivElement>(null);
+  const tipsOpen = showTips && !showFilters;
 
   useEffect(() => {
     if (showFilters) {
@@ -24,7 +25,7 @@ export function SearchInput({ value, onChange, onSubmit, onClear, showFilters }:
   }, [showFilters]);
 
   useEffect(() => {
-    if (!showTips) return;
+    if (!tipsOpen) return;
 
     const closeOnOutsideClick = (event: MouseEvent) => {
       if (!tipsRef.current?.contains(event.target as Node)) {
@@ -43,7 +44,7 @@ export function SearchInput({ value, onChange, onSubmit, onClear, showFilters }:
       document.removeEventListener('mousedown', closeOnOutsideClick);
       document.removeEventListener('keydown', closeOnEscape);
     };
-  }, [showTips]);
+  }, [tipsOpen]);
 
   return (
     <div className="relative min-w-[200px] flex-1">
@@ -72,15 +73,17 @@ export function SearchInput({ value, onChange, onSubmit, onClear, showFilters }:
       <div ref={tipsRef} className="absolute top-1/2 right-2 -translate-y-1/2">
         <button
           type="button"
-          onClick={() => setShowTips((isVisible) => !isVisible)}
+          onClick={() => {
+            if (!showFilters) setShowTips((isVisible) => !isVisible);
+          }}
           className="text-foreground-muted hover:text-foreground"
           aria-label="Search tips"
-          aria-expanded={showTips}
-          aria-controls={tipsId}
+          aria-expanded={tipsOpen}
+          aria-controls={tipsOpen ? tipsId : undefined}
         >
           <Info className="h-4 w-4" aria-hidden="true" />
         </button>
-        {showTips && !showFilters && (
+        {tipsOpen && (
           <div
             id={tipsId}
             role="note"

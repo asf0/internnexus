@@ -31,12 +31,15 @@ interface UserDetailClientProps {
   /** Loaded on the server; null when the user could not be loaded. */
   readonly initialUser: AdminUser | null;
   readonly currentAdmin: CurrentAdminInfo | null;
+  /** Non-404 backend/auth error message when loading the user failed. */
+  readonly loadError?: string;
 }
 
 export default function UserDetailClient({
   userId,
   initialUser,
   currentAdmin,
+  loadError,
 }: UserDetailClientProps) {
   const router = useRouter();
   const message = useAdminMessage();
@@ -69,8 +72,9 @@ export default function UserDetailClient({
         const result = await getUserClicks(userId, page, clicksPageSize);
         if (result.data) {
           setClicksData(result.data);
-        } else if (result.error) {
-          message.error(result.error);
+          setClicksPage(page);
+        } else {
+          message.error(result.error || 'Failed to load the click history. Please try again.');
         }
       } catch {
         message.error('Failed to load the click history. Please try again.');
@@ -238,11 +242,30 @@ export default function UserDetailClient({
   };
 
   const handleClicksPageChange = (page: number) => {
-    setClicksPage(page);
-    fetchClicks(page);
+    void fetchClicks(page);
   };
 
   if (!user) {
+    if (loadError) {
+      return (
+        <AdminResult
+          status="500"
+          title="Unable to load user"
+          subTitle={loadError}
+          extra={
+            <div className="flex items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => router.refresh()}>
+                Retry
+              </Button>
+              <Button variant="secondary" onClick={() => router.push('/admin/users')}>
+                Back to Users
+              </Button>
+            </div>
+          }
+        />
+      );
+    }
+
     return (
       <AdminResult
         status="404"

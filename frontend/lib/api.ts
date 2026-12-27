@@ -4,14 +4,10 @@ import { BACKEND_URL } from './config';
 import { getClientForwardHeaders } from './client-forward-headers';
 import { BackendError } from './api.server';
 import { createOptionalAuthHeaders } from './http';
-import {
-  JobDetailSchema,
-  JobListResponseSchema,
-  LocationItemSchema,
-  SitemapJobListResponseSchema,
-} from './schemas';
-import type { JobDetail, JobFilters, JobListResponse, LocationItem } from './types/job';
+import { JobListResponseSchema, LocationItemSchema, SitemapJobListResponseSchema } from './schemas';
+import type { JobFilters, JobListResponse, LocationItem } from './types/job';
 import { buildJobFilterParams } from './job-filters';
+import { isUuid } from './utils';
 
 export { buildJobFilterParams } from './job-filters';
 
@@ -86,21 +82,6 @@ export async function fetchCategories(): Promise<string[]> {
   return z.array(z.string()).parse(await response.json());
 }
 
-export async function fetchJob(id: string, signal?: AbortSignal): Promise<JobDetail | null> {
-  const response = await fetch(`${API_BASE}/jobs/${id}`, {
-    cache: 'no-store',
-    signal,
-  });
-  // Any 4xx (not just a clean 404) means this URL can never resolve — e.g. a
-  // malformed/legacy job id fails FastAPI's UUID path validation with a 422.
-  // Treat all of these as "not found" so callers render a real not-found
-  // state instead of a generic error, and the App Router page can call
-  // notFound() to emit a correct HTTP 404 status.
-  if (response.status >= 400 && response.status < 500) return null;
-  if (!response.ok) throw new Error(`Unable to load job details (${response.status})`);
-  return JobDetailSchema.parse(await response.json());
-}
-
 /**
  * Fetch a slice of active job ids for sitemap generation.
  *
@@ -136,6 +117,7 @@ export async function fetchSitemapJobIds({
  * instead of breaking the job page.
  */
 export async function fetchRelatedJobs(jobId: string): Promise<JobListResponse['items']> {
+  if (!isUuid(jobId)) return [];
   try {
     const response = await fetch(`${API_BASE}/jobs/${jobId}/related`, {
       cache: 'no-store',

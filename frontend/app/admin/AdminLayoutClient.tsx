@@ -263,11 +263,23 @@ export default function AdminLayoutClient({
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <AdminMenu
-                sections={menuSections}
-                selectedKey={selectedKey}
-                onNavigate={() => setDrawerOpen(false)}
-              />
+              <div className="flex-1">
+                <AdminMenu
+                  sections={menuSections}
+                  selectedKey={selectedKey}
+                  onNavigate={() => setDrawerOpen(false)}
+                />
+              </div>
+              <div className="border-border border-t px-3 py-3">
+                <Link
+                  href="/"
+                  onClick={() => setDrawerOpen(false)}
+                  className="text-foreground-muted hover:bg-surface-subtle hover:text-foreground flex items-center gap-3 rounded-md px-3 py-2 text-sm"
+                >
+                  <ExternalLink className="h-4 w-4" aria-hidden />
+                  View site
+                </Link>
+              </div>
             </div>
           </div>
         )}
@@ -287,13 +299,6 @@ export default function AdminLayoutClient({
               <Breadcrumbs pathname={pathname} />
             </div>
             <div className="flex shrink-0 items-center gap-3">
-              <Link
-                href="/"
-                className="text-foreground-muted hover:text-foreground hidden items-center gap-1.5 text-sm min-[901px]:inline-flex"
-              >
-                View site
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-              </Link>
               <AdminDropdown
                 trigger={
                   <button

@@ -14,7 +14,13 @@ export default async function AdminUserDetailPage({
     isUuid(id) ? fetchUser(id) : null,
     getCurrentAdmin(),
   ]);
+  const loadError = user && !user.data && user.status !== 404 ? user.error : undefined;
   return (
-    <UserDetailClient userId={id} initialUser={user?.data ?? null} currentAdmin={currentAdmin} />
+    <UserDetailClient
+      userId={id}
+      initialUser={user?.data ?? null}
+      currentAdmin={currentAdmin}
+      loadError={loadError}
+    />
   );
 }

@@ -10,18 +10,29 @@ export function useClicksByUser(limit = 20) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       setLoading(true);
       setError(null);
-      const result = await fetchClicksByUser(limit);
-      if (result.error) {
-        setError(result.error);
-      } else if (result.data) {
-        setClicksByUser(result.data);
+      try {
+        const result = await fetchClicksByUser(limit);
+        if (cancelled) return;
+        if (result.error) {
+          setError(result.error);
+        } else if (result.data) {
+          setClicksByUser(result.data);
+        }
+      } catch {
+        if (cancelled) return;
+        setError('Failed to load user click data');
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     }
-    load();
+    void load();
+    return () => {
+      cancelled = true;
+    };
   }, [limit]);
 
   return { clicksByUser, loading, error };

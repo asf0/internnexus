@@ -16,7 +16,7 @@ interface RelatedJobsProps {
  */
 export default function RelatedJobs({ company, category, jobs }: RelatedJobsProps) {
   const companyJobs = jobs.filter((job) => job.company === company).slice(0, 5);
-  const categoryJobs = jobs.filter((job) => job.company !== company).slice(0, 5);
+  const categoryJobs = category ? jobs.filter((job) => job.company !== company).slice(0, 5) : [];
 
   if (companyJobs.length === 0 && categoryJobs.length === 0) return null;
 

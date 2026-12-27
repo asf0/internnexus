@@ -73,6 +73,21 @@ describe('api.server helpers', () => {
       const response = new Response('plain text', { status: 503 });
       await expect(parseBackendError(response)).resolves.toBe('Request failed (503)');
     });
+
+    it('extracts FastAPI 422 validation error arrays and falls back to status text for empty objects', async () => {
+      const validationRes = new Response(
+        JSON.stringify({
+          detail: [{ loc: ['body', 'apply_url'], msg: 'apply_url must be http or https' }],
+        }),
+        { status: 422 }
+      );
+      await expect(parseBackendError(validationRes)).resolves.toBe(
+        'apply_url must be http or https'
+      );
+
+      const emptyJsonRes = new Response(JSON.stringify({}), { status: 500 });
+      await expect(parseBackendError(emptyJsonRes)).resolves.toBe('Request failed (500)');
+    });
   });
 
   describe('backendFetch', () => {

@@ -79,8 +79,10 @@ export default function PipelineRunsClient({
   const [runModalOpen, setRunModalOpen] = useState(false);
   const [selectedRun, setSelectedRun] = useState<PipelineRunDetail | null>(null);
 
-  const pendingCommands = commands?.filter((command) => command.status === 'pending').length ?? 0;
-  const isActive = latestRun?.status === 'running' || pendingCommands > 0;
+  const activeCommands =
+    commands?.filter((command) => command.status === 'pending' || command.status === 'running')
+      .length ?? 0;
+  const isActive = latestRun?.status === 'running' || activeCommands > 0;
 
   // Keep the page live while something is running or waiting in the queue.
   useEffect(() => {
