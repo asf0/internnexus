@@ -2,8 +2,6 @@
 ARG NODE_IMAGE=node:26.13.1-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc
 FROM ${NODE_IMAGE} AS base
 
-ARG VCS_REF=unknown
-
 RUN npm install --global pnpm@12.21.0
 
 WORKDIR /app
@@ -40,9 +38,6 @@ RUN chmod -R go-w /app/.next/standalone /app/.next/static /app/public
 # Use Node.js slim image since standalone output requires Node.js runtime
 FROM ${NODE_IMAGE} AS production
 
-ARG VCS_REF=unknown
-LABEL org.opencontainers.image.revision=$VCS_REF
-
 WORKDIR /app
 
 # The compose health check runs every 30s. Using curl avoids spawning a full
@@ -74,3 +69,7 @@ EXPOSE 3000
 
 # Run the standalone server
 CMD ["node", "server.js"]
+
+# Keep the per-commit revision out of RUN cache keys.
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF
