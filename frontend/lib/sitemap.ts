@@ -15,12 +15,13 @@ export const URLS_PER_SITEMAP = 50000;
 /** Static pages plus hub pages; all of it goes in the `hubs` sitemap. */
 export function buildStaticRoutes(
   baseUrl: string,
-  hubs: { companies: string[]; categories: string[] } = { companies: [], categories: [] }
+  hubs: { companies: string[]; categories: string[] } = { companies: [], categories: [] },
+  now: Date = new Date()
 ): MetadataRoute.Sitemap {
   const routes: MetadataRoute.Sitemap = [
     {
       url: baseUrl,
-      lastModified: new Date(),
+      lastModified: now,
       changeFrequency: 'daily',
       priority: 1,
     },
@@ -44,13 +45,13 @@ export function buildStaticRoutes(
     },
     {
       url: `${baseUrl}/companies`,
-      lastModified: new Date(),
+      lastModified: now,
       changeFrequency: 'daily',
       priority: 0.7,
     },
     {
       url: `${baseUrl}/categories`,
-      lastModified: new Date(),
+      lastModified: now,
       changeFrequency: 'daily',
       priority: 0.7,
     },
