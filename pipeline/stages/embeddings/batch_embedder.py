@@ -12,7 +12,7 @@ from uuid import UUID
 from sqlalchemy import String, cast, column, func, or_, select, update, values
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import load_only
 
 from internnexus_core.embedding import EmbeddingAuthError
 from internnexus_core.text import clean_text_for_embedding, embedding_input_hash, job_embedding_text
@@ -139,15 +139,21 @@ async def _fetch_job_ids_batch(
 
 
 async def _fetch_jobs_by_ids(db: AsyncSession, job_ids: list[UUID]) -> list[Job]:
-    """Fetch specific jobs by ID for retry."""
+    """Load only the fields used by embedding batches and retry logging."""
     if not job_ids:
         return []
     result = await db.execute(
         select(Job)
         .where(Job.id.in_(job_ids))
         .options(
-            defer(Job.description_embedding),
-            defer(Job.search_vector),
+            load_only(
+                Job.id,
+                Job.title,
+                Job.company,
+                Job.description_text,
+                Job.embedding_input_hash,
+                raiseload=True,
+            ),
         )
     )
     jobs = result.scalars().all()

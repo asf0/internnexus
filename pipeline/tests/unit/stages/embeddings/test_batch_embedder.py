@@ -448,3 +448,21 @@ async def test_skip_markers_are_written_in_id_order():
     params = statements[0].compile(dialect=postgresql.dialect()).params
     ids = [value for value in params.values() if isinstance(value, UUID)]
     assert ids == [low, high]
+
+
+@pytest.mark.asyncio
+async def test_fetch_jobs_projects_only_embedding_and_retry_fields():
+    class CaptureDb:
+        async def execute(self, stmt):
+            sql = str(stmt.compile(dialect=postgresql.dialect()))
+            columns = sql.partition("FROM")[0].removeprefix("SELECT ").strip().split(", ")
+            assert set(columns) == {
+                "jobs.id",
+                "jobs.title",
+                "jobs.company",
+                "jobs.description_text",
+                "jobs.embedding_input_hash",
+            }
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    assert await batch_embedder._fetch_jobs_by_ids(CaptureDb(), [uuid4()]) == []
