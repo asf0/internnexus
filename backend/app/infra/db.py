@@ -163,8 +163,9 @@ async def heavy_query_session(
                 {"limit": f"{HEAVY_QUERY_TIMEOUT_SECONDS}s", "work_mem": HEAVY_QUERY_WORK_MEM},
             )
             if text_search:
-                for name, value in _TEXT_SEARCH_PLANNING.items():
-                    await session.execute(select(func.set_config(name, value, True)))
+                await session.execute(
+                    select(*(func.set_config(name, value, True) for name, value in _TEXT_SEARCH_PLANNING.items()))
+                )
             yield session
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:

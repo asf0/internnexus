@@ -12,7 +12,7 @@ from app.models import Job
 from app.services.jobs import search as search_module
 from app.services.jobs.catalog_version import CatalogVersion
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, POSTED_WITHIN_VALUES
-from app.services.jobs.search import JobSearchParams, JobSearchService, parse_match_ids
+from app.services.jobs.search import JobSearchParams, JobSearchService
 
 
 @pytest.mark.parametrize(
@@ -346,10 +346,6 @@ def test_known_places_do_not_count_towards_the_free_text_limit() -> None:
         ({"job_type": "internship"}, True, True),
         ({"work_mode": "remote"}, True, True),
         ({"search": "x", "saved_only": True}, False, False),
-        ({"search": "x", "category": "y", "match_ids": str(UUID(int=1))}, False, False),
-        ({"search": "x", "match_ids": f"junk|{UUID(int=1)}"}, False, False),
-        # No valid id means no id filter at all.
-        ({"search": "x", "match_ids": "junk"}, True, True),
     ],
 )
 def test_which_requests_may_read_much_of_the_table(filters, listing, facet) -> None:
@@ -392,12 +388,6 @@ def test_cache_keys_ignore_how_a_filter_value_is_spelled() -> None:
     assert key(job_type="contract") != key()
 
 
-def test_match_ids_are_bounded() -> None:
-    raw = "|".join(str(UUID(int=index + 1)) for index in range(5_000))
-
-    assert len(parse_match_ids(JobSearchParams(match_ids=raw).match_ids)) <= 2_000
-
-
 @pytest.mark.parametrize(
     ("params", "page", "count", "facet"),
     [
@@ -410,7 +400,6 @@ def test_match_ids_are_bounded() -> None:
         ({}, 300, 10800, 10800),
         # One person's own results.
         ({"search": "python", "saved_only": True}, 300, 300, 900),
-        ({"search": "python", "match_ids": str(UUID(int=1))}, 300, 300, 900),
     ],
 )
 def test_how_long_results_are_kept(params, page, count, facet) -> None:

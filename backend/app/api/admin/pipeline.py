@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from uuid import UUID
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +19,7 @@ from app.infra.db import get_db
 from app.models import PipelineCommand, PipelineCommandStatus, PipelineRun, PipelineRunStatus, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
-from .shared import VALID_PIPELINE_STEPS, _add_admin_audit_log, paginate
+from .shared import VALID_PIPELINE_STEPS, _add_admin_audit_log, paginate, parse_enum
 from app.infra.commit import commit_or_500
 
 router = APIRouter()
@@ -131,18 +129,10 @@ async def list_pipeline_runs(
     # Build base query
     query = select(PipelineRun)
 
-    # Apply status filter if provided
-    if status:
-        try:
-            status_enum = PipelineRunStatus(status)
-            query = query.where(PipelineRun.status == status_enum)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid status. Must be one of: running, completed, failed",
-            )
+    status_enum = parse_enum(PipelineRunStatus, status, "status")
+    if status_enum is not None:
+        query = query.where(PipelineRun.status == status_enum)
 
-    # Get total count
     return await paginate(
         db,
         base_query=query,
@@ -154,14 +144,11 @@ async def list_pipeline_runs(
     )
 
 
-
-
 def _command_response(command: PipelineCommand, requested_by_email: str | None = None) -> PipelineCommandResponse:
     return PipelineCommandResponse(
         id=command.id,
         status=command.status.value,
         step=command.step,
-        skip_discover=command.skip_discover,
         dry_run=command.dry_run,
         process_all=command.process_all,
         test_mode=command.test_mode,
@@ -188,21 +175,14 @@ async def list_pipeline_commands(
     status: Annotated[str | None, Query(description="pending, running, completed or failed")] = None,
 ) -> AdminListResponse[PipelineCommandResponse]:
     """List pipeline commands, newest first, with the requesting admin's email."""
+    status_enum = parse_enum(PipelineCommandStatus, status, "status")
     query = select(PipelineCommand, User.email.label("requested_by_email")).outerjoin(
         User, User.id == PipelineCommand.requested_by
     )
-    if status:
-        try:
-            query = query.where(PipelineCommand.status == PipelineCommandStatus(status))
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid status. Must be one of: pending, running, completed, failed",
-            )
-
     count_stmt = select(func.count(PipelineCommand.id))
-    if status:
-        count_stmt = count_stmt.where(PipelineCommand.status == PipelineCommandStatus(status))
+    if status_enum is not None:
+        query = query.where(PipelineCommand.status == status_enum)
+        count_stmt = count_stmt.where(PipelineCommand.status == status_enum)
 
     return await paginate(
         db,
@@ -242,7 +222,6 @@ async def trigger_pipeline_run(
     command = PipelineCommand(
         status=PipelineCommandStatus.pending,
         step=data.step,
-        skip_discover=data.skip_discover,
         dry_run=data.dry_run,
         process_all=data.process_all,
         test_mode=data.test_mode,
@@ -262,34 +241,3 @@ async def trigger_pipeline_run(
     await commit_or_500(db, operation="trigger pipeline run", detail="Database operation failed")
     await db.refresh(command)
     return _command_response(command, None)
-
-
-@router.get("/pipeline-runs/{run_id}", responses={404: {"description": "Not found"}})
-@limiter.limit(RATE_LIMITS["admin_read"])
-async def get_pipeline_run(
-    request: Request,
-    admin: AdminDep,
-    run_id: UUID,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> PipelineRunResponse:
-    """Get a single pipeline run by ID.
-
-    Args:
-        request: FastAPI request object for rate limiting
-        admin: Authenticated admin user
-        run_id: UUID of the pipeline run
-        db: Database session
-
-    Returns:
-        Pipeline run details
-
-    Raises:
-        HTTPException: 404 if pipeline run not found
-    """
-    result = await db.execute(select(PipelineRun).where(PipelineRun.id == run_id))
-    run = result.scalar_one_or_none()
-
-    if run is None:
-        raise HTTPException(status_code=404, detail="Pipeline run not found")
-
-    return PipelineRunResponse.model_validate(run)

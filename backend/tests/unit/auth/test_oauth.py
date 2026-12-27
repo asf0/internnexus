@@ -82,8 +82,10 @@ async def test_google_rejects_string_false_email_verification() -> None:
 async def test_github_requires_application_binding() -> None:
     settings = SimpleNamespace(gh_client_id="client", gh_client_secret="secret")
     clients = [
-        FakeClient(gets=[FakeResponse({"id": 7, "login": "octocat"})]),
-        FakeClient(gets=[], posts=[FakeResponse({}, status_code=404)]),
+        FakeClient(
+            gets=[FakeResponse({"id": 7, "login": "octocat"})],
+            posts=[FakeResponse({}, status_code=404)],
+        ),
     ]
     with (
         patch("app.auth.oauth.get_settings", return_value=settings),
@@ -97,15 +99,15 @@ async def test_github_requires_application_binding() -> None:
 async def test_github_uses_verified_primary_email() -> None:
     settings = SimpleNamespace(gh_client_id="client", gh_client_secret="secret")
     clients = [
-        FakeClient(gets=[FakeResponse({"id": 7, "name": "Octo", "avatar_url": "https://img"})]),
         FakeClient(
             gets=[
+                FakeResponse({"id": 7, "name": "Octo", "avatar_url": "https://img"}),
                 FakeResponse(
                     [
                         {"email": "other@example.com", "primary": False, "verified": True},
                         {"email": "primary@example.com", "primary": True, "verified": True},
                     ]
-                )
+                ),
             ],
             posts=[FakeResponse({})],
         ),
@@ -122,9 +124,11 @@ async def test_github_uses_verified_primary_email() -> None:
 async def test_github_rejects_unverified_primary_email() -> None:
     settings = SimpleNamespace(gh_client_id="client", gh_client_secret="secret")
     clients = [
-        FakeClient(gets=[FakeResponse({"id": 7})]),
         FakeClient(
-            gets=[FakeResponse([{"email": "primary@example.com", "primary": True, "verified": False}])],
+            gets=[
+                FakeResponse({"id": 7}),
+                FakeResponse([{"email": "primary@example.com", "primary": True, "verified": False}]),
+            ],
             posts=[FakeResponse({})],
         ),
     ]
@@ -133,6 +137,28 @@ async def test_github_rejects_unverified_primary_email() -> None:
         patch("app.auth.oauth.httpx.AsyncClient", _client_factory(clients)),
     ):
         with pytest.raises(OAuthVerificationError, match="no verified primary email"):
+            await verify_github_token("token")
+
+
+@pytest.mark.asyncio
+async def test_disabled_providers_fail_before_outbound_http() -> None:
+    settings = SimpleNamespace(
+        google_client_id="",
+        google_client_secret="",
+        gh_client_id="",
+        gh_client_secret="",
+    )
+
+    def _forbid_http(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("httpx.AsyncClient must not be called when provider is disabled")
+
+    with (
+        patch("app.auth.oauth.get_settings", return_value=settings),
+        patch("app.auth.oauth.httpx.AsyncClient", _forbid_http),
+    ):
+        with pytest.raises(OAuthVerificationError, match="Provider is disabled"):
+            await verify_google_token("token")
+        with pytest.raises(OAuthVerificationError, match="Provider is disabled"):
             await verify_github_token("token")
 
 

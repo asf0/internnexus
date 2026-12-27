@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import enum
 import math
 from collections.abc import Sequence
 from typing import Annotated
@@ -37,29 +36,16 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.jobs.cache_invalidation import invalidate_job_detail_cache
 from app.services.jobs.catalog_counts import get_catalog_counts
 
-from .shared import _add_admin_audit_log
+from .shared import _add_admin_audit_log, parse_enum, validate_sort
 from app.infra.commit import commit_or_500
 
 router = APIRouter()
-_DUPLICATE_JOB_DETAIL = "Job with this title, company, and URL already exists"
+_DUPLICATE_JOB_DETAIL = "Job with this apply URL already exists"
 _JOB_NOT_FOUND = "Job not found"
 # Up to here a page of the default order is read through the date index. Each job
 # skipped costs a random read, so further in, reading and sorting them all is faster.
 _MAX_INDEXED_OFFSET = 10_000
 _JOB_SORT_FIELDS = {"posted_at", "title", "company", "click_count", "last_seen"}
-
-
-def _parse_enum[E: enum.Enum](enum_cls: type[E], value: str | None, name: str) -> E | None:
-    """Parse an optional enum query value or raise the admin 400."""
-    if not value:
-        return None
-    try:
-        return enum_cls(value)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid {name}. Must be one of: {[member.value for member in enum_cls]}",
-        )
 
 
 def _set_active(job: Job, is_active: bool) -> None:
@@ -170,22 +156,15 @@ async def list_jobs(
     Returns:
         Paginated list of jobs with click counts
     """
-    if sort_by not in _JOB_SORT_FIELDS:
-        raise HTTPException(
-            status_code=400, detail=f"Invalid sort_by. Must be one of: {sorted(_JOB_SORT_FIELDS)}"
-        )
-    if sort_order not in ("asc", "desc"):
-        raise HTTPException(status_code=400, detail="Invalid sort_order. Must be one of: asc, desc")
-    source_enum = _parse_enum(JobSource, source, "source")
-    job_type_enum = _parse_enum(JobType, job_type, "job_type")
-    work_mode_enum = _parse_enum(WorkMode, work_mode, "work_mode")
+    validate_sort(sort_by, sort_order, _JOB_SORT_FIELDS)
+    source_enum = parse_enum(JobSource, source, "source")
+    job_type_enum = parse_enum(JobType, job_type, "job_type")
+    work_mode_enum = parse_enum(WorkMode, work_mode, "work_mode")
 
     filters = []
     if search:
-        search_pattern = f"%{search.lower()}%"
-        filters.append(
-            (func.lower(Job.title).ilike(search_pattern)) | (func.lower(Job.company).ilike(search_pattern))
-        )
+        search_pattern = f"%{search}%"
+        filters.append(Job.title.ilike(search_pattern) | Job.company.ilike(search_pattern))
     if company:
         filters.append(func.lower(Job.company) == company.lower())
     if category:
@@ -202,13 +181,16 @@ async def list_jobs(
 
     total = (await db.execute(select(func.count()).select_from(Job).where(*filters))).scalar_one()
     offset = (page - 1) * page_size
-    # Not with a text filter: walking the jobs by date is slow if few of them match,
-    # and PostgreSQL cannot estimate how many will.
-    newest_first = sort_by == "posted_at" and sort_order == "desc"
-    if newest_first and offset <= _MAX_INDEXED_OFFSET and not (search or company):
-        jobs = await _newest_jobs(db, filters, offset=offset, limit=page_size)
+    if offset >= total:
+        jobs: list[Job] = []
     else:
-        jobs = await _sorted_jobs(db, filters, sort_by, sort_order, offset=offset, limit=page_size)
+        # Not with a text filter: walking the jobs by date is slow if few of them match,
+        # and PostgreSQL cannot estimate how many will.
+        newest_first = sort_by == "posted_at" and sort_order == "desc"
+        if newest_first and offset <= _MAX_INDEXED_OFFSET and not (search or company):
+            jobs = await _newest_jobs(db, filters, offset=offset, limit=page_size)
+        else:
+            jobs = await _sorted_jobs(db, filters, sort_by, sort_order, offset=offset, limit=page_size)
 
     clicks = await _count_clicks(db, [job.id for job in jobs])
     return AdminListResponse(
@@ -439,8 +421,7 @@ async def create_job(
 ) -> AdminJobResponse:
     """Create a new job manually via admin interface.
 
-    Generates a unique fingerprint from title+company+apply_url and sets
-    source to 'manual'.
+    Generates a unique fingerprint from apply_url and sets source to 'manual'.
 
     Args:
         request: FastAPI request object for rate limiting
@@ -484,27 +465,6 @@ async def create_job(
     if existing_job:
         raise HTTPException(status_code=400, detail=_DUPLICATE_JOB_DETAIL)
 
-    # Parse optional enum fields
-    job_type = None
-    if data.job_type:
-        try:
-            job_type = JobType(data.job_type)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid job_type. Must be one of: {[t.value for t in JobType]}",
-            )
-
-    work_mode = None
-    if data.work_mode:
-        try:
-            work_mode = WorkMode(data.work_mode)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid work_mode. Must be one of: {[w.value for w in WorkMode]}",
-            )
-
     # Create job
     new_job = Job(
         fingerprint=fingerprint,
@@ -516,8 +476,8 @@ async def create_job(
         description_text=description_text,
         embedding_input_hash=embedding_input_hash(job_embedding_text(title, description_text)),
         job_category=job_category,
-        job_type=job_type,
-        work_mode=work_mode,
+        job_type=data.job_type,
+        work_mode=data.work_mode,
         posted_at=data.posted_at or datetime.now(timezone.utc),
         is_active=True,
     )
@@ -626,14 +586,6 @@ async def bulk_job_action(
     Raises:
         HTTPException: 400 if invalid action
     """
-    # Validate action
-    valid_actions = ["activate", "deactivate", "delete"]
-    if data.action not in valid_actions:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid action. Must be one of: {valid_actions}",
-        )
-
     # Determine new is_active value
     new_is_active = data.action == "activate"
 

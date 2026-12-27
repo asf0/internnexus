@@ -90,14 +90,14 @@ class SearchLexer:
     _FIELD_GROUP_START_RE = re.compile(r"(\w+):\(", re.IGNORECASE)
     # Tokens start after a delimiter, so operators only need checking at their end.
     TOKEN_PATTERNS = [
-        (r'"([^"]*)"', TokenType.QUOTE),
-        (rf"(\bAND){_OPERATOR_END}", TokenType.AND),
-        (rf"(\bOR){_OPERATOR_END}", TokenType.OR),
-        (rf"(\bNOT){_OPERATOR_END}", TokenType.NOT),
-        (r"(\()", TokenType.LPAREN),
-        (r"(\))", TokenType.RPAREN),
-        (rf'(\w+):([^{_DELIMITERS}]+|"[^"]*")', TokenType.FIELD),
-        (r"([^\s()]+)", TokenType.WORD),
+        (re.compile(r'"([^"]*)"', re.IGNORECASE), TokenType.QUOTE),
+        (re.compile(rf"(\bAND){_OPERATOR_END}", re.IGNORECASE), TokenType.AND),
+        (re.compile(rf"(\bOR){_OPERATOR_END}", re.IGNORECASE), TokenType.OR),
+        (re.compile(rf"(\bNOT){_OPERATOR_END}", re.IGNORECASE), TokenType.NOT),
+        (re.compile(r"(\()", re.IGNORECASE), TokenType.LPAREN),
+        (re.compile(r"(\))", re.IGNORECASE), TokenType.RPAREN),
+        (re.compile(rf'(\w+):([^{_DELIMITERS}]+|"[^"]*")', re.IGNORECASE), TokenType.FIELD),
+        (re.compile(r"([^\s()]+)", re.IGNORECASE), TokenType.WORD),
     ]
 
     def __init__(self, query: str):
@@ -138,8 +138,6 @@ class SearchLexer:
     def _append_token(self, token_type: TokenType, match: re.Match[str]) -> None:
         if token_type == TokenType.FIELD:
             self.tokens.append(Token(token_type, match.group(2), field=match.group(1)))
-        elif token_type == TokenType.QUOTE:
-            self.tokens.append(Token(token_type, match.group(1)))
         else:
             self.tokens.append(Token(token_type, match.group(1)))
 
@@ -153,8 +151,7 @@ class SearchLexer:
                 continue
 
             matched = False
-            for pattern, token_type in self.TOKEN_PATTERNS:
-                regex = re.compile(pattern, re.IGNORECASE)
+            for regex, token_type in self.TOKEN_PATTERNS:
                 match = regex.match(self.query, self.pos)
                 if match:
                     self._append_token(token_type, match)
@@ -312,38 +309,3 @@ def parse_search_query(query: str) -> ParsedSearch:
         return ParsedSearch(
             is_boolean=False, original_query=original_query, simple_terms=simple_terms
         )
-
-
-def extract_search_terms(parsed: ParsedSearch) -> list[str]:
-    """Extract all search terms from a parsed query for embedding."""
-    terms: list[str] = []
-
-    def extract_from_expr(expr: BooleanExpr | SearchTerm) -> None:
-        if isinstance(expr, SearchTerm):
-            if not expr.is_exact:
-                terms.append(expr.value)
-        elif isinstance(expr, BooleanExpr):
-            for term in expr.terms:
-                extract_from_expr(term)
-
-    if parsed.is_boolean and parsed.expression:
-        extract_from_expr(parsed.expression)
-    else:
-        terms.extend(parsed.simple_terms)
-
-    return terms
-
-
-def has_field_restriction(parsed: ParsedSearch, field: str) -> bool:
-    """Check if query has restrictions on a specific field."""
-
-    def check_expr(expr: BooleanExpr | SearchTerm) -> bool:
-        if isinstance(expr, SearchTerm):
-            return expr.field == field.lower()
-        elif isinstance(expr, BooleanExpr):
-            return any(check_expr(t) for t in expr.terms)
-        return False
-
-    if parsed.is_boolean and parsed.expression:
-        return check_expr(parsed.expression)
-    return False

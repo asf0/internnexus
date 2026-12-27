@@ -6,14 +6,10 @@ from typing import Annotated
 
 import csv
 import io
-import logging
-import typing
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -21,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.schemas.admin import (
     AdminListResponse,
     AdminUserResponse,
+    GrantAdminRequest,
     JobClickResponse,
     UserNotesUpdateRequest,
 )
@@ -30,24 +27,19 @@ from app.infra.db import get_db
 from app.models import Admin, AdminRole, Job, JobClick, MCPApiKey, Session, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
-from .shared import _add_admin_audit_log, paginate, paginate_job_clicks
+from .shared import _add_admin_audit_log, paginate, parse_required_enum, validate_sort
 from app.infra.commit import commit_or_500, conflict_on_integrity_error
 from app.services.users.admin_roles import LastSuperAdminError, ensure_another_super_admin_remains
 
-logger = logging.getLogger(__name__)
 router = APIRouter()
 _USER_NOT_FOUND = "User not found"
 
 
 def _base_user_query():
-    """User select with admin/accounts eager-loaded and newest-first ordering."""
-    return (
-        select(User)
-        .options(
-            selectinload(User.admin),
-            selectinload(User.accounts),
-        )
-        .order_by(User.created_at.desc())
+    """User select with admin/accounts eager-loaded."""
+    return select(User).options(
+        selectinload(User.admin),
+        selectinload(User.accounts),
     )
 
 
@@ -72,13 +64,6 @@ async def _get_user_or_404(db: AsyncSession, user_id: UUID, *, stmt=None) -> Use
 # ============================================================================
 # User Management Endpoints
 # ============================================================================
-
-
-class GrantAdminRequest(BaseModel):
-    """Schema for granting admin access request."""
-
-    notes: str | None = None
-    role: str = "admin"
 
 
 @router.get("/users")
@@ -113,12 +98,7 @@ async def list_users(
         "email": func.lower(User.email),
         "name": func.lower(User.name),
     }
-    if sort_by not in sort_columns:
-        raise HTTPException(
-            status_code=400, detail=f"Invalid sort_by. Must be one of: {sorted(sort_columns)}"
-        )
-    if sort_order not in ("asc", "desc"):
-        raise HTTPException(status_code=400, detail="Invalid sort_order. Must be one of: asc, desc")
+    validate_sort(sort_by, sort_order, sort_columns)
     ascending = sort_order == "asc"
     column = sort_columns[sort_by]
     primary = column.asc() if ascending else column.desc()
@@ -127,7 +107,7 @@ async def list_users(
     tiebreak = User.id.asc() if ascending else User.id.desc()
 
     # Build base query with relationships
-    query = _base_user_query().order_by(None)
+    query = _base_user_query()
 
     # Apply search filter
     if search:
@@ -185,26 +165,9 @@ async def export_users_csv(
     request: Request,
     admin: AdminDep,
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> StreamingResponse:
-    """Export all users as a CSV file.
-
-    Args:
-        request: FastAPI request object for rate limiting
-        admin: Authenticated admin user
-        db: Database session
-
-    Returns:
-        StreamingResponse with CSV content for download
-    """
-    # Query all users with admin and account relationships
-    query = (
-        select(User)
-        .options(
-            selectinload(User.admin),
-            selectinload(User.accounts),
-        )
-        .order_by(User.created_at.desc())
-    )
+) -> Response:
+    """Export all users as a CSV file."""
+    query = _base_user_query().order_by(User.created_at.desc())
 
     result = await db.execute(query)
     users = result.scalars().all()
@@ -261,15 +224,8 @@ async def export_users_csv(
     )
     await commit_or_500(db, operation="record user export", detail="Database operation failed")
 
-    # Reset buffer position
-    output.seek(0)
-
-    # Create streaming response
-    def iter_csv() -> typing.Iterator[str]:
-        yield output.getvalue()
-
-    return StreamingResponse(
-        iter_csv(),
+    return Response(
+        content=output.getvalue(),
         media_type="text/csv",
         headers={
             "Content-Disposition": f"attachment; filename=users_export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
@@ -332,13 +288,7 @@ async def grant_admin(
     await _get_user_or_404(db, user_id)
 
     # Validate role
-    try:
-        role = AdminRole(data.role)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid role. Must be one of: {[r.value for r in AdminRole]}",
-        )
+    role = parse_required_enum(AdminRole, data.role, "role")
 
     # Check if admin record already exists
     admin_result = await db.execute(select(Admin).where(Admin.user_id == user_id))
@@ -599,19 +549,43 @@ async def get_user_clicks(
     Raises:
         HTTPException: 404 if user not found
     """
-    # Ensure the user exists before proceeding.
-    await _get_user_or_404(db, user_id)
+    # Ensure the user exists and capture email/name to avoid redundant User outer join.
+    user = await _get_user_or_404(db, user_id)
+    user_email = user.email
+    user_name = user.name
 
-    # Build base query with join to get user info
     base_query = (
-        select(JobClick, Job.title, Job.company, Job.apply_url, User.email, User.name)
+        select(JobClick, Job.title, Job.company, Job.apply_url)
         .join(Job, JobClick.job_id == Job.id)
-        .outerjoin(User, JobClick.user_id == User.id)
         .where(JobClick.user_id == user_id)
-        .order_by(JobClick.clicked_at.desc())
     )
+    count_stmt = select(func.count(JobClick.id)).where(JobClick.user_id == user_id)
 
-    return await paginate_job_clicks(db, base_query, page=page, page_size=page_size)
+    def _map(row) -> JobClickResponse:
+        return JobClickResponse(
+            id=row.JobClick.id,
+            job_id=row.JobClick.job_id,
+            job_title=row.title,
+            company=row.company,
+            apply_url=row.apply_url,
+            user_id=row.JobClick.user_id,
+            user_email=user_email,
+            user_name=user_name,
+            clicked_at=row.JobClick.clicked_at,
+            utm_source=row.JobClick.utm_source,
+            utm_medium=row.JobClick.utm_medium,
+            utm_campaign=row.JobClick.utm_campaign,
+        )
+
+    return await paginate(
+        db,
+        base_query=base_query,
+        page=page,
+        page_size=page_size,
+        mapper=_map,
+        order_by=(JobClick.clicked_at.desc(), JobClick.id.desc()),
+        count_stmt=count_stmt,
+    )
 
 
 @router.patch("/users/{user_id}/notes", responses={404: {"description": "Not found"}})

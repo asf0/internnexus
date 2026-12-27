@@ -26,10 +26,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=builder --chown=appuser:appuser /app/backend /app/backend
+COPY --from=builder --chown=appuser:appuser /app/backend/alembic.ini /app/backend/alembic.ini
+COPY --from=builder --chown=appuser:appuser /app/backend/alembic /app/backend/alembic
 
-ENV PATH=/opt/venv/bin:$PATH \
-    PYTHONPATH=/app/backend
+ENV PATH=/opt/venv/bin:$PATH
 USER appuser
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

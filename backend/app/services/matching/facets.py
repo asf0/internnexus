@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
+
 from app.schemas.matching import FacetItem, LocationFacetItem, MatchFacetsResponse, MatchResult
+
+
+def _count_facets(values: Iterable[str]) -> list[FacetItem]:
+    return [FacetItem(value=value, label=value, count=count) for value, count in Counter(values).most_common()]
+
 
 def calculate_facets(matches: list[MatchResult]) -> MatchFacetsResponse:
     """Calculate facet values and counts from a list of matches.
@@ -13,59 +21,12 @@ def calculate_facets(matches: list[MatchResult]) -> MatchFacetsResponse:
     Returns:
         MatchFacetsResponse with companies, categories, job_types, work_modes, and locations
     """
-    # Count companies
-    company_counts: dict[str, int] = {}
-    for match in matches:
-        company = match.company
-        company_counts[company] = company_counts.get(company, 0) + 1
-
-    companies = [
-        FacetItem(value=company, label=company, count=count)
-        for company, count in sorted(company_counts.items(), key=lambda x: x[1], reverse=True)
-    ]
-
-    # Count categories
-    category_counts: dict[str, int] = {}
-    for match in matches:
-        if match.job_category:
-            category_counts[match.job_category] = category_counts.get(match.job_category, 0) + 1
-
-    categories = [
-        FacetItem(value=cat, label=cat, count=count)
-        for cat, count in sorted(category_counts.items(), key=lambda x: x[1], reverse=True)
-    ]
-
-    # Count job types
-    job_type_counts: dict[str, int] = {}
-    for match in matches:
-        if match.job_type:
-            job_type_counts[match.job_type] = job_type_counts.get(match.job_type, 0) + 1
-
-    job_types = [
-        FacetItem(value=jt, label=jt, count=count)
-        for jt, count in sorted(job_type_counts.items(), key=lambda x: x[1], reverse=True)
-    ]
-
-    # Count work modes
-    work_mode_counts: dict[str, int] = {}
-    for match in matches:
-        if match.work_mode:
-            work_mode_counts[match.work_mode] = work_mode_counts.get(match.work_mode, 0) + 1
-
-    work_modes = [
-        FacetItem(value=wm, label=wm, count=count)
-        for wm, count in sorted(work_mode_counts.items(), key=lambda x: x[1], reverse=True)
-    ]
-
-    # Build location hierarchy
-    locations = build_location_hierarchy(matches)
-
     return MatchFacetsResponse(
-        companies=companies,
-        categories=categories,
-        job_types=job_types,
-        work_modes=work_modes,
-        locations=locations,
+        companies=_count_facets(match.company for match in matches),
+        categories=_count_facets(match.job_category for match in matches if match.job_category),
+        job_types=_count_facets(match.job_type for match in matches if match.job_type),
+        work_modes=_count_facets(match.work_mode for match in matches if match.work_mode),
+        locations=build_location_hierarchy(matches),
         total_matches=len(matches),
     )
 

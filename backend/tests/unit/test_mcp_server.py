@@ -11,7 +11,7 @@ from sqlalchemy.exc import MissingGreenlet
 from starlette.testclient import TestClient
 
 from app import mcp_server
-from app.mcp_server import _error_category, _job_detail_dict, _search_result_dict, mcp, tracked_tool
+from app.mcp_server import MCPAuthContext, _error_category, _job_detail_dict, _search_result_dict, mcp, tracked_tool
 
 
 @pytest.mark.asyncio
@@ -54,7 +54,7 @@ def test_sqlalchemy_errors_are_reported_as_database_errors():
 @pytest.mark.asyncio
 async def test_database_tool_failure_is_logged_and_recorded(monkeypatch, caplog):
     user_id, key_id, job_id = uuid4(), uuid4(), uuid4()
-    context = SimpleNamespace(user=SimpleNamespace(id=user_id), key_id=key_id)
+    context = MCPAuthContext(user_id=user_id, key_id=key_id)
     record_invocation = AsyncMock()
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
     monkeypatch.setattr(mcp_server, "record_mcp_invocation", record_invocation)
@@ -221,14 +221,14 @@ def signed_in(monkeypatch):
     """A resolved caller, no maintenance, analytics captured; returns (context, recorder)."""
     from app.schemas.maintenance import MaintenanceStatus
 
-    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    context = MCPAuthContext(user_id=uuid4(), key_id=uuid4())
     recorder = AsyncMock()
     monkeypatch.setattr(mcp_server, "get_cached_status", AsyncMock(return_value=MaintenanceStatus(enabled=False)))
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
     monkeypatch.setattr(mcp_server, "record_mcp_invocation", recorder)
     monkeypatch.setattr(mcp_server, "get_settings", lambda: SimpleNamespace(redis_url=""))
     monkeypatch.setattr(mcp_server.db_runtime, "AsyncSessionLocal", _FakeSessionFactory())
-    mcp_server._rate_windows.pop(context.user.id, None)
+    mcp_server._rate_windows.pop(context.user_id, None)
     return context, recorder
 
 
@@ -237,7 +237,7 @@ async def test_missing_job_reaches_the_client_as_a_readable_tool_error(signed_in
     """Through the SDK entry point: only ToolError text is shown to the calling agent."""
     _, recorder = signed_in
     monkeypatch.setattr(
-        mcp_server, "JobRepository", lambda _session: SimpleNamespace(get_by_id=AsyncMock(return_value=None))
+        mcp_server, "JobRepository", lambda _session: SimpleNamespace(get_detail_by_id=AsyncMock(return_value=None))
     )
 
     with pytest.raises(ToolError, match="Job not found") as exc_info:
@@ -282,7 +282,7 @@ async def test_unexpected_failures_stay_opaque_to_the_client(signed_in, monkeypa
     monkeypatch.setattr(
         mcp_server,
         "JobRepository",
-        lambda _session: SimpleNamespace(get_by_id=AsyncMock(side_effect=RuntimeError(secret_detail))),
+        lambda _session: SimpleNamespace(get_detail_by_id=AsyncMock(side_effect=RuntimeError(secret_detail))),
     )
 
     with pytest.raises(UnexpectedToolError) as exc_info:
@@ -300,7 +300,7 @@ async def test_rate_limited_call_is_readable_and_attributed_to_the_caller(signed
         await mcp.call_tool("list_saved_jobs", {})
 
     event = recorder.await_args.kwargs
-    assert event["user_id"] == context.user.id  # was None: the limit ran before the caller was known
+    assert event["user_id"] == context.user_id  # was None: the limit ran before the caller was known
     assert event["key_id"] == context.key_id
     assert event["error_category"] == "rate_limit_error"
     assert event["success"] is False
@@ -328,22 +328,33 @@ async def test_environment_key_is_not_a_fallback_identity_over_http(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_deleted_user_with_a_valid_token_does_not_fall_back_to_the_environment_key(monkeypatch):
+async def test_http_access_token_context_avoids_extra_db_lookup_and_never_falls_back(monkeypatch):
+    user_id, key_id = uuid4(), uuid4()
     authenticate = AsyncMock()
-    token = SimpleNamespace(subject=str(uuid4()), claims={"mcp_key_id": str(uuid4())})
-
-    class _Session(_FakeSessionFactory):
-        async def __aenter__(self) -> object:
-            return SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(is_deleted=True)))
-
+    session_factory = AsyncMock(side_effect=AssertionError("HTTP access token must not open a DB session"))
     monkeypatch.setattr(mcp_server, "_stdio_secret", "inx_environment_key")
     monkeypatch.setattr(mcp_server, "_stdio_transport", True)
-    monkeypatch.setattr(mcp_server, "get_access_token", lambda: token)
-    monkeypatch.setattr(mcp_server.db_runtime, "AsyncSessionLocal", _Session())
+    monkeypatch.setattr(mcp_server.db_runtime, "AsyncSessionLocal", session_factory)
     monkeypatch.setattr(
         mcp_server, "MCPApiKeyService", lambda _session: SimpleNamespace(authenticate_principal=authenticate)
     )
 
+    # Valid verified token resolves directly without touching the database.
+    monkeypatch.setattr(
+        mcp_server,
+        "get_access_token",
+        lambda: SimpleNamespace(subject=str(user_id), claims={"mcp_key_id": str(key_id)}),
+    )
+    context = await mcp_server._current_context()
+    assert context == MCPAuthContext(user_id=user_id, key_id=key_id)
+    authenticate.assert_not_awaited()
+
+    # Token missing mcp_key_id must fail without falling back to the environment key.
+    monkeypatch.setattr(
+        mcp_server,
+        "get_access_token",
+        lambda: SimpleNamespace(subject=str(user_id), claims={}),
+    )
     with pytest.raises(PermissionError):
         await mcp_server._current_context()
     authenticate.assert_not_awaited()
@@ -375,7 +386,7 @@ async def test_identical_searches_are_answered_from_the_cache(monkeypatch: pytes
     from app.schemas.jobs import JobListResponse
     from app.services.jobs.search import JobSearchService
 
-    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    context = MCPAuthContext(user_id=uuid4(), key_id=uuid4())
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
     monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
     cache = InMemoryCacheService()
@@ -414,7 +425,7 @@ async def test_a_busy_database_is_explained_to_the_agent(
     from fastapi import HTTPException
     from mcp.server.mcpserver.exceptions import ToolError
 
-    context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    context = MCPAuthContext(user_id=uuid4(), key_id=uuid4())
     record = AsyncMock()
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
     monkeypatch.setattr(mcp_server, "record_mcp_invocation", record)

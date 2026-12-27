@@ -21,7 +21,7 @@ from app.infra.db import get_db
 from app.models import MCPApiKey, MCPInvocation, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
-from .shared import paginate
+from .shared import dense_daily_dates, paginate, utc_date_bounds, utc_day_expr, utc_day_window
 
 router = APIRouter(prefix="/mcp-usage")
 
@@ -118,10 +118,8 @@ async def get_mcp_daily_usage(
     db: Annotated[AsyncSession, Depends(get_db)],
     days: Annotated[int, Query(ge=1, le=365)] = 30,
 ) -> list[MCPDailyUsageResponse]:
-    now = datetime.now(timezone.utc)
-    # Start at UTC midnight so the first day is counted whole.
-    since = datetime.combine((now - timedelta(days=days - 1)).date(), time.min, tzinfo=timezone.utc)
-    day_expr = func.date(func.timezone("UTC", MCPInvocation.invoked_at))
+    first_day, since, _ = utc_day_window(days)
+    day_expr = utc_day_expr(MCPInvocation.invoked_at)
     rows = (
         await db.execute(
             select(
@@ -140,8 +138,7 @@ async def get_mcp_daily_usage(
     }
     # Dense series: a day without calls is a zero, not a missing bar.
     series: list[MCPDailyUsageResponse] = []
-    for offset in range(days):
-        day = (now - timedelta(days=days - 1 - offset)).date().isoformat()
+    for day in dense_daily_dates(first_day, days):
         row = by_day.get(day)
         total = int(row.total) if row else 0
         successful = int(row.successful or 0) if row else 0
@@ -175,15 +172,7 @@ async def get_mcp_invocation_events(
         conditions.append(MCPInvocation.tool_name == tool)
     if status:
         conditions.append(MCPInvocation.success.is_(status == "success"))
-    if date_from:
-        conditions.append(
-            MCPInvocation.invoked_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        )
-    if date_to and date_to < date.max:
-        conditions.append(
-            MCPInvocation.invoked_at
-            < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)
-        )
+    conditions.extend(utc_date_bounds(MCPInvocation.invoked_at, date_from, date_to))
 
     def _map(row) -> MCPInvocationResponse:
         mcp_row = row[0]

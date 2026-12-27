@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -16,7 +16,7 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.models import AdminAuditLog
 from app.schemas.admin import AdminListResponse, AuditFacetsResponse, AuditLogResponse
 
-from .shared import paginate
+from .shared import paginate, utc_date_bounds
 
 router = APIRouter(prefix="/audit-logs")
 
@@ -63,15 +63,7 @@ async def list_audit_logs(
         conditions.append(AdminAuditLog.actor_email.ilike(f"%{actor}%"))
     if target_id:
         conditions.append(AdminAuditLog.target_id == target_id)
-    if date_from:
-        conditions.append(
-            AdminAuditLog.created_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        )
-    if date_to and date_to < date.max:
-        conditions.append(
-            AdminAuditLog.created_at
-            < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)
-        )
+    conditions.extend(utc_date_bounds(AdminAuditLog.created_at, date_from, date_to))
 
     def _map(row: AdminAuditLog) -> AuditLogResponse:
         return AuditLogResponse(

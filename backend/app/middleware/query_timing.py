@@ -40,13 +40,3 @@ def setup_query_timing(engine: AsyncEngine) -> None:
         stack = conn.info.get("query_start_time")
         if stack:
             stack.pop()
-
-
-def log_query_metrics(total_time_ms: float, query_count: int) -> None:
-    """Log query metrics at the end of a request."""
-    if query_count > 0:
-        avg_time = total_time_ms / query_count
-        logger.debug(
-            f"[QUERY_METRICS] {query_count} queries, "
-            f"{total_time_ms:.1f}ms total, {avg_time:.1f}ms avg"
-        )

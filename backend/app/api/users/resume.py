@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from datetime import datetime, timezone
 from typing import Annotated
@@ -12,26 +11,39 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.users.dependencies import current_user_dependency
+from app.auth.dependencies import get_current_user
+from app.infra.commit import commit_or_500
 from app.infra.db import get_db
-from app.models import User, UserNotification, UserResume
 from app.infra.rate_limiter import RATE_LIMITS, limiter
+from app.models import User, UserNotification, UserResume
 from app.schemas.users import UserResumeResponse
 from app.services.matching.cache import MatchCacheService, get_match_cache_service
-from app.services.users.query_embedding import QueryEmbeddingService, resume_embedding_signature
+from app.services.users.query_embedding import resume_embedding_signature
 from app.services.users.resume import (
     ResumeProcessingError,
     compute_hash,
+    embed_resume_text,
     encrypt_resume_text,
-    extract_resume_text,
-    normalize_resume_text,
-    read_resume_upload,
-    resume_processing_slot,
-    resume_rejection,
+    parse_uploaded_resume,
 )
-from app.infra.commit import commit_or_500
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+_MAX_FILENAME_LENGTH = 255  # user_resumes.file_name is String(255)
+_RESUME_METADATA_FIELDS = (
+    "id",
+    "file_name",
+    "file_hash",
+    "content_hash",
+    "status",
+    "embedding_model",
+    "embedding_dim",
+    "last_embedded_at",
+    "embedding_error",
+    "uploaded_at",
+    "updated_at",
+)
 
 
 def _map_first_upload_commit_error(exc: SQLAlchemyError) -> HTTPException | None:
@@ -42,10 +54,6 @@ def _map_first_upload_commit_error(exc: SQLAlchemyError) -> HTTPException | None
             detail="Another resume upload for this account just finished. Please try again.",
         )
     return None
-logger = logging.getLogger(__name__)
-
-
-_MAX_FILENAME_LENGTH = 255  # user_resumes.file_name is String(255)
 
 
 def _truncate_filename(filename: str) -> str:
@@ -58,27 +66,31 @@ def _truncate_filename(filename: str) -> str:
     return stem[: _MAX_FILENAME_LENGTH - len(ext) - 1] + "." + ext
 
 
+def _resume_response(resume: UserResume, *, has_embedding: bool) -> UserResumeResponse:
+    data = UserResumeResponse.model_validate(resume)
+    data.has_embedding = has_embedding
+    return data
+
+
 @router.get("/me/resume", response_model=UserResumeResponse | None)
 @limiter.limit(RATE_LIMITS["user_me"])
 async def get_resume_metadata(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> UserResumeResponse | None:
     result = await db.execute(select(UserResume).where(UserResume.user_id == current_user.id))
     resume = result.scalar_one_or_none()
     if resume is None:
         return None
-    data = UserResumeResponse.model_validate(resume)
-    data.has_embedding = resume.resume_embedding is not None
-    return data
+    return _resume_response(resume, has_embedding=resume.resume_embedding is not None)
 
 
 @router.post("/me/resume", response_model=UserResumeResponse)
 @limiter.limit(RATE_LIMITS["user_update"])
 async def upload_resume_metadata(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
     file: UploadFile = File(...),
     cache_service: MatchCacheService = Depends(get_match_cache_service),
@@ -99,19 +111,7 @@ async def upload_resume_metadata(
             detail="Only PDF and TXT files are accepted",
         )
 
-    try:
-        with resume_processing_slot(user_id):
-            file_content = await read_resume_upload(file)
-            resume_text = await extract_resume_text(filename, file_content)
-    except ResumeProcessingError as exc:
-        logger.info("Resume upload rejected for user %s: %s", user_id, exc)
-        raise resume_rejection(exc) from exc
-
-    file_hash = hashlib.sha256(file_content).hexdigest()
-    normalized_text = normalize_resume_text(resume_text)
-    if not normalized_text:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resume text is empty")
-
+    normalized_text, file_hash = await parse_uploaded_resume(user_id, file, filename)
     content_hash = compute_hash(normalized_text)
     try:
         encrypted_text = encrypt_resume_text(normalized_text)
@@ -124,22 +124,7 @@ async def upload_resume_metadata(
             detail="Resume storage is temporarily unavailable. Please try again later.",
         ) from exc
 
-    try:
-        embedder = QueryEmbeddingService()
-        embedding = await embedder.embed(normalized_text)
-    except Exception as exc:  # noqa: BLE001  # embedding provider failures are surfaced as 503 to the client
-        logger.exception("Failed to generate embedding for uploaded resume")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Embedding service unavailable. Please try again later.",
-        ) from exc
-
-    embedding_dim = len(embedding) if embedding else 0
-    if embedding_dim == 0:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Embedding service returned an empty vector",
-        )
+    embedding = await embed_resume_text(normalized_text)
 
     # The account can be deleted while the file is parsed and embedded. The lock
     # keeps it from being deleted between this check and the commit.
@@ -153,78 +138,45 @@ async def upload_resume_metadata(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    existing_result = await db.execute(
-        select(UserResume).where(UserResume.user_id == user_id)
-    )
+    existing_result = await db.execute(select(UserResume).where(UserResume.user_id == user_id))
     existing = existing_result.scalar_one_or_none()
-
-    if existing:
-        existing.file_name = filename
-        existing.file_hash = file_hash
-        existing.content_hash = content_hash
-        existing.encrypted_resume_text = encrypted_text
-        existing.resume_embedding = embedding
-        existing.embedding_model = resume_embedding_signature()
-        existing.embedding_dim = embedding_dim
-        existing.last_embedded_at = datetime.now(timezone.utc)
-        existing.embedding_error = None
-        existing.status = "ready"
-        db.add(
-            UserNotification(
-                user_id=user_id,
-                type="resume.updated",
-                payload={"file_name": filename},
-            )
-        )
-        await commit_or_500(
-            db,
-            operation="update resume metadata",
-            detail="Failed to update resume metadata",
-        )
-        await cache_service.invalidate_user_sessions(user_id)
-        await db.refresh(existing)
-        data = UserResumeResponse.model_validate(existing)
-        data.has_embedding = existing.resume_embedding is not None
-        return data
-
-    resume = UserResume(
-        user_id=user_id,
-        file_name=filename,
-        file_hash=file_hash,
-        content_hash=content_hash,
-        encrypted_resume_text=encrypted_text,
-        resume_embedding=embedding,
-        embedding_model=resume_embedding_signature(),
-        embedding_dim=embedding_dim,
-        last_embedded_at=datetime.now(timezone.utc),
-        embedding_error=None,
-        status="ready",
-    )
-    db.add(resume)
+    is_new = existing is None
+    resume = UserResume(user_id=user_id) if existing is None else existing
+    resume.file_name = filename
+    resume.file_hash = file_hash
+    resume.content_hash = content_hash
+    resume.encrypted_resume_text = encrypted_text
+    resume.resume_embedding = embedding
+    resume.embedding_model = resume_embedding_signature()
+    resume.embedding_dim = len(embedding)
+    resume.last_embedded_at = datetime.now(timezone.utc)
+    resume.embedding_error = None
+    resume.status = "ready"
+    if is_new:
+        db.add(resume)
     db.add(
         UserNotification(
             user_id=user_id,
-            type="resume.uploaded",
+            type="resume.uploaded" if is_new else "resume.updated",
             payload={"file_name": filename},
         )
     )
     await commit_or_500(
         db,
-        operation="create resume metadata",
-        detail="Failed to create resume metadata",
-        error_mapper=_map_first_upload_commit_error,
+        operation="create resume metadata" if is_new else "update resume metadata",
+        detail="Failed to create resume metadata" if is_new else "Failed to update resume metadata",
+        error_mapper=_map_first_upload_commit_error if is_new else None,
     )
-    await db.refresh(resume)
-    data = UserResumeResponse.model_validate(resume)
-    data.has_embedding = resume.resume_embedding is not None
-    return data
+    await cache_service.invalidate_user_sessions(user_id)
+    await db.refresh(resume, attribute_names=_RESUME_METADATA_FIELDS)
+    return _resume_response(resume, has_embedding=True)
 
 
 @router.delete("/me/resume")
 @limiter.limit(RATE_LIMITS["user_update"])
 async def delete_resume_metadata(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
     cache_service: MatchCacheService = Depends(get_match_cache_service),
 ) -> dict[str, str]:

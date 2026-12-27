@@ -18,10 +18,10 @@ class JobSummaryResponse(BaseModel):
     state: str | None = None
     country: str | None = None
     apply_url: str
-    job_category: str | None
-    job_type: str | None
-    work_mode: str | None
-    posted_at: datetime | None
+    job_category: str | None = None
+    job_type: str | None = None
+    work_mode: str | None = None
+    posted_at: datetime | None = None
     is_active: bool
 
     model_config = ConfigDict(from_attributes=True)

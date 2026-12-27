@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 from uuid import UUID
@@ -13,24 +12,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.admin import (
     AdminListResponse,
+    ClickDimensionCount,
     ClickStatsResponse,
     ClicksByUserResponse,
+    DailyClickBreakdown,
     DayClickStatsResponse,
     HourlyClicks,
     JobClickResponse,
     TopJobByClicks,
+    TopJobClickSummary,
 )
 from app.auth.dependencies import AdminDep
 from app.infra.db import get_db
 
-from .shared import paginate_job_clicks
+from .shared import dense_daily_dates, paginate_job_clicks, utc_day_expr, utc_day_window
 from app.models import Job, JobClick, User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 
 router = APIRouter()
 
 
-async def _top_dimension(db: AsyncSession, column: Any) -> list[dict[str, Any]]:
+async def _top_dimension(db: AsyncSession, column: Any) -> list[ClickDimensionCount]:
     """Top 10 values for a nullable UTM dimension, bucketing NULL as "unknown"."""
     expr = func.coalesce(column, "unknown")
     result = await db.execute(
@@ -39,26 +41,7 @@ async def _top_dimension(db: AsyncSession, column: Any) -> list[dict[str, Any]]:
         .order_by(func.count(JobClick.id).desc())
         .limit(10)
     )
-    return [{"value": row.value, "click_count": row.click_count} for row in result.all()]
-
-
-def _fill_daily_series(
-    now: datetime,
-    days: int,
-    rows: Sequence[Any],
-    fields: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Build a dense day series, defaulting missing days to zero."""
-    row_map = {str(row.date): row for row in rows}
-    series: list[dict[str, Any]] = []
-    for i in range(days):
-        key = str((now - timedelta(days=days - 1 - i)).date())
-        row = row_map.get(key)
-        entry: dict[str, Any] = {"date": key}
-        for name, accessor in fields.items():
-            entry[name] = int(accessor(row)) if row else 0
-        series.append(entry)
-    return series
+    return [ClickDimensionCount(value=row.value, click_count=row.click_count) for row in result.all()]
 
 # ============================================================================
 # Click Tracking Endpoints
@@ -184,28 +167,28 @@ async def get_click_stats(
         HourlyClicks(hour=hour, clicks=hourly_today_map.get(hour, 0)) for hour in range(24)
     ]
 
-    # 14-day breakdown with daily clicks and unique users (UTC)
-    day_expr = func.date(utc_clicked_at)
+    # 14-day breakdown with daily clicks and unique users (UTC midnight window)
+    first_14d, since_14d, _ = utc_day_window(14, now=now)
+    day_expr = utc_day_expr(JobClick.clicked_at)
     day_breakdown_result = await db.execute(
         select(
             day_expr.label("date"),
             func.count(JobClick.id).label("clicks"),
             func.count(func.distinct(JobClick.user_id)).label("unique_users"),
         )
-        .where(JobClick.clicked_at >= (now - timedelta(days=14)))
+        .where(JobClick.clicked_at >= since_14d)
         .group_by(day_expr)
         .order_by(day_expr)
     )
-    day_rows = day_breakdown_result.all()
-    daily_breakdown_14d = _fill_daily_series(
-        now,
-        14,
-        day_rows,
-        {
-            "clicks": lambda row: row.clicks,
-            "unique_users": lambda row: row.unique_users,
-        },
-    )
+    day_map = {str(row.date): row for row in day_breakdown_result.all()}
+    daily_breakdown_14d = [
+        DailyClickBreakdown(
+            date=day,
+            clicks=int(row.clicks) if (row := day_map.get(day)) else 0,
+            unique_users=int(row.unique_users) if row else 0,
+        )
+        for day in dense_daily_dates(first_14d, 14)
+    ]
 
     # Top 10 jobs by click count
     top_jobs_result = await db.execute(
@@ -221,12 +204,12 @@ async def get_click_stats(
         .limit(10)
     )
     top_jobs = [
-        {
-            "job_id": str(row.job_id),
-            "title": row.title,
-            "company": row.company,
-            "click_count": row.click_count,
-        }
+        TopJobClickSummary(
+            job_id=row.job_id,
+            title=row.title,
+            company=row.company,
+            click_count=row.click_count,
+        )
         for row in top_jobs_result.all()
     ]
 
@@ -273,19 +256,22 @@ async def list_clicks(
     Returns:
         Paginated list of job clicks with job title and company
     """
-    # Build base query with join to get user info
+    # Build base query with join to get user info (ordering and counting separated in paginate_job_clicks)
     base_query = (
         select(JobClick, Job.title, Job.company, Job.apply_url, User.email, User.name)
         .join(Job, JobClick.job_id == Job.id)
         .outerjoin(User, JobClick.user_id == User.id)
-        .order_by(JobClick.clicked_at.desc())
     )
+    count_stmt = select(func.count(JobClick.id))
 
     # Apply job filter if provided
     if job_id:
         base_query = base_query.where(JobClick.job_id == job_id)
+        count_stmt = count_stmt.where(JobClick.job_id == job_id)
 
-    return await paginate_job_clicks(db, base_query, page=page, page_size=page_size)
+    return await paginate_job_clicks(
+        db, base_query, page=page, page_size=page_size, count_stmt=count_stmt
+    )
 
 
 @router.get("/clicks/by-day")
@@ -307,13 +293,12 @@ async def get_clicks_by_day(
         days: Number of days to include (default 30, max 365)
 
     Returns:
-        List of {date, clicks} dictionaries for each day
+        List of {date, clicks, unique_users, unique_jobs} dictionaries for each day
     """
-    now = datetime.now(timezone.utc)
-    start_date = now - timedelta(days=days)
+    first_day, start_date, _ = utc_day_window(days)
 
     # Query clicks grouped by UTC date
-    day_expr = func.date(func.timezone("UTC", JobClick.clicked_at))
+    day_expr = utc_day_expr(JobClick.clicked_at)
     result = await db.execute(
         select(
             day_expr.label("date"),
@@ -325,19 +310,17 @@ async def get_clicks_by_day(
         .group_by(day_expr)
         .order_by(day_expr)
     )
-    rows = result.all()
+    row_map = {str(row.date): row for row in result.all()}
 
-    # Fill in missing days with 0 clicks
-    return _fill_daily_series(
-        now,
-        days,
-        rows,
+    return [
         {
-            "clicks": lambda row: row.clicks,
-            "unique_users": lambda row: row.unique_users,
-            "unique_jobs": lambda row: row.unique_jobs,
-        },
-    )
+            "date": day,
+            "clicks": int(row.clicks) if (row := row_map.get(day)) else 0,
+            "unique_users": int(row.unique_users) if row else 0,
+            "unique_jobs": int(row.unique_jobs) if row else 0,
+        }
+        for day in dense_daily_dates(first_day, days)
+    ]
 
 
 @router.get("/clicks/date/{date}", responses={400: {"description": "Bad request"}})
@@ -372,49 +355,34 @@ async def get_clicks_by_date(
         raise HTTPException(
             status_code=400,
             detail="Invalid date format. Use YYYY-MM-DD format.",
-        )
+        ) from None
 
     # Calculate start and end datetime for that date (UTC)
     start_datetime = datetime.combine(parsed_date, datetime.min.time()).replace(tzinfo=timezone.utc)
     end_datetime = datetime.combine(parsed_date, datetime.max.time()).replace(tzinfo=timezone.utc)
 
-    # Query total clicks for that date
-    total_result = await db.execute(
-        select(func.count(JobClick.id)).where(
-            JobClick.clicked_at >= start_datetime,
-            JobClick.clicked_at <= end_datetime,
+    # Compute all day totals in a single round-trip.
+    counts = (
+        await db.execute(
+            select(
+                func.count(JobClick.id).label("total_clicks"),
+                func.count(func.distinct(JobClick.job_id)).label("unique_jobs"),
+                func.count(func.distinct(JobClick.user_id))
+                .filter(JobClick.user_id.isnot(None))
+                .label("unique_users"),
+                func.count(JobClick.id)
+                .filter(JobClick.user_id.is_(None))
+                .label("anonymous_clicks"),
+            ).where(
+                JobClick.clicked_at >= start_datetime,
+                JobClick.clicked_at <= end_datetime,
+            )
         )
-    )
-    total_clicks = total_result.scalar() or 0
-
-    # Calculate unique_jobs
-    unique_jobs_result = await db.execute(
-        select(func.count(func.distinct(JobClick.job_id))).where(
-            JobClick.clicked_at >= start_datetime,
-            JobClick.clicked_at <= end_datetime,
-        )
-    )
-    unique_jobs = unique_jobs_result.scalar() or 0
-
-    # Calculate unique_users (only logged-in users)
-    unique_users_result = await db.execute(
-        select(func.count(func.distinct(JobClick.user_id))).where(
-            JobClick.clicked_at >= start_datetime,
-            JobClick.clicked_at <= end_datetime,
-            JobClick.user_id.isnot(None),
-        )
-    )
-    unique_users = unique_users_result.scalar() or 0
-
-    # Calculate anonymous_clicks
-    anonymous_clicks_result = await db.execute(
-        select(func.count(JobClick.id)).where(
-            JobClick.clicked_at >= start_datetime,
-            JobClick.clicked_at <= end_datetime,
-            JobClick.user_id.is_(None),
-        )
-    )
-    anonymous_clicks = anonymous_clicks_result.scalar() or 0
+    ).one()
+    total_clicks = counts.total_clicks or 0
+    unique_jobs = counts.unique_jobs or 0
+    unique_users = counts.unique_users or 0
+    anonymous_clicks = counts.anonymous_clicks or 0
 
     # Calculate clicks_by_hour (group by UTC hour, return hours 0-23 with counts)
     hour_expr = extract("hour", func.timezone("UTC", JobClick.clicked_at))

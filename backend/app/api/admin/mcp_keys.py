@@ -87,6 +87,23 @@ async def list_mcp_keys(
     now = datetime.now(timezone.utc)
     usage = _usage_subquery(now - timedelta(days=30))
 
+    conditions = []
+    if status == "revoked":
+        conditions.append(MCPApiKey.revoked_at.is_not(None))
+    elif status == "expired":
+        conditions.extend((MCPApiKey.revoked_at.is_(None), MCPApiKey.expires_at <= now))
+    elif status == "active":
+        conditions.extend((MCPApiKey.revoked_at.is_(None), MCPApiKey.expires_at > now))
+    if search:
+        pattern = f"%{search}%"
+        conditions.append(
+            or_(
+                User.email.ilike(pattern),
+                MCPApiKey.name.ilike(pattern),
+                MCPApiKey.key_prefix.ilike(pattern),
+            )
+        )
+
     query = (
         select(
             MCPApiKey,
@@ -96,22 +113,12 @@ async def list_mcp_keys(
         )
         .join(User, User.id == MCPApiKey.user_id)
         .outerjoin(usage, usage.c.key_id == MCPApiKey.id)
+        .where(*conditions)
     )
-    if status == "revoked":
-        query = query.where(MCPApiKey.revoked_at.is_not(None))
-    elif status == "expired":
-        query = query.where(MCPApiKey.revoked_at.is_(None), MCPApiKey.expires_at <= now)
-    elif status == "active":
-        query = query.where(MCPApiKey.revoked_at.is_(None), MCPApiKey.expires_at > now)
+    count_stmt = select(func.count(MCPApiKey.id))
     if search:
-        pattern = f"%{search}%"
-        query = query.where(
-            or_(
-                User.email.ilike(pattern),
-                MCPApiKey.name.ilike(pattern),
-                MCPApiKey.key_prefix.ilike(pattern),
-            )
-        )
+        count_stmt = count_stmt.join(User, User.id == MCPApiKey.user_id)
+    count_stmt = count_stmt.where(*conditions)
 
     return await paginate(
         db,
@@ -124,6 +131,7 @@ async def list_mcp_keys(
             MCPApiKey.created_at.desc(),
             MCPApiKey.id.desc(),
         ),
+        count_stmt=count_stmt,
     )
 
 

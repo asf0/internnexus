@@ -42,7 +42,6 @@ class Settings(PostgresSettingsMixin):
     auth_secret: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expiration_hours: int = 24
-    app_name: str = "InternNexus API"
     # A provider is enabled only when its complete client ID/secret pair exists.
     gh_client_id: str = ""
     gh_client_secret: str = ""

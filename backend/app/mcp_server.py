@@ -6,7 +6,6 @@ import functools
 import inspect
 import logging
 import os
-import re
 import time
 from collections import defaultdict, deque
 from contextvars import ContextVar
@@ -35,7 +34,7 @@ from app.infra.cache.cache_service import get_redis, get_search_cache_store
 from app.infra.config import get_settings
 from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
-from app.models import Job, User
+from app.models import Job
 from app.schemas.jobs import JobListResponse, JobSummaryResponse
 from app.repositories.job import JobRepository
 from app.services.jobs.search import MAX_PAGINATION_OFFSET, JobSearchParams, JobSearchService
@@ -157,7 +156,7 @@ async def readiness_check(request: Request) -> JSONResponse:
 
 @dataclass(frozen=True)
 class MCPAuthContext:
-    user: User
+    user_id: UUID
     key_id: UUID
 
 
@@ -202,25 +201,25 @@ async def _current_context() -> MCPAuthContext:
         return existing
     access_token = get_access_token()
     if access_token and access_token.subject:
-        user_id = UUID(access_token.subject)
         key_id_raw = (access_token.claims or {}).get("mcp_key_id")
         if not key_id_raw:
             raise PermissionError("MCP key context missing")
-        async with db_runtime.AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if user is not None and not user.is_deleted:
-                return MCPAuthContext(user=user, key_id=UUID(str(key_id_raw)))
-        raise PermissionError("Authentication required")
+        try:
+            user_id = UUID(access_token.subject)
+            key_id = UUID(str(key_id_raw))
+        except ValueError as exc:
+            raise PermissionError("Authentication required") from exc
+        return MCPAuthContext(user_id=user_id, key_id=key_id)
     if _stdio_transport and _stdio_secret:
         async with db_runtime.AsyncSessionLocal() as session:
             authenticated = await MCPApiKeyService(session).authenticate_principal(_stdio_secret)
             if authenticated is not None:
-                return MCPAuthContext(user=authenticated.user, key_id=authenticated.key_id)
+                return MCPAuthContext(user_id=authenticated.user.id, key_id=authenticated.key_id)
     raise PermissionError("Authentication required")
 
 
-async def _current_user() -> User:
-    return (await _current_context()).user
+async def _current_user_id() -> UUID:
+    return (await _current_context()).user_id
 
 
 _redis_rate_limit_warned_at = float("-inf")
@@ -334,31 +333,6 @@ def _error_category(exc: Exception) -> str:
     return "internal_error"
 
 
-def _normalized_metadata(arguments: dict) -> dict:
-    allowed = {
-        "keyword",
-        "company",
-        "location",
-        "category",
-        "job_type",
-        "work_mode",
-        "posted_within",
-        "match_mode",
-        "page",
-        "page_size",
-        "limit",
-    }
-    metadata: dict = {}
-    for key in allowed:
-        value = arguments.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str):
-            value = re.sub(r"\s+", " ", value).strip()[:100]
-        metadata[key] = value
-    return metadata
-
-
 def _result_count(result: object) -> int | None:
     if isinstance(result, dict) and isinstance(result.get("items"), list):
         return len(result["items"])
@@ -375,7 +349,7 @@ def _log_tool_failure(
         extra={
             "mcp_tool": tool_name,
             "error_category": error_category,
-            "user_id": str(context.user.id) if context else None,
+            "user_id": str(context.user_id) if context else None,
             "mcp_key_id": str(context.key_id) if context else None,
             "job_id": str(job_id) if job_id else None,
         },
@@ -410,7 +384,7 @@ def tracked_tool(tool_name: str):
                 token = _invocation_context.set(context)
                 # After the caller is known, so a refused call is still
                 # attributed to its user and key in analytics.
-                await _enforce_rate_limit(context.user.id)
+                await _enforce_rate_limit(context.user_id)
                 result = await func(*args, **kwargs)
                 success = True
                 result_count = _result_count(result)
@@ -427,14 +401,14 @@ def tracked_tool(tool_name: str):
                 if token is not None:
                     _invocation_context.reset(token)
                 await record_mcp_invocation(
-                    user_id=context.user.id if context else None,
+                    user_id=context.user_id if context else None,
                     key_id=context.key_id if context else None,
                     tool_name=tool_name,
                     success=success,
                     duration_ms=duration_ms,
                     job_id=job_id,
                     result_count=result_count,
-                    metadata=_normalized_metadata(dict(bound.arguments)),
+                    metadata=dict(bound.arguments),
                     error_category=error_category,
                 )
 
@@ -463,7 +437,7 @@ async def search_jobs(
     Pipe-separate multiple filter values. Ordinary keywords use all/any matching; explicit Boolean operators
     take precedence. Follow next_page, and broaden sparse searches with any, fewer filters, or posted_within=all.
     """
-    user = await _current_user()
+    user_id = await _current_user_id()
     result = await JobSearchService(get_search_cache_store()).search(
         JobSearchParams(
             page=page,
@@ -478,7 +452,7 @@ async def search_jobs(
             active_only=True,
             match_mode=match_mode,
         ),
-        client=str(user.id),
+        client=str(user_id),
     )
     return _search_result_dict(result)
 
@@ -487,9 +461,9 @@ async def search_jobs(
 @tracked_tool("get_job")
 async def get_job(job_id: UUID) -> dict:
     """Get one active job by UUID."""
-    await _current_user()
+    await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
-        job = await JobRepository(session).get_by_id(job_id)
+        job = await JobRepository(session).get_detail_by_id(job_id)
         if job is None or job.is_active is not True:
             raise _ClientVisibleError(_JOB_NOT_FOUND)
         return _job_detail_dict(job)
@@ -499,9 +473,9 @@ async def get_job(job_id: UUID) -> dict:
 @tracked_tool("list_saved_jobs")
 async def list_saved_jobs(limit: int = 50) -> dict:
     """List the authenticated user's saved jobs, newest first (maximum 50)."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
-        rows = await UserJobService(session).list_saved(user.id, limit)
+        rows = await UserJobService(session).list_saved(user_id, limit)
         return {
             "items": [
                 {"saved_at": saved.created_at.isoformat(), "job": _compact_job_dict(job)}
@@ -514,10 +488,10 @@ async def list_saved_jobs(limit: int = 50) -> dict:
 @tracked_tool("save_job")
 async def save_job(job_id: UUID) -> dict:
     """Idempotently save an active job for the authenticated user."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
         try:
-            created = await UserJobService(session).save(user.id, job_id)
+            created = await UserJobService(session).save(user_id, job_id)
         except JobNotFoundError as exc:
             raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
         return {"job_id": str(job_id), "saved": True, "created": created}
@@ -527,9 +501,9 @@ async def save_job(job_id: UUID) -> dict:
 @tracked_tool("unsave_job")
 async def unsave_job(job_id: UUID) -> dict:
     """Idempotently remove a job from the authenticated user's saved jobs."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
-        removed = await UserJobService(session).unsave(user.id, job_id)
+        removed = await UserJobService(session).unsave(user_id, job_id)
         return {"job_id": str(job_id), "saved": False, "removed": removed}
 
 
@@ -537,9 +511,9 @@ async def unsave_job(job_id: UUID) -> dict:
 @tracked_tool("list_applied_jobs")
 async def list_applied_jobs(limit: int = 50) -> dict:
     """List jobs the authenticated user marked as applied, newest first (maximum 50)."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
-        rows = await UserJobService(session).list_applied(user.id, limit)
+        rows = await UserJobService(session).list_applied(user_id, limit)
         return {
             "items": [
                 {"applied_at": applied.applied_at.isoformat(), "job": _compact_job_dict(job)}
@@ -552,11 +526,11 @@ async def list_applied_jobs(limit: int = 50) -> dict:
 @tracked_tool("get_application_link")
 async def get_application_link(job_id: UUID) -> dict:
     """Record an application-link request and return the tracked employer URL without marking the job applied."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
         service = UserJobService(session)
         try:
-            apply_url = await service.get_application_link(user.id, job_id)
+            apply_url = await service.get_application_link(user_id, job_id)
         except JobNotFoundError as exc:
             raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
         except ApplyLinkUnavailableError as exc:
@@ -573,11 +547,11 @@ async def get_application_link(job_id: UUID) -> dict:
 @tracked_tool("apply_to_job")
 async def apply_to_job(job_id: UUID) -> dict:
     """Mark a job as applied and return its employer URL. This does not submit an external application form."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
         service = UserJobService(session)
         try:
-            apply_url, created = await service.apply_from_mcp(user.id, job_id)
+            apply_url, created = await service.apply_from_mcp(user_id, job_id)
         except JobNotFoundError as exc:
             raise _ClientVisibleError(_JOB_NOT_FOUND) from exc
         except ApplyLinkUnavailableError as exc:
@@ -595,9 +569,9 @@ async def apply_to_job(job_id: UUID) -> dict:
 @tracked_tool("unmark_applied")
 async def unmark_applied(job_id: UUID) -> dict:
     """Remove only InternNexus's applied marker; this cannot undo an external application."""
-    user = await _current_user()
+    user_id = await _current_user_id()
     async with db_runtime.AsyncSessionLocal() as session:
-        removed = await UserJobService(session).unmark_applied(user.id, job_id)
+        removed = await UserJobService(session).unmark_applied(user_id, job_id)
         return {"job_id": str(job_id), "marked_applied": False, "removed": removed}
 
 

@@ -2,9 +2,8 @@
 
 from hypothesis import given, strategies as st, settings
 from app.services.jobs.query_parser import (
+    SearchTerm,
     parse_search_query,
-    extract_search_terms,
-    has_field_restriction,
     SearchLexer,
 )
 
@@ -129,25 +128,14 @@ class TestSearchParserProperties:
 
         # Act
         result = parse_search_query(query)
-        has_field = has_field_restriction(result, field)
 
         # Assert
         assert result.is_boolean is True
-        assert has_field is True
-
-    @given(st.text(min_size=1, max_size=50))
-    @settings(max_examples=50)
-    def test_extract_terms_never_crashes(self, query):
-        """Test that extract_search_terms never crashes."""
-        # Arrange
-        parsed = parse_search_query(query)
-
-        # Act
-        terms = extract_search_terms(parsed)
-
-        # Assert
-        assert isinstance(terms, list)
-        assert all(isinstance(term, str) for term in terms)
+        assert result.expression is not None
+        assert len(result.expression.terms) == 1
+        term = result.expression.terms[0]
+        assert isinstance(term, SearchTerm)
+        assert term.field == field
 
     @given(st.text(min_size=0, max_size=200))
     @settings(max_examples=50)

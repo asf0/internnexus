@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.users.dependencies import current_user_dependency
+from app.auth.dependencies import get_current_user
 from app.infra.db import get_db
 from app.models import User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
@@ -22,7 +22,7 @@ router = APIRouter()
 @limiter.limit(RATE_LIMITS["user_me"])
 async def list_mcp_api_keys(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> list[MCPApiKeyResponse]:
     records = await MCPApiKeyService(db).list_for_user(current_user.id)
@@ -34,7 +34,7 @@ async def list_mcp_api_keys(
 async def create_mcp_api_key(
     request: Request,
     data: CreateMCPApiKeyRequest,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> CreatedMCPApiKeyResponse:
     created = await MCPApiKeyService(db).create(
@@ -50,7 +50,7 @@ async def create_mcp_api_key(
 async def revoke_mcp_api_key(
     request: Request,
     key_id: UUID,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> None:
     if not await MCPApiKeyService(db).revoke(current_user.id, key_id):

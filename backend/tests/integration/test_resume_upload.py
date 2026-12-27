@@ -36,7 +36,7 @@ async def _sign_in(client) -> tuple[dict[str, str], UUID]:
 def _embedder(vector: list[float]):
     service = AsyncMock()
     service.embed.return_value = vector
-    return patch("app.api.users.resume.QueryEmbeddingService", return_value=service)
+    return patch("app.services.users.resume.QueryEmbeddingService", return_value=service)
 
 
 async def test_upload_then_replace_stores_one_encrypted_resume(client, db_session, resume_key) -> None:
@@ -68,7 +68,7 @@ async def test_busy_parser_returns_503_with_retry_after(client, resume_key, monk
     async def busy(_filename: str, _content: bytes) -> str:
         raise resume_service.ResumeParserBusyError
 
-    monkeypatch.setattr("app.api.users.resume.extract_resume_text", busy)
+    monkeypatch.setattr("app.services.users.resume.extract_resume_text", busy)
 
     response = await client.post(
         "/users/me/resume", headers=headers, files={"file": ("cv.pdf", b"%PDF-1.4 x", "application/pdf")}
@@ -90,14 +90,11 @@ async def test_missing_encryption_key_is_a_503_not_a_crash(client, monkeypatch) 
     assert "RESUME_ENCRYPTION_KEY" not in response.text
 
 
-@pytest.mark.parametrize(
-    ("path", "target"),
-    [("/users/me/resume", "app.api.users.resume"), ("/match", "app.api.matching")],
-)
-async def test_a_second_upload_is_refused_before_it_is_read(client, resume_key, monkeypatch, path, target) -> None:
+@pytest.mark.parametrize("path", ["/users/me/resume", "/match"])
+async def test_a_second_upload_is_refused_before_it_is_read(client, resume_key, monkeypatch, path) -> None:
     headers, user_id = await _sign_in(client)
     read = AsyncMock()
-    monkeypatch.setattr(f"{target}.read_resume_upload", read)
+    monkeypatch.setattr("app.services.users.resume.read_resume_upload", read)
 
     with resume_service.resume_processing_slot(user_id):
         response = await client.post(
@@ -129,7 +126,7 @@ async def test_resume_is_not_stored_for_an_account_deleted_meanwhile(client, db_
 
     embedder = AsyncMock()
     embedder.embed.side_effect = delete_account_then_embed
-    with patch("app.api.users.resume.QueryEmbeddingService", return_value=embedder):
+    with patch("app.services.users.resume.QueryEmbeddingService", return_value=embedder):
         response = await client.post(
             "/users/me/resume", headers=headers, files={"file": ("cv.txt", b"Python developer", "text/plain")}
         )

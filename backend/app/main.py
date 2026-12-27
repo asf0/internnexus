@@ -19,14 +19,13 @@ from app.api.users import router as users_router
 from app.infra.cache.cache_service import close_cache_service, get_redis
 from app.infra.config import get_settings
 from app.infra.db import async_engine, dispose_engines
-from app.infra.http_client import close_http_client
+from app.infra.http_client import close_http_client, quiet_http_client_logs
 from app.middleware.logging import RequestLoggingMiddleware
 from app.middleware.query_timing import setup_query_timing
 from app.middleware.security import SecurityHeadersMiddleware
 from app.middleware.upload_limit import UploadSizeLimitMiddleware
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.services.errors import APIError
-from app.infra.http_client import quiet_http_client_logs
 
 logger = logging.getLogger(__name__)
 

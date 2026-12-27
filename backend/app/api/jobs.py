@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import hashlib
 import hmac
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -15,7 +13,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.jobs import (
@@ -33,20 +30,19 @@ from app.infra.cache.cache_service import CacheService, get_cache_service, get_s
 from app.infra.cache.single_flight import get_or_compute
 from app.infra.config import get_settings
 from app.infra.ip_pseudonym import pseudonymize_ip
-from app.infra.db import SessionFactory, get_db, get_session_factory, heavy_query_session, heavy_request_turns
-from app.models import JobClick, SavedJob, User
+from app.infra.db import SessionFactory, get_db, get_session_factory
+from app.models import JobClick, User
 from app.infra.rate_limiter import RATE_LIMITS, get_real_client_ip, limiter, visitor_key
 from app.repositories.job import JobRepository
-from app.services.jobs.search import JobSearchParams, JobSearchService
-from app.services.jobs.location import LocationService
+from app.services.jobs.search import MAX_PAGINATION_OFFSET, JobSearchParams, JobSearchService
 from app.services.jobs.sanitize import sanitize_description_cached
+from app.services.users.user_job import UserJobService
 from app.infra.url import add_utm_params
 from app.infra.commit import commit_or_500
 from app.infra.benchmark_counters import record, snapshot
 
 router = APIRouter()
 _JOB_NOT_FOUND = "Job not found"
-MAX_PAGINATION_OFFSET = 100_000
 logger = logging.getLogger(__name__)
 DbSessionDependency = Annotated[AsyncSession, Depends(get_db)]
 OptionalUserDependency = Annotated[User | None, Depends(get_optional_user)]
@@ -71,11 +67,9 @@ class ClickResponse(BaseModel):
     job_id: str
 
 
-class JobListQuery(BaseModel):
-    """Optional query filters for the public job list."""
+class JobFilterQuery(BaseModel):
+    """Shared optional filter parameters for public job listing and facet routes."""
 
-    page: int = Field(default=1, ge=1)
-    page_size: int = Field(default=20, ge=1, le=100)
     search: str | None = None
     company: str | None = None
     location: str | None = None
@@ -83,8 +77,14 @@ class JobListQuery(BaseModel):
     job_type: str | None = None
     work_mode: str | None = None
     posted_within: str | None = None
-    match_ids: str | None = None
     saved_only: bool = False
+
+
+class JobListQuery(JobFilterQuery):
+    """Optional query filters and pagination for the public job list."""
+
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_offset(self) -> "JobListQuery":
@@ -121,10 +121,7 @@ async def _get_saved_job_ids(db: AsyncSession, user: User | None, saved_only: bo
             status_code=401,
             detail="Authentication is required for saved jobs",
         )
-    saved_ids_result = await db.execute(
-        select(SavedJob.job_id).where(SavedJob.user_id == user.id).order_by(SavedJob.created_at.desc())
-    )
-    saved_ids = list(saved_ids_result.scalars().all())
+    saved_ids = await UserJobService(db).list_saved_ids(user.id)
     # Hand the connection back: the search that follows waits its turn and runs
     # on its own session. This also expires ``user``.
     await db.rollback()
@@ -171,7 +168,6 @@ async def list_jobs(
         job_type=filters.job_type,
         work_mode=filters.work_mode,
         posted_within=filters.posted_within,
-        match_ids=filters.match_ids,
         saved_only=filters.saved_only,
         saved_job_ids=saved_job_ids,
         active_only=True,
@@ -207,81 +203,36 @@ async def get_companies(
 async def get_locations(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
-    cache: Annotated[CacheService, Depends(_get_search_cache_dependency)],
+    service: Annotated[JobSearchService, Depends(_get_job_search_service_dependency)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    search: Annotated[str | None, Query()] = None,
-    company: Annotated[str | None, Query()] = None,
-    location: Annotated[str | None, Query()] = None,
-    category: Annotated[str | None, Query()] = None,
-    job_type: Annotated[str | None, Query()] = None,
-    work_mode: Annotated[str | None, Query()] = None,
-    posted_within: Annotated[str | None, Query()] = None,
-    match_ids: Annotated[str | None, Query()] = None,
-    saved_only: Annotated[bool, Query()] = False,
+    filters: Annotated[JobFilterQuery, Query()],
 ) -> list[dict]:
     """Get location hierarchy with dynamic counts based on active non-location filters.
 
     Facet behavior: location counts ignore current location selection while applying
     all other active filters.
     """
-    user = await get_optional_user(credentials, db) if saved_only else None
+    user = await get_optional_user(credentials, db) if filters.saved_only else None
     user_id = str(user.id) if user else ""
-    saved_job_ids = await _get_saved_job_ids(db, user, saved_only)
-    if saved_only and not saved_job_ids:
+    saved_job_ids = await _get_saved_job_ids(db, user, filters.saved_only)
+    if filters.saved_only and not saved_job_ids:
         return []
 
     params = JobSearchParams(
         page=1,
         page_size=20,
-        search=search,
-        company=company,
-        location=location,
-        category=category,
-        job_type=job_type,
-        work_mode=work_mode,
-        posted_within=posted_within,
-        match_ids=match_ids,
-        saved_only=saved_only,
+        search=filters.search,
+        company=filters.company,
+        location=filters.location,
+        category=filters.category,
+        job_type=filters.job_type,
+        work_mode=filters.work_mode,
+        posted_within=filters.posted_within,
+        saved_only=filters.saved_only,
         saved_job_ids=saved_job_ids,
         active_only=True,
     )
-
-    version = await get_catalog_version(session_factory)
-    facet_cache_payload = {
-        "version": version.key,
-        "search": params.search or "",
-        "company": params.company or "",
-        "category": params.category or "",
-        "job_type": params.job_type or "",
-        "work_mode": params.work_mode or "",
-        "posted_within": params.posted_within or "",
-        "match_ids": params.match_ids or "",
-        "saved_only": params.saved_only,
-        "user_id": user_id,
-        # The saved set itself, not just whose it is: keyed on the user alone,
-        # saved-only counts stayed stale for the 15-minute TTL after a save.
-        "saved_ids": hashlib.sha256(
-            "|".join(sorted(str(job_id) for job_id in (saved_job_ids or []))).encode()
-        ).hexdigest()
-        if saved_only
-        else "",
-    }
-    cache_key = (
-        "filters:v2:locations_hierarchy:"
-        + hashlib.sha256(json.dumps(facet_cache_payload, sort_keys=True).encode()).hexdigest()
-    )
-    filtered_stmt, _ = JobSearchService().build_filtered_stmt(params, include_location=False)
-
-    client = visitor_key(request)
-    turns = heavy_request_turns(client) if client and params.facet_may_scan else None
-
-    async def compute() -> list[dict]:
-        heavy = heavy_query_session(session_factory, text_search=bool(params.search))
-        async with heavy if params.facet_may_scan else session_factory() as session:
-            return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
-
-    return await get_or_compute(cache, cache_key, compute, ttl=params.facet_ttl(version), turns=turns)
+    return await service.get_location_hierarchy(params, client=visitor_key(request), user_id=user_id)
 
 
 @router.get("/jobs/filters/categories")
@@ -386,7 +337,7 @@ async def get_related_jobs(
 ) -> JobListResponse:
     """List jobs related to one job (same company or category, cached 15 min)."""
     repo = JobRepository(db)
-    job = await repo.get_detail_by_id(job_id)
+    job = await repo.get_related_source_by_id(job_id)
     if not job or job.is_active is not True:
         # Mirror the detail route: deactivated jobs are gone, unknown ids not found.
         raise HTTPException(status_code=410 if job else 404, detail=_JOB_NOT_FOUND)

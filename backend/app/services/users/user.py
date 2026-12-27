@@ -26,8 +26,6 @@ from app.models import (
     UserNotification,
     UserResume,
 )
-from app.repositories.account import AccountRepository
-from app.repositories.user import UserRepository
 from app.services.users.admin_roles import ensure_another_super_admin_remains
 
 
@@ -80,8 +78,6 @@ class UserService:
 
     def __init__(self, session: AsyncSession):
         self.session = session
-        self.user_repo = UserRepository(session)
-        self.account_repo = AccountRepository(session)
 
     @staticmethod
     def parse_user_profile(user: User) -> UserProfileData:
@@ -135,7 +131,7 @@ class UserService:
             user.preferred_locations = json.dumps(preferred_locations) if preferred_locations else None
 
         await self.session.commit()
-        await self.user_repo.refresh(user)
+        await self.session.refresh(user)
         return user
 
     async def delete_account(self, user: User) -> None:

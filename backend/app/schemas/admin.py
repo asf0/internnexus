@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from internnexus_core.jobs import JobType, WorkMode
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.schemas.jobs import JobResponse
 
 
 class AdminUserResponse(BaseModel):
@@ -29,30 +32,19 @@ class UserNotesUpdateRequest(BaseModel):
     notes: str | None = None
 
 
-class AdminJobResponse(BaseModel):
+class GrantAdminRequest(BaseModel):
+    """Schema for granting admin access request."""
+
+    notes: str | None = None
+    role: str = "admin"
+
+
+class AdminJobResponse(JobResponse):
     """Schema for admin job listing response with click tracking."""
 
-    id: UUID
-    source: str
-    title: str
-    company: str
-    location: str
-    city: str | None = None
-    state: str | None = None
-    country: str | None = None
-    apply_url: str
-    description_html: str
-    description_truncated: bool = False
-    job_category: str | None = None
-    job_type: str | None = None
-    work_mode: str | None = None
-    posted_at: datetime | None = None
-    is_active: bool
     admin_hidden_at: datetime | None = None
     click_count: int = 0
     created_at: datetime | None = None
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminJobUpdateRequest(BaseModel):
@@ -142,6 +134,43 @@ class MCPInvocationResponse(BaseModel):
     mcp_key_prefix: str | None = None
 
 
+class ClickDimensionCount(BaseModel):
+    """Schema for a top UTM dimension value and its click count."""
+
+    value: str
+    click_count: int
+
+
+class DailyClickBreakdown(BaseModel):
+    """Schema for a single day's click and unique-user totals."""
+
+    date: str
+    clicks: int
+    unique_users: int
+
+
+class HourlyClicks(BaseModel):
+    """Schema for hourly click counts."""
+
+    hour: int
+    clicks: int
+
+
+class TopJobClickSummary(BaseModel):
+    """Schema for top job by clicks without apply_url."""
+
+    job_id: UUID
+    title: str
+    company: str
+    click_count: int
+
+
+class TopJobByClicks(TopJobClickSummary):
+    """Schema for top job by clicks including apply_url."""
+
+    apply_url: str | None = None
+
+
 class ClickStatsResponse(BaseModel):
     """Schema for click statistics response."""
 
@@ -155,29 +184,12 @@ class ClickStatsResponse(BaseModel):
     unique_jobs_total: int
     clicks_last_24h: int
     avg_clicks_per_day_30d: float
-    top_sources: list[dict]
-    top_mediums: list[dict]
-    top_campaigns: list[dict]
-    clicks_by_hour_today: list["HourlyClicks"]
-    daily_breakdown_14d: list[dict]
-    top_jobs: list[dict]
-
-
-class HourlyClicks(BaseModel):
-    """Schema for hourly click counts."""
-
-    hour: int
-    clicks: int
-
-
-class TopJobByClicks(BaseModel):
-    """Schema for top job by clicks."""
-
-    job_id: UUID
-    title: str
-    company: str
-    apply_url: str | None = None
-    click_count: int
+    top_sources: list[ClickDimensionCount]
+    top_mediums: list[ClickDimensionCount]
+    top_campaigns: list[ClickDimensionCount]
+    clicks_by_hour_today: list[HourlyClicks]
+    daily_breakdown_14d: list[DailyClickBreakdown]
+    top_jobs: list[TopJobClickSummary]
 
 
 class DayClickStatsResponse(BaseModel):
@@ -232,7 +244,6 @@ class PipelineCommandTriggerRequest(BaseModel):
     """Request to enqueue a pipeline run command."""
 
     step: str | None = None
-    skip_discover: bool = False
     dry_run: bool = False
     process_all: bool = False
     test_mode: bool = False
@@ -245,7 +256,6 @@ class PipelineCommandResponse(BaseModel):
     id: UUID
     status: str
     step: str | None = None
-    skip_discover: bool
     dry_run: bool
     process_all: bool
     test_mode: bool
@@ -271,14 +281,13 @@ class ClicksByUserResponse(BaseModel):
     click_count: int
 
 
-def _validate_http_url(value: str | None) -> str | None:
+def _validate_http_url(value: str) -> str:
     """Reject apply URLs that are not http(s), e.g. javascript: or data: links."""
-    if value is None:
-        return value
-    parts = urlsplit(value.strip())
+    stripped = value.strip()
+    parts = urlsplit(stripped)
     if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
         raise ValueError("apply_url must be an http or https URL")
-    return value.strip()
+    return stripped
 
 
 class AdminJobCreateRequest(BaseModel):
@@ -290,21 +299,21 @@ class AdminJobCreateRequest(BaseModel):
     apply_url: str = Field(..., min_length=1, max_length=2000)
     description_text: str = Field(..., min_length=1)
     job_category: str | None = Field(None, max_length=100)
-    job_type: str | None = None  # internship, full_time, part_time
-    work_mode: str | None = None  # remote, hybrid, on_site
+    job_type: JobType | None = None
+    work_mode: WorkMode | None = None
     posted_at: datetime | None = None
 
     @field_validator("apply_url")
     @classmethod
     def _apply_url_is_http(cls, value: str) -> str:
-        return _validate_http_url(value) or value
+        return _validate_http_url(value)
 
 
 class AdminJobBulkRequest(BaseModel):
     """Schema for bulk job actions request."""
 
     job_ids: list[UUID] = Field(..., min_length=1, max_length=500)
-    action: str  # "activate", "deactivate", "delete"
+    action: Literal["activate", "deactivate", "delete"]
 
 
 # ---------------------------------------------------------------------------
