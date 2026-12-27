@@ -8,7 +8,19 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+_NOISY_HTTP_LOGGERS: tuple[str, ...] = ("httpx", "httpcore")
+
 _http_client: httpx.AsyncClient | None = None
+
+
+def quiet_http_client_logs() -> None:
+    """Keep httpx/httpcore from logging every outbound request at INFO.
+
+    httpx logs the full request URL, which floods container logs and risks
+    leaking query-string credentials from third-party provider URLs.
+    """
+    for name in _NOISY_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def get_http_client() -> httpx.AsyncClient:

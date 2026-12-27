@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
+from internnexus_core.jobs import DEFAULT_BOARD_STALE_DAYS, DEFAULT_MATCHABLE_WITHIN_DAYS
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from pipeline.infra.paths import CONFIG_PATH, runtime_data_dir
@@ -100,7 +101,7 @@ class SyncConfig(BaseModel):
     # board that fails the first run after a long gap. Both limits
     # start once the board was due (see ingest.source_board_refresh_days).
     sweep_enabled: bool = True
-    board_stale_days: int = Field(default=14, ge=2)
+    board_stale_days: int = Field(default=DEFAULT_BOARD_STALE_DAYS, ge=2)
     board_stale_runs: int = Field(default=3, ge=1)
     max_sweep_ratio: float = Field(default=0.05, gt=0, le=1)
     # An ingest in which at least this share of the boards it attempted failed
@@ -123,7 +124,7 @@ class EmbeddingsConfig(BaseModel):
     # The matching query filters candidates to this recency window (jobs with
     # no posted_at are retained). Embedding older jobs is wasted work: the
     # backend drops them after vector retrieval, so they never rank.
-    matchable_within_days: int = Field(default=120, ge=1)
+    matchable_within_days: int = Field(default=DEFAULT_MATCHABLE_WITHIN_DAYS, ge=1)
 
 
 class ApiConfig(BaseModel):

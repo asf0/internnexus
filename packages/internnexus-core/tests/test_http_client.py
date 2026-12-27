@@ -78,3 +78,27 @@ class TestHttpClientDefaults:
 
         await close_http_client()
         await close_http_client()
+
+
+def test_quiet_http_client_logs_sets_httpx_and_httpcore_to_warning():
+    import logging
+
+    from internnexus_core.http_client import quiet_http_client_logs
+
+    httpx_logger = logging.getLogger("httpx")
+    httpcore_logger = logging.getLogger("httpcore")
+    prev_httpx = httpx_logger.level
+    prev_httpcore = httpcore_logger.level
+    try:
+        httpx_logger.setLevel(logging.INFO)
+        httpcore_logger.setLevel(logging.DEBUG)
+
+        quiet_http_client_logs()
+
+        assert httpx_logger.level == logging.WARNING
+        assert httpcore_logger.level == logging.WARNING
+        assert not httpx_logger.isEnabledFor(logging.INFO)
+        assert not httpcore_logger.isEnabledFor(logging.INFO)
+    finally:
+        httpx_logger.setLevel(prev_httpx)
+        httpcore_logger.setLevel(prev_httpcore)

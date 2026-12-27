@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 from uuid import UUID
 
 from fastapi import HTTPException
+from internnexus_core.jobs import TRIGGERABLE_PIPELINE_STEPS
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,15 +19,7 @@ from app.models import AdminAuditLog, JobClick, User
 
 T = TypeVar("T")
 
-VALID_PIPELINE_STEPS = {"ingest", "cleanup", "classify", "embed"}
-
-# A board not verified for this long is overdue. The pipeline requests settled
-# boards only every 10 days (``ingest.empty_board_refresh_days`` and
-# ``ingest.source_board_refresh_days`` in pipeline/pipeline.yaml), so a healthy
-# one can be that old: keep this just above the longest cadence.
-BOARD_OVERDUE_DAYS = 11
-# Mirrors ``sync.board_stale_days`` in pipeline/pipeline.yaml.
-BOARD_STALE_DAYS = 14
+VALID_PIPELINE_STEPS = frozenset(TRIGGERABLE_PIPELINE_STEPS)
 
 
 def parse_enum[E: enum.Enum](enum_cls: type[E], value: str | None, name: str) -> E | None:

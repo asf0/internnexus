@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
+from internnexus_core.jobs import DEFAULT_BOARD_OVERDUE_DAYS, DEFAULT_BOARD_STALE_DAYS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.models import Job, JobBoardSnapshot, JobSource
 from app.schemas.admin import AdminListResponse, BoardResponse, BoardSourceStats, BoardStatsResponse
 
-from .shared import BOARD_OVERDUE_DAYS, BOARD_STALE_DAYS, paginate, parse_enum, validate_sort
+from .shared import paginate, parse_enum, validate_sort
 
 router = APIRouter(prefix="/boards")
 
@@ -35,8 +36,8 @@ async def get_board_stats(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> BoardStatsResponse:
     now = datetime.now(timezone.utc)
-    overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
-    d14 = now - timedelta(days=BOARD_STALE_DAYS)
+    overdue = now - timedelta(days=DEFAULT_BOARD_OVERDUE_DAYS)
+    d14 = now - timedelta(days=DEFAULT_BOARD_STALE_DAYS)
 
     board_rows = (
         await db.execute(

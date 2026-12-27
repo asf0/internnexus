@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import logging
 
-# httpx logs every request at INFO ("HTTP Request: GET ... 200 OK"), which
-# drowns out our own progress logs across ingest, classification, and
-# embedding - all of which go through httpx. Keep it at WARNING so only
-# actual problems surface.
-_NOISY_THIRD_PARTY_LOGGERS = ("httpx", "httpcore")
+from internnexus_core.http_client import quiet_http_client_logs
 
 
 def configure_logging(
@@ -18,5 +14,4 @@ def configure_logging(
 ) -> None:
     """Configure root logging and quiet noisy third-party request loggers."""
     logging.basicConfig(level=level, format=format, datefmt=datefmt)
-    for name in _NOISY_THIRD_PARTY_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_http_client_logs()

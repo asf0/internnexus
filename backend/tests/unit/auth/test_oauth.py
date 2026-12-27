@@ -184,7 +184,7 @@ async def test_google_token_is_sent_in_the_body_not_the_url() -> None:
 def test_http_client_request_logging_is_silenced() -> None:
     import logging
 
-    from app.infra.http_client import quiet_http_client_logs
+    from internnexus_core.http_client import quiet_http_client_logs
 
     logging.getLogger("httpx").setLevel(logging.INFO)
     quiet_http_client_logs()

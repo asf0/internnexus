@@ -5,9 +5,26 @@ from __future__ import annotations
 import hashlib
 import html
 import re
+from urllib.parse import urlsplit
 
 _CONTROL_CHARS = re.compile(r"[\x00\x01-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _INLINE_STYLE = re.compile(r' style="[^"]*"')
+_HTTP_URL_SCHEMES = frozenset({"http", "https"})
+
+
+def validate_http_url(value: str, *, field_name: str = "URL") -> str:
+    """Strip and validate that ``value`` is a non-empty http(s) URL with a host.
+
+    Rejects non-web schemes such as ``javascript:``, ``data:``, or ``file:``
+    as well as scheme-relative or hostless URLs.
+    """
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{field_name} must not be empty")
+    parts = urlsplit(normalized)
+    if parts.scheme.lower() not in _HTTP_URL_SCHEMES or not parts.netloc:
+        raise ValueError(f"{field_name} must be an http or https URL")
+    return normalized
 
 
 def clean_job_description(text: str) -> str:
