@@ -1,4 +1,5 @@
 import { fetchJobCategories, fetchJobs } from '@/app/actions/admin';
+import { AdminTokenUnavailable } from '@/components/admin/ui';
 import { getBackendToken } from '@/lib/auth.server';
 import { normalizeSearchParams, parsePageParam, type SearchParamValue } from '@/lib/search-params';
 import JobsClient, { type JobsFilters } from './JobsClient';
@@ -12,13 +13,7 @@ export default async function AdminJobsPage({
   readonly searchParams: Promise<Record<string, SearchParamValue>>;
 }) {
   const tokenResult = await getBackendToken();
-  if (!tokenResult.ok) {
-    return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Admin token unavailable. Please sign in again.
-      </div>
-    );
-  }
+  if (!tokenResult.ok) return <AdminTokenUnavailable />;
 
   const params = normalizeSearchParams(await searchParams);
   const isActive =

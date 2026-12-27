@@ -7,29 +7,12 @@ import { Play, RefreshCw } from 'lucide-react';
 import { Button, PageHeader } from '@/components/ui';
 import { AdminCard, AdminTable, AdminTag, AdminTime, useAdminMessage } from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
-import type { PipelineCommand } from '@/app/actions/admin';
+import type { PipelineCommand, PipelineRunsListResponse, PipelineStats } from '@/app/actions/admin';
 import { formatDuration, getStatusColor } from '@/lib/admin-utils';
 import { stepLabel } from '@/lib/pipeline-results';
 import RunPipelineModal from './RunPipelineModal';
 import RunDetailModal, { type PipelineRunDetail } from './RunDetailModal';
 import { StepTrack } from './StepTrack';
-
-interface PipelineStats {
-  readonly total_runs: number;
-  readonly completed: number;
-  readonly failed: number;
-  readonly running: number;
-  readonly last_success: string | null;
-  readonly last_failure: string | null;
-}
-
-interface PipelineRunsListResponse {
-  readonly items: ReadonlyArray<PipelineRunDetail>;
-  readonly total: number;
-  readonly page: number;
-  readonly page_size: number;
-  readonly total_pages: number;
-}
 
 interface PipelineRunsClientProps {
   readonly pipelineStats: PipelineStats;

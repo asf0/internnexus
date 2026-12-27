@@ -1,8 +1,8 @@
 import {
   fetchNotifications,
   fetchSavedJobs,
+  fetchUserProfile,
   fetchUserResume,
-  getUserProfile,
 } from '@/app/actions/user';
 import { auth } from '@/auth';
 import { User, ArrowLeft } from 'lucide-react';
@@ -20,8 +20,8 @@ export default async function ProfilePage() {
     redirect('/?auth=required&callbackUrl=%2Fprofile');
   }
 
-  const profile = await getUserProfile('/?auth=required');
-  const [resumeResult, notifications, savedJobs] = await Promise.all([
+  const [profile, resumeResult, notifications, savedJobs] = await Promise.all([
+    fetchUserProfile('/?auth=required'),
     fetchUserResume(),
     fetchNotifications(),
     fetchSavedJobs(),

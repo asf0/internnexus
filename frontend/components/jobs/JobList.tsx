@@ -141,8 +141,6 @@ export default function JobList({
     pendingAppliedConfirmJobId,
     dismissSignInPrompt,
     setSaveAuthModalOpen,
-    setPendingSaveJobId,
-    setPendingSaveState,
     setPendingAppliedConfirmJobId,
     setActionToast,
     handleLoadMore,
@@ -290,14 +288,7 @@ export default function JobList({
       )}
 
       {saveAuthModalOpen && (
-        <AuthModal
-          isOpen={saveAuthModalOpen}
-          onClose={() => {
-            setSaveAuthModalOpen(false);
-            setPendingSaveJobId(null);
-            setPendingSaveState(null);
-          }}
-        />
+        <AuthModal isOpen={saveAuthModalOpen} onClose={() => setSaveAuthModalOpen(false)} />
       )}
     </section>
   );

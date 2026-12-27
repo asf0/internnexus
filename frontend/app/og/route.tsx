@@ -1,15 +1,15 @@
 import { ImageResponse } from 'next/og';
 import { NextResponse, type NextRequest } from 'next/server';
 import { resolveOgText } from '@/lib/og-signature';
+import { OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from '@/lib/seo';
 
 // A stable, addressable OG image. Unlike a file-convention
 // `opengraph-image.tsx`, this is referenced explicitly from metadata and so is
 // not dropped when a page (or layout) overrides `openGraph`.
-export const OG_IMAGE_PATH = '/og';
-export const OG_IMAGE_ALT = 'InternNexus — Search internships and entry-level jobs';
-export const OG_IMAGE_SIZE = {
-  width: 1200,
-  height: 630,
+const OG_IMAGE_PATH = '/og';
+const OG_IMAGE_SIZE = {
+  width: OG_IMAGE_WIDTH,
+  height: OG_IMAGE_HEIGHT,
 };
 
 export function GET(request: NextRequest): ImageResponse | NextResponse {

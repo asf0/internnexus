@@ -1,5 +1,3 @@
-'use client';
-
 import { ReactNode } from 'react';
 import { AlertTriangle, Frown, CheckCircle, AlertCircle } from 'lucide-react';
 

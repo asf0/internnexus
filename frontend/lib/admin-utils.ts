@@ -1,3 +1,5 @@
+import { JOB_TYPE_LABEL_MAP, WORK_MODE_LABEL_MAP } from './constants';
+
 export function getStatusColor(status: string): string {
   switch (status) {
     case 'completed':
@@ -13,19 +15,6 @@ export function getStatusColor(status: string): string {
   }
 }
 
-/** Human labels for the job enums the backend stores (see pipeline/domain/schemas.py). */
-const JOB_TYPE_LABELS: Record<string, string> = {
-  internship: 'Internship',
-  full_time: 'Full-time',
-  part_time: 'Part-time',
-};
-
-const WORK_MODE_LABELS: Record<string, string> = {
-  remote: 'Remote',
-  hybrid: 'Hybrid',
-  on_site: 'On-site',
-};
-
 const JOB_TYPE_COLORS: Record<string, string> = {
   internship: 'purple',
   full_time: 'green',
@@ -38,12 +27,12 @@ const WORK_MODE_COLORS: Record<string, string> = {
   on_site: 'blue',
 };
 
-export const JOB_TYPE_OPTIONS = Object.entries(JOB_TYPE_LABELS).map(([value, label]) => ({
+export const JOB_TYPE_OPTIONS = Object.entries(JOB_TYPE_LABEL_MAP).map(([value, label]) => ({
   value,
   label,
 }));
 
-export const WORK_MODE_OPTIONS = Object.entries(WORK_MODE_LABELS).map(([value, label]) => ({
+export const WORK_MODE_OPTIONS = Object.entries(WORK_MODE_LABEL_MAP).map(([value, label]) => ({
   value,
   label,
 }));
@@ -63,12 +52,12 @@ export function humanize(value: string): string {
 
 export function jobTypeLabel(value: string | null | undefined): string | null {
   if (!value) return null;
-  return JOB_TYPE_LABELS[value] ?? humanize(value);
+  return JOB_TYPE_LABEL_MAP[value] ?? humanize(value);
 }
 
 export function workModeLabel(value: string | null | undefined): string | null {
   if (!value) return null;
-  return WORK_MODE_LABELS[value] ?? humanize(value);
+  return WORK_MODE_LABEL_MAP[value] ?? humanize(value);
 }
 
 export function jobTypeColor(value: string | null | undefined): string {
@@ -105,13 +94,6 @@ export function formatAdminDateTime(
     timeZoneName: 'short',
     timeZone,
   });
-}
-
-export function formatAdminDate(value: string | null | undefined, fallback = '—'): string {
-  if (!value) return fallback;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return fallback;
-  return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /** "just now", "5 min ago", "3 h ago", "2 days ago"; future times read "in …". */
@@ -154,10 +136,6 @@ export function hoursSince(
 export function percentChange(current: number, previous: number): number | null {
   if (previous === 0) return null;
   return ((current - previous) / previous) * 100;
-}
-
-export function formatNumber(value: number): string {
-  return value.toLocaleString('en-US');
 }
 
 export function formatDuration(startedAt: string, completedAt: string | null): string {

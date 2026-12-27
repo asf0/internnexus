@@ -3,7 +3,6 @@
 import {
   AdminJobSchema,
   BulkActionResponseSchema,
-  CreateJobResponseSchema,
   JobStatsSchema,
   PaginatedResponseSchema,
 } from '@/lib/schemas';
@@ -89,7 +88,7 @@ export async function createJob(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(jobData),
     },
-    CreateJobResponseSchema,
+    AdminJobSchema,
     'Failed to create job'
   );
 }

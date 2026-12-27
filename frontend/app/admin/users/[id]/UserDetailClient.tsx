@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, History, ShieldAlert } from 'lucide-react';
-import { Button, Alert } from '@/components/ui';
+import { Button } from '@/components/ui';
 import { AdminResult, AdminTabs, useAdminMessage } from '@/components/admin/ui';
 import {
   fetchUser,
@@ -112,99 +112,70 @@ export default function UserDetailClient({
   };
 
   const closeModal = (setter: (value: boolean) => void) => {
+    if (isActionLoading) return;
     setActionError(null);
     setter(false);
   };
 
-  const handleGrantAdmin = async () => {
+  const runModalAction = async (
+    action: () => Promise<{ data?: unknown; success?: boolean; error?: string }>,
+    isSuccess: (result: { data?: unknown; success?: boolean; error?: string }) => boolean,
+    onSuccess: () => void,
+    successMessage: string
+  ) => {
     setIsActionLoading(true);
     setActionError(null);
-
     try {
-      const result = await grantAdmin(
-        userId,
-        grantRole as 'admin' | 'super_admin',
-        grantNotes || undefined
-      );
+      const result = await action();
+      if (isSuccess(result)) {
+        onSuccess();
+        message.success(successMessage);
+        await refreshUser();
+      } else {
+        setActionError(result.error || 'An error occurred');
+      }
+    } catch {
+      setActionError('An error occurred. Please try again.');
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
 
-      if (result.data || ('success' in result && result.success)) {
+  const handleGrantAdmin = () =>
+    runModalAction(
+      () => grantAdmin(userId, grantRole as 'admin' | 'super_admin', grantNotes || undefined),
+      (result) => Boolean(result.data),
+      () => {
         setShowGrantAdminModal(false);
         setGrantRole('admin');
         setGrantNotes('');
-        message.success('Admin access granted successfully');
-        await refreshUser();
-      } else {
-        setActionError(result.error || 'An error occurred');
-      }
-    } catch {
-      setActionError('An error occurred. Please try again.');
-    } finally {
-      setIsActionLoading(false);
-    }
-  };
+      },
+      'Admin access granted successfully'
+    );
 
-  const handleRevokeAdmin = async () => {
-    setIsActionLoading(true);
-    setActionError(null);
+  const handleRevokeAdmin = () =>
+    runModalAction(
+      () => revokeAdmin(userId),
+      (result) => Boolean(result.success),
+      () => setShowRevokeAdminModal(false),
+      'Admin access revoked successfully'
+    );
 
-    try {
-      const result = await revokeAdmin(userId);
+  const handleDeactivate = () =>
+    runModalAction(
+      () => deactivateUser(userId),
+      (result) => Boolean(result.success),
+      () => setShowDeactivateModal(false),
+      'User deactivated successfully'
+    );
 
-      if ('success' in result && result.success) {
-        setShowRevokeAdminModal(false);
-        message.success('Admin access revoked successfully');
-        await refreshUser();
-      } else {
-        setActionError(result.error || 'An error occurred');
-      }
-    } catch {
-      setActionError('An error occurred. Please try again.');
-    } finally {
-      setIsActionLoading(false);
-    }
-  };
-
-  const handleDeactivate = async () => {
-    setIsActionLoading(true);
-    setActionError(null);
-
-    try {
-      const result = await deactivateUser(userId);
-
-      if ('success' in result && result.success) {
-        setShowDeactivateModal(false);
-        message.success('User deactivated successfully');
-        await refreshUser();
-      } else {
-        setActionError(result.error || 'An error occurred');
-      }
-    } catch {
-      setActionError('An error occurred. Please try again.');
-    } finally {
-      setIsActionLoading(false);
-    }
-  };
-
-  const handleReactivate = async () => {
-    setIsActionLoading(true);
-    setActionError(null);
-
-    try {
-      const result = await reactivateUser(userId);
-
-      if ('success' in result && result.success) {
-        setShowReactivateModal(false);
-        message.success('User reactivated successfully');
-        await refreshUser();
-      } else {
-        setActionError(result.error || 'An error occurred');
-      }
-    } catch {
-      setActionError('An error occurred. Please try again.');
-    } finally {
-      setIsActionLoading(false);
-    }
-  };
+  const handleReactivate = () =>
+    runModalAction(
+      () => reactivateUser(userId),
+      (result) => Boolean(result.success),
+      () => setShowReactivateModal(false),
+      'User reactivated successfully'
+    );
 
   const handleSaveNotes = async () => {
     setIsNotesLoading(true);
@@ -347,12 +318,6 @@ export default function UserDetailClient({
             Back to Users
           </Button>
         </div>
-
-        {actionError && (
-          <Alert type="error" className="mb-4">
-            {actionError}
-          </Alert>
-        )}
 
         <AdminTabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
       </div>

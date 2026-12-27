@@ -6,7 +6,7 @@ vi.mock('@/auth', () => ({
   auth: vi.fn(async () => ({ user: { id: 'u1', email: 'user@example.com' } })),
 }));
 vi.mock('@/app/actions/user', () => ({
-  getUserProfile: vi.fn(),
+  fetchUserProfile: vi.fn(),
   fetchUserResume: vi.fn(async () => ({ data: null })),
   fetchNotifications: vi.fn(async () => []),
   fetchSavedJobs: vi.fn(async () => []),
@@ -18,7 +18,7 @@ vi.mock('@/components/settings/DangerZone', () => ({
   DangerZone: () => <div data-testid="danger-zone" />,
 }));
 
-import { getUserProfile } from '@/app/actions/user';
+import { fetchUserProfile } from '@/app/actions/user';
 import ProfilePage from '@/app/(public)/profile/page';
 
 const baseProfile: UserProfile = {
@@ -43,7 +43,7 @@ afterEach(cleanup);
 
 describe('ProfilePage optional sections and empty state', () => {
   it('omits the Professional Information card and shows the empty state when all optional fields are empty', async () => {
-    vi.mocked(getUserProfile).mockResolvedValueOnce(baseProfile);
+    vi.mocked(fetchUserProfile).mockResolvedValueOnce(baseProfile);
 
     render(await ProfilePage());
 
@@ -52,7 +52,7 @@ describe('ProfilePage optional sections and empty state', () => {
   });
 
   it('shows Professional Information and hides the empty state when only phone is set', async () => {
-    vi.mocked(getUserProfile).mockResolvedValueOnce({
+    vi.mocked(fetchUserProfile).mockResolvedValueOnce({
       ...baseProfile,
       phone: '+1 555-0100',
     });
@@ -65,7 +65,7 @@ describe('ProfilePage optional sections and empty state', () => {
   });
 
   it('shows Professional Information and hides the empty state when only preferred_locations is set', async () => {
-    vi.mocked(getUserProfile).mockResolvedValueOnce({
+    vi.mocked(fetchUserProfile).mockResolvedValueOnce({
       ...baseProfile,
       preferred_locations: ['Remote'],
     });

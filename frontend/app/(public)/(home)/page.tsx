@@ -81,7 +81,6 @@ export default async function HomePage({ searchParams }: Readonly<HomePageProps>
         job_type: params.job_type,
         work_mode: params.work_mode,
         posted_within: params.posted_within,
-        match_ids: undefined,
         saved_only: savedOnly,
       },
       backendToken

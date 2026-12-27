@@ -1,12 +1,4 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-} from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   searchParams: '',
   fetchAdminData: vi.fn(),
   getBackendToken: vi.fn(),
-  fetchClicksByUser: vi.fn(),
   bulkJobAction: vi.fn(),
   exportUsers: vi.fn(),
 }));
@@ -32,7 +23,6 @@ vi.mock('@/lib/auth.server', () => ({
   getBackendToken: () => mocks.getBackendToken(),
 }));
 vi.mock('@/app/actions/admin', () => ({
-  fetchClicksByUser: (...args: unknown[]) => mocks.fetchClicksByUser(...args),
   bulkJobAction: (...args: unknown[]) => mocks.bulkJobAction(...args),
   exportUsers: (...args: unknown[]) => mocks.exportUsers(...args),
   createJob: vi.fn(),
@@ -45,7 +35,7 @@ import AdminAuditLogPage from '@/app/admin/audit-log/page';
 import AdminBoardsPage from '@/app/admin/boards/page';
 import BoardsClient from '@/app/admin/boards/BoardsClient';
 import { ClicksClient } from '@/app/admin/clicks/ClicksClient';
-import { useClicksByUser } from '@/app/admin/clicks/useClicksByUser';
+import AdminClicksPage from '@/app/admin/clicks/page';
 import JobsClient from '@/app/admin/jobs/JobsClient';
 import PipelineRunsClient from '@/app/admin/pipeline/PipelineRunsClient';
 import UsersClient from '@/app/admin/users/UsersClient';
@@ -57,7 +47,6 @@ beforeEach(() => {
   mocks.searchParams = '';
   mocks.fetchAdminData.mockReset();
   mocks.getBackendToken.mockReset().mockResolvedValue({ ok: true, token: 'tok' });
-  mocks.fetchClicksByUser.mockReset().mockResolvedValue({ data: [] });
   mocks.bulkJobAction.mockReset();
   mocks.exportUsers.mockReset();
 });
@@ -151,43 +140,60 @@ describe('Boards regressions (B-0065)', () => {
 });
 
 describe('Clicks regressions (B-0066, B-0067, B-0068)', () => {
+  const baseStats = {
+    total_clicks: 1200,
+    clicks_today: 10,
+    clicks_this_week: 50,
+    clicks_this_month: 200,
+    authenticated_clicks_total: 600,
+    anonymous_clicks_total: 600,
+    unique_users_total: 20,
+    unique_jobs_total: 30,
+    clicks_last_24h: 10,
+    avg_clicks_per_day_30d: 40,
+    top_sources: [{ value: 'site', click_count: 1200 }],
+    top_mediums: [],
+    top_campaigns: [],
+    clicks_by_hour_today: [],
+    daily_breakdown_14d: [],
+    top_jobs: [{ job_id: 'j1', title: 'Intern', company: 'Acme', click_count: 1200 }],
+  };
+
   it('shows a load-error alert when recentClicks is null instead of "No recent clicks"', () => {
     render(
-      <ClicksClient
-        clickStats={{
-          total_clicks: 1200,
-          clicks_today: 10,
-          clicks_this_week: 50,
-          clicks_this_month: 200,
-          authenticated_clicks_total: 600,
-          anonymous_clicks_total: 600,
-          unique_users_total: 20,
-          unique_jobs_total: 30,
-          clicks_last_24h: 10,
-          avg_clicks_per_day_30d: 40,
-          top_sources: [{ value: 'site', click_count: 1200 }],
-          top_mediums: [],
-          top_campaigns: [],
-          clicks_by_hour_today: [],
-          daily_breakdown_14d: [],
-          top_jobs: [{ job_id: 'j1', title: 'Intern', company: 'Acme', click_count: 1200 }],
-        }}
-        clicksByDay={[]}
-        recentClicks={null}
-      />
+      <ClicksClient clickStats={baseStats} clicksByDay={[]} recentClicks={null} clicksByUser={[]} />
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent('Recent clicks could not be loaded.');
     expect(screen.queryByText('No recent clicks')).not.toBeInTheDocument();
   });
 
-  it('catches rejections in useClicksByUser and clears loading state', async () => {
-    mocks.fetchClicksByUser.mockRejectedValueOnce(new Error('502 Bad Gateway'));
+  it('shows a load-error alert when clicksByUser is null and fetches clicksByUser server-side', async () => {
+    render(
+      <ClicksClient
+        clickStats={baseStats}
+        clicksByDay={[]}
+        recentClicks={{ items: [], total: 0, page: 1, page_size: 50, total_pages: 0 }}
+        clicksByUser={null}
+      />
+    );
 
-    const { result } = renderHook(() => useClicksByUser(20));
+    expect(screen.getByRole('alert')).toHaveTextContent('User click data could not be loaded.');
 
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toBe('Failed to load user click data');
+    mocks.fetchAdminData
+      .mockResolvedValueOnce(baseStats)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 50, total_pages: 0 })
+      .mockResolvedValueOnce([{ user_id: 'u1', email: 'a@b.com', name: 'A', click_count: 3 }]);
+
+    const page = await AdminClicksPage();
+    expect(mocks.fetchAdminData).toHaveBeenCalledWith(
+      '/admin/clicks/by-user?limit=20',
+      expect.anything()
+    );
+    expect(page.props.clicksByUser).toEqual([
+      { user_id: 'u1', email: 'a@b.com', name: 'A', click_count: 3 },
+    ]);
   });
 });
 

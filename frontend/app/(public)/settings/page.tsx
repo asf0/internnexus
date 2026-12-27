@@ -1,6 +1,6 @@
 import { auth } from '@/auth';
 import { redirect } from 'next/navigation';
-import { fetchMCPApiKeys, getUserProfile } from '@/app/actions/user';
+import { fetchMCPApiKeys, fetchUserProfile } from '@/app/actions/user';
 import { SettingsForm } from '@/components/settings';
 import { getMcpEndpoint } from '@/lib/mcp';
 
@@ -10,7 +10,7 @@ export default async function SettingsPage() {
   if (!session?.user) redirect('/?auth=required&callbackUrl=%2Fsettings');
 
   const [profile, mcpKeys] = await Promise.all([
-    getUserProfile('/?auth=required'),
+    fetchUserProfile('/?auth=required'),
     fetchMCPApiKeys(),
   ]);
   if (!profile) {

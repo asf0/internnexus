@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useState, useEffect } from 'react';
 import { Search, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { Input, Button, PageHeader } from '@/components/ui';
@@ -14,8 +13,9 @@ import {
   AdminTable,
   AdminTag,
   AdminTime,
+  useAdminListNavigation,
   useAdminMessage,
-  useAdminNavigation,
+  useDebouncedUrlText,
 } from '@/components/admin/ui';
 import type { AdminColumn, AdminRowSelection, AdminSortOrder } from '@/components/admin/ui';
 import {
@@ -26,8 +26,6 @@ import {
   workModeColor,
   workModeLabel,
 } from '@/lib/admin-utils';
-
-const SEARCH_DEBOUNCE_MS = 350;
 
 const activeOptions = [
   { value: 'all', label: 'Active and inactive' },
@@ -59,10 +57,10 @@ interface JobsClientProps {
 }
 
 export default function JobsClient({ jobs, categories, filters, pageSize }: JobsClientProps) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const message = useAdminMessage();
-  const navigation = useAdminNavigation();
+  const { go, reload, buildUrl, searchParams, pending } = useAdminListNavigation('/admin/jobs', {
+    is_active: 'all',
+  });
 
   const data = jobs.data ?? null;
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -71,69 +69,18 @@ export default function JobsClient({ jobs, categories, filters, pageSize }: Jobs
   const { page, search, company, category, isActive, jobType, workMode, sortBy, sortOrder } =
     filters;
 
-  // Every change goes through the admin transition so the table shows that the
-  // server is loading the new view; the router is the fallback outside the shell.
-  // Depend on the stable navigate, not the context value, which changes with
-  // `pending`: the debounced search effect depends on `go`.
-  const navigate = navigation?.navigate;
-  const go = useCallback(
-    (href: string, replace = false) => {
-      if (navigate) navigate(href, { replace });
-      else if (replace) router.replace(href, { scroll: false });
-      else router.push(href, { scroll: false });
-    },
-    [navigate, router]
+  const [searchText, setSearchText] = useDebouncedUrlText(search, (next) =>
+    go(buildUrl({ search: next }), true)
   );
-  const reload = () => (navigation ? navigation.refresh() : router.refresh());
-
-  // Text boxes update the URL as the admin types (debounced); the URL stays the
-  // single source of truth so a filtered view can be shared or reloaded.
-  const [searchText, setSearchText] = useState(search);
-  const [companyText, setCompanyText] = useState(company);
-  // The values this page last wrote to the URL. A URL change we caused must
-  // not overwrite the boxes, or keys typed while it was in flight are lost.
-  const pushedText = useRef({ search, company });
+  const [companyText, setCompanyText] = useDebouncedUrlText(company, (next) =>
+    go(buildUrl({ company: next }), true)
+  );
 
   const queryKey = searchParams.toString();
 
   useEffect(() => {
     setSelectedRowKeys([]);
   }, [queryKey, page, search, company, category, isActive, jobType, workMode, sortBy, sortOrder]);
-
-  useEffect(() => {
-    if (pushedText.current.search === search && pushedText.current.company === company) return;
-    // Back/forward, a link or "Clear filters" changed the URL: follow it.
-    pushedText.current = { search, company };
-    setSearchText(search);
-    setCompanyText(company);
-  }, [search, company]);
-
-  const buildUrl = useCallback(
-    (changes: Record<string, string | null>, resetPage = true) => {
-      const params = new URLSearchParams(searchParams.toString());
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === null || value === '' || (key === 'is_active' && value === 'all')) {
-          params.delete(key);
-        } else {
-          params.set(key, value);
-        }
-      }
-      if (resetPage) params.delete('page');
-      const query = params.toString();
-      return query ? `/admin/jobs?${query}` : '/admin/jobs';
-    },
-    [searchParams]
-  );
-
-  useEffect(() => {
-    if (searchText.trim() === search && companyText.trim() === company) return;
-    const timer = window.setTimeout(() => {
-      const next = { search: searchText.trim(), company: companyText.trim() };
-      pushedText.current = next;
-      go(buildUrl(next), true);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [searchText, companyText, search, company, buildUrl, go]);
 
   const filtered = Boolean(
     search || company || category || isActive !== 'all' || jobType || workMode
@@ -359,11 +306,7 @@ export default function JobsClient({ jobs, categories, filters, pageSize }: Jobs
             current: page,
             pageSize,
             total: data.total,
-            buildPageUrl: (p) => {
-              const params = new URLSearchParams(searchParams.toString());
-              params.set('page', String(p));
-              return `/admin/jobs?${params.toString()}`;
-            },
+            buildPageUrl: (p) => buildUrl({ page: p > 1 ? String(p) : null }),
           }}
           emptyText={filtered ? 'No jobs match these filters.' : 'No jobs yet.'}
         />
@@ -374,14 +317,8 @@ export default function JobsClient({ jobs, categories, filters, pageSize }: Jobs
               Jobs could not be loaded{jobs.error ? ` (${jobs.error})` : ''}.
               {filtered && ' If the filters are unusual, clear them.'}
             </p>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={reload}
-              disabled={navigation?.pending}
-            >
-              {navigation?.pending ? 'Trying again…' : 'Try again'}
+            <Button type="button" variant="secondary" size="sm" onClick={reload} disabled={pending}>
+              {pending ? 'Trying again…' : 'Try again'}
             </Button>
           </div>
         </AdminCard>

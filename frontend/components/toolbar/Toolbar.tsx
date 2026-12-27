@@ -12,30 +12,13 @@ import { ActiveFilterSummary, type ActiveFilterItem } from './ActiveFilterSummar
 import { QuickFilters, buildQuickFilters } from './QuickFilters';
 import { formatCategoryLabel } from '@/lib/utils';
 import type { LocationItem } from '@/lib/types/job';
+import { jobTypeLabelMap, postedWithinLabels, workModeLabelMap } from './filterLabels';
 
 interface ToolbarProps {
   readonly locations: LocationItem[];
   readonly categories?: string[];
   readonly isAuthenticated?: boolean;
 }
-
-const jobTypeLabels: Record<string, string> = {
-  internship: 'Internship',
-  'full-time': 'Full-time',
-  'part-time': 'Part-time',
-};
-
-const workModeLabels: Record<string, string> = {
-  remote: 'Remote',
-  hybrid: 'Hybrid',
-  'on-site': 'On-site',
-};
-
-const postedWithinLabels: Record<string, string> = {
-  '24h': 'Past 24 hours',
-  '7d': 'Past week',
-  '30d': 'Past month',
-};
 
 function findLocationLabelOrNull(items: LocationItem[], value: string): string | null {
   for (const item of items) {
@@ -79,6 +62,7 @@ export default function Toolbar({
   } = useToolbarFilters();
 
   const {
+    isPending: isMatchPending,
     sessionId,
     showResume,
     setShowResume,
@@ -141,12 +125,12 @@ export default function Toolbar({
     })),
     ...currentJobTypes.map((value) => ({
       id: `job-type:${value}`,
-      label: jobTypeLabels[value] || value,
+      label: jobTypeLabelMap[value] || value,
       onRemove: () => updateMultiSelect('job_type', withoutValue(currentJobTypes, value)),
     })),
     ...currentWorkModes.map((value) => ({
       id: `work-mode:${value}`,
-      label: workModeLabels[value] || value,
+      label: workModeLabelMap[value] || value,
       onRemove: () => updateMultiSelect('work_mode', withoutValue(currentWorkModes, value)),
     })),
     ...(currentPostedWithin
@@ -269,7 +253,7 @@ export default function Toolbar({
       />
 
       {/* Absolute, so it never changes the toolbar height (the detail pane follows it). */}
-      {isPending && (
+      {(isPending || isMatchPending) && (
         <output className="text-foreground-muted absolute right-4 bottom-0.5 text-xs sm:right-6 lg:right-8">
           Updating...
         </output>

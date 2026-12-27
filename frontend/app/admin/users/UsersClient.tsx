@@ -1,8 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
 import { Search, Download, Loader2 } from 'lucide-react';
 import { Button, Input, PageHeader } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
@@ -12,12 +11,11 @@ import {
   AdminTable,
   AdminTag,
   AdminTime,
+  useAdminListNavigation,
   useAdminMessage,
-  useAdminNavigation,
+  useDebouncedUrlText,
 } from '@/components/admin/ui';
 import type { AdminColumn, AdminSortOrder } from '@/components/admin/ui';
-
-const SEARCH_DEBOUNCE_MS = 350;
 
 const adminOptions = [
   { value: 'all', label: 'Everyone' },
@@ -43,10 +41,10 @@ interface UsersClientProps {
 }
 
 export default function UsersClient({ users, filters, pageSize }: UsersClientProps) {
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const message = useAdminMessage();
-  const navigation = useAdminNavigation();
+  const { go, reload, buildUrl, pending } = useAdminListNavigation('/admin/users', {
+    is_admin: 'all',
+  });
 
   const data = users.data ?? null;
   const [isExporting, setIsExporting] = useState(false);
@@ -54,57 +52,9 @@ export default function UsersClient({ users, filters, pageSize }: UsersClientPro
   const { page, search, sortBy, sortOrder } = filters;
   const isAdminFilter = filters.isAdmin;
 
-  // See the jobs list: changes go through the admin transition when available.
-  // Depend on the stable navigate, not the context value, which changes with
-  // `pending`: the debounced search effect depends on `go`.
-  const navigate = navigation?.navigate;
-  const go = useCallback(
-    (href: string, replace = false) => {
-      if (navigate) navigate(href, { replace });
-      else if (replace) router.replace(href, { scroll: false });
-      else router.push(href, { scroll: false });
-    },
-    [navigate, router]
+  const [searchText, setSearchText] = useDebouncedUrlText(search, (next) =>
+    go(buildUrl({ search: next }), true)
   );
-
-  const reload = () => (navigation ? navigation.refresh() : router.refresh());
-
-  const [searchText, setSearchText] = useState(search);
-  // See the jobs list: a URL change this page made must not reset the box.
-  const pushedSearch = useRef(search);
-
-  useEffect(() => {
-    if (pushedSearch.current === search) return;
-    pushedSearch.current = search;
-    setSearchText(search);
-  }, [search]);
-
-  const buildUrl = useCallback(
-    (changes: Record<string, string | null>, resetPage = true) => {
-      const params = new URLSearchParams(searchParams.toString());
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === null || value === '' || (key === 'is_admin' && value === 'all')) {
-          params.delete(key);
-        } else {
-          params.set(key, value);
-        }
-      }
-      if (resetPage) params.delete('page');
-      const query = params.toString();
-      return query ? `/admin/users?${query}` : '/admin/users';
-    },
-    [searchParams]
-  );
-
-  useEffect(() => {
-    const next = searchText.trim();
-    if (next === search) return;
-    const timer = window.setTimeout(() => {
-      pushedSearch.current = next;
-      go(buildUrl({ search: next }), true);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [searchText, search, buildUrl, go]);
 
   const handleExport = async () => {
     setIsExporting(true);
@@ -277,11 +227,7 @@ export default function UsersClient({ users, filters, pageSize }: UsersClientPro
             current: page,
             pageSize,
             total: data.total,
-            buildPageUrl: (p) => {
-              const params = new URLSearchParams(searchParams.toString());
-              params.set('page', String(p));
-              return `/admin/users?${params.toString()}`;
-            },
+            buildPageUrl: (p) => buildUrl({ page: p > 1 ? String(p) : null }),
           }}
           size="small"
           emptyText={filtered ? 'No users match these filters.' : 'No users yet.'}
@@ -293,14 +239,8 @@ export default function UsersClient({ users, filters, pageSize }: UsersClientPro
               Users could not be loaded{users.error ? ` (${users.error})` : ''}.
               {filtered && ' If the filters are unusual, clear them.'}
             </p>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={reload}
-              disabled={navigation?.pending}
-            >
-              {navigation?.pending ? 'Trying again…' : 'Try again'}
+            <Button type="button" variant="secondary" size="sm" onClick={reload} disabled={pending}>
+              {pending ? 'Trying again…' : 'Try again'}
             </Button>
           </div>
         </AdminCard>

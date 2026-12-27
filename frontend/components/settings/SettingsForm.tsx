@@ -6,7 +6,10 @@ import { signOut, useSession } from 'next-auth/react';
 import { ArrowLeft, Save, Loader2 } from 'lucide-react';
 import { updateUserProfile } from '@/app/actions/user';
 import { Button, Alert, PageHeader } from '@/components/ui';
-import { AgentAccessSection, PersonalSection, ProfessionalSection, DangerZone } from './index';
+import { AgentAccessSection } from './AgentAccessSection';
+import { PersonalSection } from './PersonalSection';
+import { ProfessionalSection } from './ProfessionalSection';
+import { DangerZone } from './DangerZone';
 import type { MCPApiKey, UpdateUserData, UserProfile } from '@/lib/types/user';
 import { userProfileSchema } from '@/lib/validation';
 

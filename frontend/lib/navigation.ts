@@ -9,6 +9,13 @@ export function isSafeInternalPath(path: unknown): path is string {
     return false;
   }
 
+  // The URL parser strips tabs/newlines, so "/\t/host" would become "//host".
+  for (const ch of path) {
+    if (ch.charCodeAt(0) < 0x20 || ch === '\x7f') {
+      return false;
+    }
+  }
+
   try {
     const base = 'https://internnexus.invalid';
     return new URL(path, base).origin === base;

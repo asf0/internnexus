@@ -26,20 +26,18 @@ export function useSelectPopover({
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
+    initialFocusRef?.current?.focus();
+  }, [isOpen, initialFocusRef]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
     const closeOnOutsideClick = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         onOpenChange(false);
       }
     };
-
-    document.addEventListener('mousedown', closeOnOutsideClick);
-    return () => document.removeEventListener('mousedown', closeOnOutsideClick);
-  }, [onOpenChange]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    initialFocusRef?.current?.focus();
 
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
@@ -48,9 +46,13 @@ export function useSelectPopover({
       triggerRef?.current?.focus();
     };
 
+    document.addEventListener('mousedown', closeOnOutsideClick);
     document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [initialFocusRef, isOpen, onOpenChange, triggerRef]);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [isOpen, onOpenChange, triggerRef]);
 
   return rootRef;
 }

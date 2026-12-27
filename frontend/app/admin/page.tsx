@@ -5,18 +5,13 @@ import {
   ClickStatsSchema,
   JobStatsSchema,
 } from '@/lib/schemas';
+import { AdminTokenUnavailable } from '@/components/admin/ui';
 import { fetchAdminData } from '@/lib/admin-api';
 import AdminDashboardClient from './AdminDashboardClient';
 
 export default async function AdminDashboardPage() {
   const tokenResult = await getBackendToken();
-  if (!tokenResult.ok) {
-    return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Admin token unavailable. Please sign in again.
-      </div>
-    );
-  }
+  if (!tokenResult.ok) return <AdminTokenUnavailable />;
 
   const [overview, daily, jobStats, clickStats] = await Promise.all([
     fetchAdminData('/admin/overview', AdminOverviewSchema),

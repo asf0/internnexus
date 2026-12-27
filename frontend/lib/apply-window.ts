@@ -1,3 +1,5 @@
+import { toSafeHttpUrl } from './utils';
+
 /**
  * Opens a blank tab synchronously inside a user-activation handler so it is not
  * popup-blocked once we await tracking. Navigate it afterwards, and close it if
@@ -32,4 +34,17 @@ export function withUtmSource(url: string, source = 'internnexus'): string {
   } catch {
     return url;
   }
+}
+
+/**
+ * Returns the URL with a `utm_source` param, or `null` when it is not a safe
+ * http(s) URL (e.g. a stored `javascript:` URL), so callers never render it as
+ * a link.
+ */
+export function toSafeUtmUrl(
+  rawUrl: string | null | undefined,
+  source = 'internnexus'
+): string | null {
+  const safeUrl = toSafeHttpUrl(rawUrl);
+  return safeUrl ? withUtmSource(safeUrl, source) : null;
 }

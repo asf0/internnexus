@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render as renderElement, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/auth.server', () => ({
   getBackendToken: vi.fn(async () => ({ ok: true, token: 't' })),
@@ -108,14 +109,16 @@ describe('admin users page', () => {
 });
 
 describe('admin list pages without a backend token', () => {
+  afterEach(cleanup);
+
   it.each([
     ['jobs', () => AdminJobsPage({ searchParams: Promise.resolve({}) })],
     ['users', () => AdminUsersPage({ searchParams: Promise.resolve({}) })],
-  ])('the %s page asks to sign in again and calls nothing', async (_name, render) => {
+  ])('the %s page asks to sign in again and calls nothing', async (_name, loadPage) => {
     vi.clearAllMocks();
     vi.mocked(getBackendToken).mockResolvedValueOnce({ ok: false, reason: 'missing' });
-    const page = await render();
-    expect(JSON.stringify(page.props)).toContain('Please sign in again');
+    renderElement(await loadPage());
+    expect(screen.getByRole('alert')).toHaveTextContent('Please sign in again');
     expect(fetchJobs).not.toHaveBeenCalled();
     expect(fetchUsers).not.toHaveBeenCalled();
   });

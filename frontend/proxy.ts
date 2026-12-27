@@ -161,10 +161,10 @@ function maintenanceResponse(
 }
 
 /**
- * Auth-based middleware for admin route protection.
- * This runs via next-auth's auth wrapper.
+ * Request proxy for admin route protection, maintenance gating, markdown
+ * negotiation, and per-request CSP/security headers. Runs via NextAuth's auth wrapper.
  */
-export const middleware = auth(async (req) => {
+export const proxy = auth(async (req) => {
   const { nextUrl } = req;
   const isLoggedIn = !!req.auth;
   const nonce = generateNonce();
@@ -255,8 +255,6 @@ export const middleware = auth(async (req) => {
   return applySecurityHeaders(response, nonce);
 });
 
-export const proxy = middleware;
-
 export const config = {
   matcher: [
     /*
@@ -264,7 +262,6 @@ export const config = {
      * - _next/static (static files)
      * - _next/image (image optimization files)
      * - favicon.ico (favicon file)
-     * - public folder files
      * - NextAuth (/api/auth, /api/auth/*), the frontend health check
      *   (/api/health) and internal routes (/api/internal/*): they must keep
      *   working during maintenance. Anchored to whole segments so a future
@@ -273,6 +270,6 @@ export const config = {
      *   (/api/jobs/:id, /api/maintenance) and, since every other /api path
      *   404s, those 404s too (maintenance answers 503 first).
      */
-    '/((?!_next/static|_next/image|favicon.ico|public/|api/auth(?:/|$)|api/health$|api/internal/).*)',
+    '/((?!_next/static|_next/image|favicon.ico|api/auth(?:/|$)|api/health$|api/internal/).*)',
   ],
 };

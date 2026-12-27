@@ -1,18 +1,19 @@
 import { z } from 'zod';
-import { BackendError, requestBackend } from './api.server';
+import { BackendError, requestBackend, type BackendRequestOptions } from './api.server';
 
 export type AdminResult<T> =
   | { data: T; error?: undefined; status?: undefined }
   | { data?: undefined; error: string; status?: number };
 
-export async function fetchAdminEndpoint<T>(
+async function runAdminRequest<T>(
   path: string,
-  init: RequestInit = {},
-  schema?: z.ZodSchema<T>,
-  fallbackError = 'Request failed'
+  init: RequestInit,
+  schema: z.ZodSchema<T> | undefined,
+  fallbackError: string,
+  options?: BackendRequestOptions
 ): Promise<AdminResult<T>> {
   try {
-    const result = await requestBackend(path, init, schema);
+    const result = await requestBackend<T>(path, init, schema, options);
     if (result.failure) {
       return {
         error: result.failure.schemaFailure
@@ -30,22 +31,20 @@ export async function fetchAdminEndpoint<T>(
   }
 }
 
+export async function fetchAdminEndpoint<T>(
+  path: string,
+  init: RequestInit = {},
+  schema?: z.ZodSchema<T>,
+  fallbackError = 'Request failed'
+): Promise<AdminResult<T>> {
+  return runAdminRequest(path, init, schema, fallbackError);
+}
+
 export async function fetchAdminText(
   path: string,
   fallbackError = 'Request failed'
 ): Promise<AdminResult<string>> {
-  try {
-    const result = await requestBackend<string>(path, {}, undefined, { parse: 'text' });
-    if (result.failure) {
-      return { error: result.failure.message || fallbackError };
-    }
-    return { data: result.data };
-  } catch (error) {
-    if (error instanceof BackendError) {
-      return { error: error.message };
-    }
-    return { error: fallbackError };
-  }
+  return runAdminRequest<string>(path, {}, undefined, fallbackError, { parse: 'text' });
 }
 
 export async function fetchAdminData<T>(path: string, schema?: z.ZodSchema<T>): Promise<T | null> {

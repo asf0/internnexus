@@ -81,13 +81,12 @@ export function TermsContent() {
         </p>
       </LegalSection>
 
-      <div id="changes-to-these-terms" className="border-border scroll-mt-6 border-t pt-5">
-        <h2 className="text-foreground text-base font-semibold">Changes to these terms</h2>
-        <p className="text-foreground-secondary mt-2 text-sm leading-6">
+      <LegalSection title="Changes to these terms">
+        <p>
           These terms may be updated as the service changes. The effective date below identifies the
           current version. Continued use after an update means you accept the revised terms.
         </p>
-      </div>
+      </LegalSection>
 
       <LegalFooter updated="July 3, 2026" questionsLabel="Terms questions" />
     </div>

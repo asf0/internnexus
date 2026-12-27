@@ -50,7 +50,7 @@ export async function GET(request: Request) {
       secure: BASE_URL.startsWith('https://'),
       maxAge: INCONCLUSIVE_WINDOW_SECONDS,
     });
-  } else if (check !== 'inconclusive' || clear) {
+  } else {
     response.cookies.delete({ name: INCONCLUSIVE_COOKIE, path: '/api/auth/expired' });
   }
   return response;

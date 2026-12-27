@@ -3,26 +3,19 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, PageHeader, Textarea } from '@/components/ui';
-import { AdminCard, AdminPopconfirm, AdminTag, useAdminMessage } from '@/components/admin/ui';
+import {
+  AdminCard,
+  AdminPopconfirm,
+  AdminTag,
+  AdminTime,
+  useAdminMessage,
+} from '@/components/admin/ui';
 import { setMaintenanceMode, type AdminMaintenanceStatus } from '@/app/actions/admin';
 
 const MAX_MESSAGE_LENGTH = 500;
 
 interface MaintenanceClientProps {
   readonly initialStatus: AdminMaintenanceStatus;
-}
-
-function formatDate(value: string | null | undefined): string {
-  if (!value) return '-';
-  return new Date(value).toLocaleString('en-US', {
-    timeZone: 'UTC',
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  });
 }
 
 export default function MaintenanceClient({ initialStatus }: MaintenanceClientProps) {
@@ -116,8 +109,8 @@ export default function MaintenanceClient({ initialStatus }: MaintenanceClientPr
           </div>
 
           <p className="text-foreground-muted text-xs">
-            Last changed: {formatDate(status.updated_at)}. Changes reach every server within about
-            10 seconds. If this panel is unreachable, use{' '}
+            Last changed: <AdminTime value={status.updated_at} />. Changes reach every server within
+            about 10 seconds. If this panel is unreachable, use{' '}
             <code className="font-mono">python -m app.maintenance on|off</code> in the backend
             container.
           </p>

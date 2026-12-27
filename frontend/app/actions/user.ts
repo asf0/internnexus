@@ -10,7 +10,6 @@ import {
   MCPApiKeySchema,
   CreatedMCPApiKeySchema,
   SavedJobRecordSchema,
-  UnreadCountResponseSchema,
   UserProfileSchema,
   UserResumeSchema,
 } from '@/lib/schemas';
@@ -104,9 +103,6 @@ export async function deleteAccount(): Promise<{ success: boolean; error?: strin
   }
 }
 
-// Backward compatibility alias
-export const getUserProfile = fetchUserProfile;
-
 export interface FetchUserResumeResult {
   data: UserResume | null;
   error?: string;
@@ -172,19 +168,6 @@ export async function fetchNotifications(): Promise<NotificationItem[]> {
   }
 }
 
-export async function fetchUnreadNotificationCount(): Promise<number> {
-  try {
-    const data = await backendFetch(
-      '/users/me/notifications/unread-count',
-      { cache: 'no-store' },
-      UnreadCountResponseSchema
-    );
-    return data.unread_count || 0;
-  } catch {
-    return 0;
-  }
-}
-
 export async function markNotificationRead(
   notificationId: string
 ): Promise<{ success: boolean; error?: string }> {
@@ -236,30 +219,6 @@ export async function clearAllNotifications(): Promise<{
   } catch (error) {
     const message = error instanceof BackendError ? error.message : 'Failed to clear notifications';
     return { success: false, error: message };
-  }
-}
-
-export async function fetchSavedJobIds(): Promise<string[]> {
-  try {
-    return await backendFetch(
-      '/users/me/saved-jobs/ids',
-      { cache: 'no-store' },
-      z.array(z.string())
-    );
-  } catch {
-    return [];
-  }
-}
-
-export async function fetchAppliedJobIds(): Promise<string[]> {
-  try {
-    return await backendFetch(
-      '/users/me/applied-jobs/ids',
-      { cache: 'no-store' },
-      z.array(z.string())
-    );
-  } catch {
-    return [];
   }
 }
 

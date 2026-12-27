@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { toSafeHttpUrl } from './utils';
 
 const normalizeOptionalString = (value: unknown): unknown => {
   if (typeof value !== 'string') return value;
@@ -13,16 +14,10 @@ const safeHttpUrl = z
   .string()
   .trim()
   .max(2048, 'URL must be less than 2048 characters')
-  .refine((value) => {
-    try {
-      const url = new URL(value);
-      return (
-        (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password
-      );
-    } catch {
-      return false;
-    }
-  }, 'Must be a valid HTTP(S) URL without embedded credentials');
+  .refine(
+    (value) => toSafeHttpUrl(value) !== null,
+    'Must be a valid HTTP(S) URL without embedded credentials'
+  );
 
 export const userProfileSchema = z.object({
   name: optionalText(
@@ -60,5 +55,3 @@ export const userProfileSchema = z.object({
     .max(10, 'Maximum 10 preferred locations')
     .default([]),
 });
-
-export type UserProfileFormData = z.infer<typeof userProfileSchema>;

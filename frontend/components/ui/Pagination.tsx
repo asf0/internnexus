@@ -13,15 +13,6 @@ interface PaginationProps {
   readonly linkOnNavigate?: (href: string) => (event: { preventDefault: () => void }) => void;
 }
 
-/**
- * Simplified Pagination Component
- *
- * Features:
- * - Previous/Next navigation
- * - Current page status
- * - Optional item range summary
- * - Cleaner layout for large result sets
- */
 export default function Pagination({
   currentPage,
   totalPages,

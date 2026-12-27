@@ -1,5 +1,6 @@
 'use server';
 
+import type { z } from 'zod';
 import { buildJobFilterParams } from '@/lib/job-filters';
 import { fetchCompanies } from '@/lib/api';
 import { BackendError, getClientForwardHeaders, requestBackend } from '@/lib/api.server';
@@ -7,10 +8,7 @@ import { isUuid } from '@/lib/utils';
 import { ClickResponseSchema, JobListResponseSchema } from '@/lib/schemas';
 import type { JobFilters, JobListResponse } from '@/lib/types';
 
-export interface ClickResponse {
-  apply_url: string;
-  job_id: string;
-}
+export type ClickResponse = z.infer<typeof ClickResponseSchema>;
 
 export interface ClickError {
   error: string;

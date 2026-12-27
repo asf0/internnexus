@@ -6,7 +6,7 @@ import { Modal } from '@/components/modals';
 import { IconContainer, LoadingSpinner, Alert } from '@/components/ui';
 import { AdminCard, AdminStatistic, AdminTable } from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
-import { addUtmParams } from '@/app/admin/clicks/utils';
+import { toSafeUtmUrl } from '@/lib/apply-window';
 import { fetchDayClickStats, type DayClickStats, type TopJobByClicks } from '@/app/actions/admin';
 
 interface DayDetailModalProps {
@@ -78,7 +78,7 @@ export default function DayDetailModal({ isOpen, onClose, date }: Readonly<DayDe
       dataIndex: 'title',
       key: 'title',
       render: (_: unknown, record: TopJobByClicks) => {
-        const href = record.apply_url ? addUtmParams(record.apply_url) : null;
+        const href = toSafeUtmUrl(record.apply_url);
         if (!href) return <span className="text-foreground">{record.title}</span>;
         return (
           <a

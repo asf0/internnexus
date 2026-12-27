@@ -4,6 +4,68 @@ import { useRef } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Card, CardContent, FormField, Input, Badge, Button } from '@/components/ui';
 
+interface TagListFieldProps {
+  readonly id: string;
+  readonly label: string;
+  readonly placeholder: string;
+  readonly items: ReadonlyArray<string>;
+  readonly onAdd: (value: string) => void;
+  readonly onRemove: (value: string) => void;
+}
+
+function TagListField({ id, label, placeholder, items, onAdd, onRemove }: TagListFieldProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const submitInput = (input: HTMLInputElement | null) => {
+    if (!input?.value) return;
+    onAdd(input.value);
+    input.value = '';
+    input.focus();
+  };
+
+  return (
+    <div className="mt-6">
+      <label htmlFor={id} className="text-foreground-secondary mb-2 block text-sm font-medium">
+        {label}
+      </label>
+      <div className="mb-2 flex flex-wrap gap-2">
+        {items.map((item) => (
+          <Badge key={item} variant="outline">
+            {item}
+            <button
+              type="button"
+              aria-label={`Remove ${item}`}
+              onClick={() => onRemove(item)}
+              className="hover:text-foreground focus-visible:ring-focus-ring ml-1 rounded-full focus-visible:ring-2 focus-visible:outline-none"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </Badge>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Input
+          ref={inputRef}
+          id={id}
+          type="text"
+          placeholder={placeholder}
+          className="flex-1"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              submitInput(e.currentTarget);
+            }
+          }}
+        />
+        <Button variant="secondary" size="sm" onClick={() => submitInput(inputRef.current)}>
+          <Plus className="h-5 w-5" />
+          Add
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 interface ProfessionalSectionProps {
   readonly jobTitle: string;
   readonly company: string;
@@ -33,16 +95,6 @@ export function ProfessionalSection({
   onAddLocation,
   onRemoveLocation,
 }: Readonly<ProfessionalSectionProps>) {
-  const skillInputRef = useRef<HTMLInputElement>(null);
-  const locationInputRef = useRef<HTMLInputElement>(null);
-
-  const addInputValue = (input: HTMLInputElement | null, addValue: (value: string) => void) => {
-    if (!input?.value) return;
-    addValue(input.value);
-    input.value = '';
-    input.focus();
-  };
-
   return (
     <Card>
       <CardContent>
@@ -92,99 +144,23 @@ export function ProfessionalSection({
           </div>
         </div>
 
-        <div className="mt-6">
-          <label
-            htmlFor="profile-skill"
-            className="text-foreground-secondary mb-2 block text-sm font-medium"
-          >
-            Skills
-          </label>
-          <div className="mb-2 flex flex-wrap gap-2">
-            {skills.map((skill) => (
-              <Badge key={skill} variant="outline">
-                {skill}
-                <button
-                  type="button"
-                  aria-label={`Remove ${skill}`}
-                  onClick={() => onRemoveSkill(skill)}
-                  className="hover:text-foreground focus-visible:ring-focus-ring ml-1 rounded-full focus-visible:ring-2 focus-visible:outline-none"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </Badge>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <Input
-              ref={skillInputRef}
-              id="profile-skill"
-              type="text"
-              placeholder="Add a skill (e.g., Python, React)"
-              className="flex-1"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addInputValue(e.currentTarget, onAddSkill);
-                }
-              }}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => addInputValue(skillInputRef.current, onAddSkill)}
-            >
-              <Plus className="h-5 w-5" />
-              Add
-            </Button>
-          </div>
-        </div>
+        <TagListField
+          id="profile-skill"
+          label="Skills"
+          placeholder="Add a skill (e.g., Python, React)"
+          items={skills}
+          onAdd={onAddSkill}
+          onRemove={onRemoveSkill}
+        />
 
-        <div className="mt-6">
-          <label
-            htmlFor="profile-preferred-location"
-            className="text-foreground-secondary mb-2 block text-sm font-medium"
-          >
-            Preferred Job Locations
-          </label>
-          <div className="mb-2 flex flex-wrap gap-2">
-            {preferredLocations.map((location) => (
-              <Badge key={location} variant="outline">
-                {location}
-                <button
-                  type="button"
-                  aria-label={`Remove ${location}`}
-                  onClick={() => onRemoveLocation(location)}
-                  className="hover:text-foreground focus-visible:ring-focus-ring ml-1 rounded-full focus-visible:ring-2 focus-visible:outline-none"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </Badge>
-            ))}
-          </div>
-          <div className="flex gap-2">
-            <Input
-              ref={locationInputRef}
-              id="profile-preferred-location"
-              type="text"
-              placeholder="Add a location (e.g., San Francisco, Remote)"
-              className="flex-1"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addInputValue(e.currentTarget, onAddLocation);
-                }
-              }}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => addInputValue(locationInputRef.current, onAddLocation)}
-            >
-              <Plus className="h-5 w-5" />
-              Add
-            </Button>
-          </div>
-        </div>
+        <TagListField
+          id="profile-preferred-location"
+          label="Preferred Job Locations"
+          placeholder="Add a location (e.g., San Francisco, Remote)"
+          items={preferredLocations}
+          onAdd={onAddLocation}
+          onRemove={onRemoveLocation}
+        />
       </CardContent>
     </Card>
   );
