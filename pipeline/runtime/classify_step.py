@@ -19,7 +19,6 @@ from pipeline.stages.classification.llm_client import (
     ClassificationUnavailableError,
 )
 from pipeline.infra.models import Job
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from sqlalchemy import String, and_, cast, column, func, or_, select, update, values
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -121,7 +120,7 @@ async def _pending_ids_except(db: AsyncSession, excluded: Set[UUID], max_attempt
 
 async def _apply_batch_classifications(
     db: AsyncSession, rows, categories_with_reason
-) -> tuple[int, int, list[tuple[object | None, str]], list[UUID]]:
+) -> tuple[int, int, list[tuple[object | None, str]]]:
     batch_success = 0
     batch_errors = 0
     failed_entries: list[tuple[object | None, str]] = []
@@ -187,7 +186,7 @@ async def _apply_batch_classifications(
             .execution_options(synchronize_session=False)
         )
 
-    return batch_success, batch_errors, failed_entries, [job_id for job_id, _, _ in assignments]
+    return batch_success, batch_errors, failed_entries
 
 
 def _log_batch_failures(failed_entries: list[tuple[object | None, str]]) -> None:
@@ -554,7 +553,7 @@ async def run_classify_step(
             ephemeral_embedded += batch_ephemeral
 
             batch_local = sum(1 for category, reason in categories_with_reason if category and reason == "local_ok")
-            batch_success, batch_errors, failed_entries, changed_ids = await _apply_batch_classifications(
+            batch_success, batch_errors, failed_entries = await _apply_batch_classifications(
                 db, rows, categories_with_reason
             )
             success += batch_success
@@ -569,7 +568,6 @@ async def run_classify_step(
             _log_batch_failures(failed_entries)
 
             await db.commit()
-            await invalidate_job_detail_cache(changed_ids)
             db.expunge_all()
             processed += len(rows)
             _log_commit_progress(

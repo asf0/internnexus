@@ -16,7 +16,6 @@ from sqlalchemy import Table, bindparam, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.filter_fields import job_type_from_title, work_mode_from_text
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.models import Job, JobSource
 from pipeline.repositories.db_retry import with_db_retry
 
@@ -52,8 +51,6 @@ async def fill_filter_fields(
         examined += len(ids)
         updated += len(changed_ids)
         batches += 1
-        if changed_ids and not dry_run:
-            await invalidate_job_detail_cache(changed_ids)
         if batches % _PROGRESS_EVERY_BATCHES == 0:
             logger.info("Job type and work mode: %d jobs examined, %d to fill so far", examined, updated)
     logger.info(

@@ -289,7 +289,6 @@ jobs:
                   TAG: ci
                   CORS_ORIGINS: https://jobfinder.example.test
                   AUTH_URL: https://jobfinder.example.test
-                  JOB_CACHE_REVALIDATION_SECRET: ci-only
                   MCP_PUBLIC_URL: https://jobfinder.example.test
               run: |
                   docker compose -f deploy/compose.prod.yml config --quiet

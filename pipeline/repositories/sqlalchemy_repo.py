@@ -13,7 +13,6 @@ from uuid import UUID
 
 from sqlalchemy import Table, bindparam, func, select, update
 
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.models import Job
 from pipeline.repositories import JobLocationData, LocationUpdate
 
@@ -175,7 +174,6 @@ class SQLAlchemyJobRepository:
                 ],
             )
         await self._session.commit()
-        await invalidate_job_detail_cache(update.job_id for update in updates)
 
         return len(updates)
 

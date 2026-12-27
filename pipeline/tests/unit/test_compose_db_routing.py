@@ -81,3 +81,22 @@ def test_pgbouncer_service_runs_in_transaction_pool_mode(services: dict[str, Any
     assert "pgbouncer" in services
     pgbouncer_env = services["pgbouncer"]["environment"]
     assert pgbouncer_env.get("POOL_MODE") == "transaction"
+
+
+@pytest.mark.parametrize("name", ["backend", "mcp"])
+def test_pooled_services_wire_db_statement_cache_size(services: dict[str, Any], name: str) -> None:
+    env = services[name]["environment"]
+    assert env.get("DB_STATEMENT_CACHE_SIZE") == "${DB_STATEMENT_CACHE_SIZE:-}"
+
+
+@pytest.mark.parametrize("name", ["pipeline", "migrate"])
+def test_direct_db_services_omit_db_statement_cache_size(services: dict[str, Any], name: str) -> None:
+    env = services[name]["environment"]
+    assert "DB_STATEMENT_CACHE_SIZE" not in env
+
+
+def test_job_cache_revalidation_secret_is_optional_in_dev_compose(services: dict[str, Any]) -> None:
+    for name in ("backend", "pipeline"):
+        assert services[name]["environment"].get("JOB_CACHE_REVALIDATION_SECRET") == "${JOB_CACHE_REVALIDATION_SECRET:-}"
+    frontend_env = services["frontend"]["environment"]
+    assert "JOB_CACHE_REVALIDATION_SECRET=${JOB_CACHE_REVALIDATION_SECRET:-}" in frontend_env

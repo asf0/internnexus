@@ -62,22 +62,10 @@ How a job stops being active:
    active jobs, nothing is written unless the run is started with
    `--allow-large-sweep`, which applies to one sweep only.
 
-Board membership lives in `job_board_memberships`. Until a later release
-drops it, `job_board_snapshots.manifest` is still written (never read) so the
-previous image works after a deploy rollback. If a rollback happens **and** the
-old image runs the pipeline, memberships fall behind the manifests; before the
-next run on the new image, rebuild them from the manifests in one transaction:
-
-```sql
-BEGIN;
-DELETE FROM job_board_memberships;
-INSERT INTO job_board_memberships (source, company_slug, fingerprint, content_hash, pending)
-SELECT s.source, s.company_slug, e.key,
-       CASE WHEN starts_with(e.value, 'pending:') THEN substr(e.value, 9) ELSE e.value END,
-       starts_with(e.value, 'pending:')
-FROM job_board_snapshots s, jsonb_each_text(s.manifest) e;
-COMMIT;
-```
+Board membership lives solely in `job_board_memberships`. The deprecated
+`job_board_snapshots.manifest` JSONB column is neither read nor written
+(the rollback floor is past `0023_job_board_memberships`) and remains in the
+schema only until a follow-up migration drops it.
 
 When the sweep refuses or runs dry, it logs orphan counts by source and the
 top companies, so they can be checked against the roster first. A board that

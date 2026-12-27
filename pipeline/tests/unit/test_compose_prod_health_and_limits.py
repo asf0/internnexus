@@ -42,3 +42,25 @@ def test_mcp_probe_survives_compose_interpolation_and_old_images(services: dict[
 )
 def test_memory_limit_is_configurable(services: dict[str, Any], name: str, variable: str) -> None:
     assert services[name]["mem_limit"].startswith(f"${{{variable}:-")
+
+
+@pytest.mark.parametrize("name", ["backend", "mcp"])
+def test_pooled_services_wire_db_statement_cache_size(services: dict[str, Any], name: str) -> None:
+    assert services[name]["environment"].get("DB_STATEMENT_CACHE_SIZE") == "${DB_STATEMENT_CACHE_SIZE:-}"
+
+
+@pytest.mark.parametrize("name", ["pipeline", "migrate"])
+def test_direct_db_services_omit_db_statement_cache_size(services: dict[str, Any], name: str) -> None:
+    assert "DB_STATEMENT_CACHE_SIZE" not in services[name]["environment"]
+
+
+@pytest.mark.parametrize("name", ["backend", "frontend", "pipeline"])
+def test_job_cache_revalidation_secret_is_optional(services: dict[str, Any], name: str) -> None:
+    assert services[name]["environment"].get("JOB_CACHE_REVALIDATION_SECRET") == "${JOB_CACHE_REVALIDATION_SECRET:-}"
+
+
+def test_removed_legacy_env_vars_are_absent_from_prod_compose(services: dict[str, Any]) -> None:
+    for removed in ("BENCHMARK_COUNTERS_ENABLED", "BENCHMARK_COUNTERS_SECRET"):
+        assert removed not in services["backend"]["environment"]
+    for removed in ("SIMPLIFY_JOBS_INTERN_URL", "SIMPLIFY_JOBS_NEW_GRAD_URL"):
+        assert removed not in services["pipeline"]["environment"]

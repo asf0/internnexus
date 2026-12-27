@@ -18,7 +18,6 @@ from pipeline.repositories.db_retry import with_db_retry
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.repositories.job_text_sql import rowcount as _rowcount
 from pipeline.infra.models import Job, JobBoardMembership, JobBoardSnapshot, JobSource, PipelineSyncState
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.pipeline_config import get_config
 
 SYNC_STATE_ID = 1
@@ -93,15 +92,12 @@ def _snapshot_upsert(
         source=source,
         company_slug=company_slug,
         board_hash=snapshot.board_hash,
-        # Rollback compatibility only; see JobBoardSnapshot.manifest.
-        manifest=snapshot.manifest,
         job_count=snapshot.job_count,
         changed_at=now,
         last_verified_at=now,
     )
     set_ = {
         "board_hash": statement.excluded.board_hash,
-        "manifest": statement.excluded.manifest,
         "job_count": statement.excluded.job_count,
         "changed_at": statement.excluded.changed_at,
     }
@@ -478,9 +474,8 @@ async def reconcile_board(
 
     Overlapped AI writes lock job rows too, so a deadlock with them is possible
     (and Postgres aborts one side). The transaction is safe to replay: every
-    attempt starts with a rollback and re-reads the stored snapshot, and the
-    only side effect outside the database (cache invalidation) happens after
-    the commit. See :func:`_reconcile_board_once` for the semantics.
+    attempt starts with a rollback and re-reads the stored snapshot. See
+    :func:`_reconcile_board_once` for the semantics.
     """
     return await with_db_retry(
         lambda: _reconcile_board_once(
@@ -573,7 +568,6 @@ async def _reconcile_board_once(
 
     changed = 0
     deactivated = 0
-    changed_ids = []
     change_reasons: Counter[str] = Counter()
     try:
         for start in range(0, len(changed_fingerprints), batch_size):
@@ -582,10 +576,8 @@ async def _reconcile_board_once(
             rows, _ = build_job_rows(jobs)
             result = await session.execute(changed_only_job_upsert(rows))
             returned = result.fetchall()
-            ids = [row[0] for row in returned]
             change_reasons += count_change_reasons(returned)
-            changed_ids.extend(ids)
-            changed += len(ids)
+            changed += len(returned)
 
         other_board_guard = _not_present_on_another_board(
             normalized_source,
@@ -604,8 +596,7 @@ async def _reconcile_board_once(
                 .values(is_active=False)
                 .returning(Job.id)
             )
-            ids = [row[0] for row in result.fetchall()]
-            changed_ids.extend(ids)
+            ids = result.fetchall()
             # Production UPDATE ... RETURNING yields IDs. The lightweight unit
             # double models only rowcount, so retain that equivalent fallback.
             deactivated += len(ids) or _rowcount(result)
@@ -642,8 +633,6 @@ async def _reconcile_board_once(
     except Exception:
         await session.rollback()
         raise
-
-    await invalidate_job_detail_cache(changed_ids)
 
     return BoardReconcileStats(
         changed=changed,
