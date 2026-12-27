@@ -1,6 +1,12 @@
 """Integration tests for auth API endpoints (OAuth-only)."""
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
+
+from app.auth.oauth import OAuthVerificationError
+
+pytestmark = pytest.mark.integration
 
 
 class TestAuthAPI:
@@ -26,7 +32,11 @@ class TestAuthAPI:
         """Test OAuth callback when token verification fails."""
         oauth_data = {"provider": "google", "access_token": "invalid-token"}
 
-        response = await client.post("/auth/oauth/callback", json=oauth_data)
+        with patch(
+            "app.api.auth.verify_oauth_token",
+            new=AsyncMock(side_effect=OAuthVerificationError("google", "Invalid or expired token")),
+        ):
+            response = await client.post("/auth/oauth/callback", json=oauth_data)
 
         assert response.status_code == 401
         assert "OAUTH_VERIFICATION_FAILED" in str(response.json())

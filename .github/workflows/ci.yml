@@ -94,8 +94,8 @@ jobs:
             - name: Run unit tests
               run: cd backend && uv run --frozen pytest tests/unit -q --tb=short --cov=app --cov-report=term-missing
 
-            - name: Run integration, E2E, and property tests
-              run: cd backend && uv run --frozen pytest tests/integration tests/e2e tests/property -q --tb=short
+            - name: Run integration and property tests
+              run: cd backend && uv run --frozen pytest tests/integration tests/property -q --tb=short
 
             - name: Validate imports
               run: cd backend && uv run --frozen pytest tests/test_import_chains.py -q

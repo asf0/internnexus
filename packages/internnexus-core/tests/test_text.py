@@ -58,6 +58,35 @@ class TestCleanTextForEmbedding:
         assert "def hello()" in result
         assert "plain" in result
 
+    def test_trims_whitespace(self):
+        result = clean_text_for_embedding("   surrounded by spaces   ")
+        assert result == "surrounded by spaces"
+
+    def test_complex_html_document(self):
+        text = """
+        <html>
+            <body>
+                <h1>Job Title</h1>
+                <p>Description with <strong>bold</strong> text.
+                And <a href="link">a link</a>.</p>
+            </body>
+        </html>
+        """
+        result = clean_text_for_embedding(text)
+        assert "<" not in result
+        assert ">" not in result
+        assert "Job Title" in result
+        assert "Description with bold text" in result
+        assert "a link" in result
+
+    def test_handles_special_characters(self):
+        result = clean_text_for_embedding(
+            "C++ developer with C# experience. Knowledge of SQL/NoSQL."
+        )
+        assert "C++" in result
+        assert "C#" in result
+        assert "SQL/NoSQL" in result
+
 
 def test_job_embedding_text_puts_title_before_description():
     assert job_embedding_text("Backend Engineer", "Build APIs") == "Backend Engineer\n\nBuild APIs"

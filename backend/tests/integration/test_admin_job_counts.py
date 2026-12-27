@@ -20,7 +20,7 @@ from app.main import app
 from app.models import Admin, AdminAuditLog, AdminRole, Job, JobClick, JobSource, JobType, User
 from app.repositories.job import JobRepository
 from app.services.jobs import catalog_counts
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import oauth_sign_in, sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -29,10 +29,9 @@ COUNT = 400
 
 @pytest.fixture
 async def headers(client, db_session: AsyncSession) -> dict[str, str]:
-    signed_in = (await oauth_sign_in(client, f"admin_{uuid4().hex[:8]}@example.com")).json()
-    db_session.add(Admin(id=uuid4(), user_id=signed_in["user"]["id"], role=AdminRole.admin))
-    await db_session.commit()
-    return {"Authorization": f"Bearer {signed_in['access_token']}"}
+    return (
+        await sign_in_user(client, db_session, role=AdminRole.admin, email_prefix="admin")
+    ).headers
 
 
 @pytest.fixture

@@ -3,7 +3,7 @@
 These run without a database: `get_db` is overridden and the repository is
 patched, so they cover routing and request/response shape only. Query
 behaviour (ordering, active-only filtering) is covered by
-tests/integration/test_jobs_api.py.
+tests/integration/test_jobs_sitemap_ids.py.
 """
 
 from datetime import datetime, timezone

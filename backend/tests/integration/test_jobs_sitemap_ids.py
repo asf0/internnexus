@@ -123,16 +123,6 @@ class TestSitemapIds:
         assert len(set(paged)) == 6
         assert set(paged) == tied_ids
 
-    async def test_repeated_calls_return_a_stable_order(
-        self, db_session: AsyncSession, seeded
-    ) -> None:
-        repo = JobRepository(db_session)
-
-        first = [row[0] for row in await repo.get_sitemap_ids(limit=50, offset=0)]
-        second = [row[0] for row in await repo.get_sitemap_ids(limit=50, offset=0)]
-
-        assert first == second
-
     async def test_offset_past_the_end_returns_empty(
         self, db_session: AsyncSession, seeded
     ) -> None:

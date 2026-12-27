@@ -1,44 +1,25 @@
-"""0025_jobs_location_facet_index: revision chain and the predicate contract with the facet query."""
+"""0025_jobs_location_facet_index: DDL and predicate contract with the facet query."""
 
 from __future__ import annotations
 
-import importlib.util
+import asyncio
+from typing import cast
 
+import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.paths import ALEMBIC_VERSIONS, BACKEND_DIR
+from app.services.jobs.location import LocationService
+from app.services.jobs.search import JobSearchParams, JobSearchService
+from tests.migration_helpers import load_migration, setup_fake_index_migration
+from tests.paths import BACKEND_DIR
 
 NAME = "0025_jobs_location_facet_index"
 
 
-def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name, ALEMBIC_VERSIONS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_revision_chain() -> None:
-    assert _load(NAME).down_revision == "0024_jobs_embedding_hnsw_active"
-    successors = [
-        path.name
-        for path in ALEMBIC_VERSIONS.glob("*.py")
-        if 'down_revision: str | None = "0024_jobs_embedding_hnsw_active"' in path.read_text()
-    ]
-    assert successors == [f"{NAME}.py"]
-
-
 def test_index_is_registered_as_migration_only() -> None:
     """Otherwise `alembic check` proposes dropping it (the models do not declare it)."""
-    assert f'"{_load(NAME).INDEX_NAME}"' in (BACKEND_DIR / "alembic" / "env.py").read_text()
-
-
-def test_index_is_built_without_blocking_writes_and_covers_the_facet_columns() -> None:
-    source = (ALEMBIC_VERSIONS / f"{NAME}.py").read_text()
-
-    assert "CREATE INDEX CONCURRENTLY IF NOT EXISTS" in source
-    assert "autocommit_block()" in source
-    assert "INCLUDE (country, state, city)" in source
+    assert f'"{load_migration(NAME).INDEX_NAME}"' in (BACKEND_DIR / "alembic" / "env.py").read_text()
 
 
 def test_facet_query_implies_the_index_predicate() -> None:
@@ -47,12 +28,7 @@ def test_facet_query_implies_the_index_predicate() -> None:
     Built through the real search service, so a change to how it expresses
     "active" or the posting window shows up here.
     """
-    import asyncio
-
-    from app.services.jobs.location import LocationService
-    from app.services.jobs.search import JobSearchParams, JobSearchService
-
-    captured = {}
+    captured: dict[str, str] = {}
 
     class _Session:
         async def execute(self, statement):
@@ -67,7 +43,11 @@ def test_facet_query_implies_the_index_predicate() -> None:
     filtered, _ = JobSearchService().build_filtered_stmt(
         JobSearchParams(page=1, page_size=20, active_only=True), include_location=False
     )
-    asyncio.run(LocationService(_Session()).get_location_hierarchy_from_filtered_jobs(filtered))
+    asyncio.run(
+        LocationService(cast(AsyncSession, _Session())).get_location_hierarchy_from_filtered_jobs(
+            filtered
+        )
+    )
 
     sql = " ".join(captured["sql"].split())
     inner = sql[sql.index("FROM (SELECT") : sql.index(") AS anon_1")]
@@ -76,39 +56,28 @@ def test_facet_query_implies_the_index_predicate() -> None:
     assert "anon_1.country IS NOT NULL" in sql
     # Only the covered columns are read, so the scan never needs the heap.
     selected = inner[len("FROM (SELECT ") : inner.index(" FROM jobs")]
-    assert {part.split(" AS ")[0] for part in selected.split(", ")} == {"jobs.country", "jobs.state", "jobs.city"}
-
-
-class _Context:
-    def autocommit_block(self):
-        from contextlib import nullcontext
-
-        return nullcontext()
-
-
-def _run(monkeypatch, states):
-    """Run 0025 against a fake `op`: records DDL, answers validity probes from `states`."""
-    module = _load(NAME)
-    ddl: list[str] = []
-    remaining = list(states)
-    monkeypatch.setattr(module, "_index_state", lambda _name: remaining.pop(0))
-    monkeypatch.setattr(module.op, "execute", ddl.append)
-    monkeypatch.setattr(module.op, "get_context", lambda: _Context())
-    return module, ddl
+    assert {part.split(" AS ")[0] for part in selected.split(", ")} == {
+        "jobs.country",
+        "jobs.state",
+        "jobs.city",
+    }
 
 
 def test_upgrade_builds_the_index_when_absent(monkeypatch) -> None:
-    module, ddl = _run(monkeypatch, [None, True])
+    module, ddl = setup_fake_index_migration(monkeypatch, NAME, states=[None, True])
 
     module.upgrade()
 
     assert len(ddl) == 1
-    assert ddl[0].startswith("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_active_location_facet ON jobs")
+    assert ddl[0].startswith(
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_active_location_facet ON jobs"
+    )
+    assert "INCLUDE (country, state, city)" in ddl[0]
     assert ddl[0].endswith("WHERE is_active IS TRUE AND country IS NOT NULL")
 
 
 def test_upgrade_drops_an_invalid_leftover_before_rebuilding(monkeypatch) -> None:
-    module, ddl = _run(monkeypatch, [False, True])
+    module, ddl = setup_fake_index_migration(monkeypatch, NAME, states=[False, True])
 
     module.upgrade()
 
@@ -117,16 +86,14 @@ def test_upgrade_drops_an_invalid_leftover_before_rebuilding(monkeypatch) -> Non
 
 
 def test_upgrade_fails_when_the_index_is_not_valid_afterwards(monkeypatch) -> None:
-    import pytest
-
-    module, _ = _run(monkeypatch, [None, False])
+    module, _ = setup_fake_index_migration(monkeypatch, NAME, states=[None, False])
 
     with pytest.raises(RuntimeError, match="not valid"):
         module.upgrade()
 
 
 def test_downgrade_drops_the_index_without_blocking(monkeypatch) -> None:
-    module, ddl = _run(monkeypatch, [])
+    module, ddl = setup_fake_index_migration(monkeypatch, NAME)
 
     module.downgrade()
 

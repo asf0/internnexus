@@ -25,8 +25,9 @@ def _settings_kwargs(**overrides: object) -> dict[str, object]:
     return values
 
 
-def test_redis_url_defaults_to_empty() -> None:
-    settings = Settings(**_settings_kwargs(redis_url=""))
+def test_redis_url_defaults_to_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    settings = Settings(_env_file=None, **_settings_kwargs())  # type: ignore[call-arg]
     assert settings.redis_url == ""
 
 
@@ -94,11 +95,26 @@ def test_jwt_expiration_must_be_positive() -> None:
         Settings(**_settings_kwargs(jwt_expiration_hours=0))
 
 
-def test_oauth_providers_are_disabled_when_not_configured() -> None:
-    settings = Settings(**_settings_kwargs())
+def test_oauth_providers_are_disabled_when_not_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for env_key in (
+        "GH_CLIENT_ID",
+        "GH_CLIENT_SECRET",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+    kwargs = _settings_kwargs()
+    for key in ("gh_client_id", "gh_client_secret", "google_client_id", "google_client_secret"):
+        kwargs.pop(key, None)
+
+    settings = Settings(_env_file=None, **kwargs)  # type: ignore[call-arg]
 
     assert settings.gh_client_id == ""
+    assert settings.gh_client_secret == ""
     assert settings.google_client_id == ""
+    assert settings.google_client_secret == ""
 
 
 @pytest.mark.parametrize(

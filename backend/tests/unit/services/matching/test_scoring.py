@@ -1,14 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy.dialects import postgresql
-from fastapi import HTTPException
-from sqlalchemy.exc import SQLAlchemyError
 
-from app.services.matching.ranking import rank_matches
 from app.services.matching.scoring import (
     extract_resume_signals,
     hybrid_match_score,
@@ -88,68 +83,6 @@ def test_hybrid_score_reads_nondefault_weights_from_settings(monkeypatch):
         work_mode_score=1.0,
         recency_score=1.0,
     ) == pytest.approx(0.5)
-
-
-@pytest.mark.asyncio
-async def test_rank_matches_returns_500_on_sqlalchemy_error():
-    db = AsyncMock()
-    db.execute.side_effect = [None, SQLAlchemyError("vector dimension mismatch")]
-
-    with pytest.raises(HTTPException) as exc_info:
-        await rank_matches(db, resume_embedding=[0.1] * 1024, resume_text="Python backend", min_score=0.0)
-
-    assert exc_info.value.status_code == 500
-
-
-@pytest.mark.asyncio
-async def test_rank_matches_casts_both_vectors_to_halfvec_for_hnsw():
-    class _Result:
-        def tuples(self):
-            return self
-
-        def all(self):
-            return []
-
-    class _Db:
-        def __init__(self):
-            self.statements = []
-
-        async def execute(self, statement):
-            self.statements.append(statement)
-            return _Result()
-
-    db = _Db()
-    await rank_matches(db, resume_embedding=[0.1] * 1024, resume_text="Python backend", min_score=0.0)
-
-    sql = str(db.statements[1].compile(dialect=postgresql.dialect()))
-    assert "jobs.description_embedding" in sql
-    assert "CAST(%(param_2)s AS HALFVEC(1024))" in sql
-
-
-@pytest.mark.asyncio
-async def test_rank_matches_enables_iterative_hnsw_scan_before_the_query():
-    class _Result:
-        def tuples(self):
-            return self
-
-        def all(self):
-            return []
-
-    class _Db:
-        def __init__(self):
-            self.statements = []
-
-        async def execute(self, statement):
-            self.statements.append(statement)
-            return _Result()
-
-    db = _Db()
-    await rank_matches(db, resume_embedding=[0.1] * 1024, resume_text="Python backend", min_score=0.0)
-
-    settings_sql = str(db.statements[0])
-    # Transaction-local (is_local = true), so pooled connections are unaffected.
-    assert "set_config('hnsw.iterative_scan', 'relaxed_order', true)" in settings_sql
-    assert "set_config('hnsw.ef_search', '100', true)" in settings_sql
 
 
 def test_clamp_01_treats_non_finite_values_as_no_match() -> None:

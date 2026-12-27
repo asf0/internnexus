@@ -77,25 +77,39 @@ async def test_resume_upload_rejects_size_sentinel() -> None:
         await read_resume_upload(upload)
 
 
+class _FailingPdfReader:
+    def __init__(self, _file_obj: object) -> None:
+        raise RuntimeError("pypdf cannot parse this fixture")
+
+
+def _patch_pdf_parsers(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pdf_reader: object = _FailingPdfReader,
+    extract_text: object = lambda _file_obj, **_kwargs: "",
+) -> None:
+    pypdf_module = ModuleType("pypdf")
+    pypdf_module.PdfReader = pdf_reader  # type: ignore[attr-defined]
+    pdfminer_high_level = ModuleType("pdfminer.high_level")
+    pdfminer_high_level.extract_text = extract_text  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
+    monkeypatch.setitem(sys.modules, "pdfminer", ModuleType("pdfminer"))
+    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+
+
 def test_pdf_parser_failures_do_not_include_raw_exception_details(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FailingPdfReader:
+    class SecretPathPdfReader:
         def __init__(self, _file_obj: object) -> None:
             raise RuntimeError("secret parser path /srv/private/resume.pdf")
-
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = FailingPdfReader
-
-    pdfminer_module = ModuleType("pdfminer")
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
 
     def failing_pdfminer_extract(_file_obj: object, **_kwargs: object) -> str:
         raise RuntimeError("database host internal-db.local")
 
-    pdfminer_high_level.extract_text = failing_pdfminer_extract
-
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-    monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(
+        monkeypatch,
+        pdf_reader=SecretPathPdfReader,
+        extract_text=failing_pdfminer_extract,
+    )
 
     with pytest.raises(ResumeProcessingError) as exc_info:
         extract_text_from_pdf(io.BytesIO(b"%PDF short invalid content"))
@@ -125,15 +139,7 @@ def test_pdf_with_too_many_pages_is_rejected(monkeypatch: pytest.MonkeyPatch) ->
         def pages(self) -> list:
             return [None] * 100  # 100 pages, exceeds limit of 50
 
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = ManyPagesPdfReader
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-
-    pdfminer_module = ModuleType("pdfminer")
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
-    pdfminer_high_level.extract_text = lambda _f: ""
-    monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(monkeypatch, pdf_reader=ManyPagesPdfReader)
 
     with pytest.raises(ResumeProcessingError, match="too many pages"):
         extract_text_from_pdf(io.BytesIO(b"%PDF fake content"))
@@ -151,61 +157,30 @@ def test_pdf_with_oversized_text_is_rejected(monkeypatch: pytest.MonkeyPatch) ->
             class Page:
                 def extract_text(self) -> str:
                     return huge_text
+
             return [Page()]
 
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = SinglePagePdfReader
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-
-    pdfminer_module = ModuleType("pdfminer")
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
-    pdfminer_high_level.extract_text = lambda _f: ""
-    monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(monkeypatch, pdf_reader=SinglePagePdfReader)
 
     with pytest.raises(ResumeProcessingError, match="too long"):
         extract_text_from_pdf(io.BytesIO(b"%PDF fake content"))
 
 
 def test_pdfminer_fallback_is_limited_to_max_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FailingPdfReader:
-        def __init__(self, _file_obj: object) -> None:
-            raise RuntimeError("pypdf cannot parse this fixture")
-
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = FailingPdfReader
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-
     captured_kwargs: dict[str, object] = {}
-    pdfminer_module = ModuleType("pdfminer")
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
 
     def pdfminer_extract(_file_obj: object, **kwargs: object) -> str:
         captured_kwargs.update(kwargs)
         return "valid resume text"
 
-    pdfminer_high_level.extract_text = pdfminer_extract
-    monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(monkeypatch, extract_text=pdfminer_extract)
 
     assert extract_text_from_pdf(io.BytesIO(b"%PDF fake content")) == "valid resume text"
     assert captured_kwargs["maxpages"] == 50
 
 
 def test_text_fallback_rejects_oversized_printable_pdf_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FailingPdfReader:
-        def __init__(self, _file_obj: object) -> None:
-            raise RuntimeError("pypdf cannot parse this fixture")
-
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = FailingPdfReader
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-
-    pdfminer_module = ModuleType("pdfminer")
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
-    pdfminer_high_level.extract_text = lambda _file_obj, **_kwargs: ""
-    monkeypatch.setitem(sys.modules, "pdfminer", pdfminer_module)
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(monkeypatch)
 
     huge_printable_text = b"x" * 2_000_000
     with pytest.raises(ResumeProcessingError, match="too long"):
@@ -213,17 +188,7 @@ def test_text_fallback_rejects_oversized_printable_pdf_text(monkeypatch: pytest.
 
 
 def test_text_fallback_does_not_accept_pdf_object_syntax(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FailingPdfReader:
-        def __init__(self, _file_obj: object) -> None:
-            raise RuntimeError("pypdf cannot parse this fixture")
-
-    pypdf_module = ModuleType("pypdf")
-    pypdf_module.PdfReader = FailingPdfReader
-    monkeypatch.setitem(sys.modules, "pypdf", pypdf_module)
-    pdfminer_high_level = ModuleType("pdfminer.high_level")
-    pdfminer_high_level.extract_text = lambda _file_obj, **_kwargs: ""
-    monkeypatch.setitem(sys.modules, "pdfminer", ModuleType("pdfminer"))
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", pdfminer_high_level)
+    _patch_pdf_parsers(monkeypatch)
 
     broken_pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" * 5
     with pytest.raises(ResumeProcessingError, match="Could not extract text from PDF"):

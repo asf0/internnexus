@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -10,21 +11,36 @@ from sqlalchemy.dialects import postgresql
 from app.models import Job
 from app.services.jobs import search as search_module
 from app.services.jobs.catalog_version import CatalogVersion
+from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, POSTED_WITHIN_VALUES
 from app.services.jobs.search import JobSearchParams, JobSearchService, parse_match_ids
-from app.services.jobs.posted_within import POSTED_WITHIN_VALUES
-from app.services.jobs.query_parser import parse_search_query
 
 
-def test_posted_within_canonical_values_are_supported() -> None:
+@pytest.mark.parametrize(
+    ("value", "expected_delta"),
+    [
+        ("24h", timedelta(hours=24)),
+        ("7d", timedelta(days=7)),
+        ("30d", timedelta(days=30)),
+    ],
+)
+def test_posted_within_canonical_values_are_supported(
+    value: str, expected_delta: timedelta
+) -> None:
+    assert set(POSTED_WITHIN_VALUES) == {"24h", "7d", "30d"}
     service = JobSearchService()
+    now = datetime.now(timezone.utc)
 
-    for value in POSTED_WITHIN_VALUES:
-        stmt = service._apply_filters(
-            select(Job),
-            JobSearchParams(posted_within=value, saved_only=False),
-            valid_ids=[],
-        )
-        assert "jobs.posted_at" in str(stmt)
+    stmt = service._apply_filters(
+        select(Job),
+        JobSearchParams(posted_within=value, saved_only=False),
+        valid_ids=[],
+    )
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    sql = str(compiled).lower()
+
+    assert "where jobs.posted_at >=" in sql
+    cutoff = compiled.params["posted_at_1"]
+    assert abs((now - expected_delta) - cutoff) < timedelta(seconds=5)
 
 
 def test_legacy_posted_within_values_fall_back_to_default_window() -> None:
@@ -98,7 +114,7 @@ def test_large_ranked_id_filter_uses_one_array_parameter() -> None:
     assert "= ANY" in sql
     assert "array_position" in sql
     assert compiled.params["filter_job_ids"] == ids
-    assert len(compiled.params) >= 1  # filter_job_ids + optional default recency cutoff
+    assert set(compiled.params) <= {"filter_job_ids", "posted_at_1"}
 
 
 def test_default_recency_filter_when_no_posted_within_and_not_saved_only() -> None:
@@ -127,14 +143,26 @@ def test_no_default_recency_filter_for_saved_only() -> None:
 
 def test_explicit_posted_within_overrides_default() -> None:
     service = JobSearchService()
-    stmt = service._apply_filters(
+    now = datetime.now(timezone.utc)
+    default_compiled = service._apply_filters(
+        select(Job),
+        JobSearchParams(posted_within=None, saved_only=False),
+        valid_ids=[],
+    ).compile(dialect=postgresql.dialect())
+    explicit_compiled = service._apply_filters(
         select(Job),
         JobSearchParams(posted_within="7d", saved_only=False),
         valid_ids=[],
+    ).compile(dialect=postgresql.dialect())
+
+    assert "posted_at >=" in str(explicit_compiled).lower()
+    default_cutoff = default_compiled.params["posted_at_1"]
+    explicit_cutoff = explicit_compiled.params["posted_at_1"]
+    assert abs((now - timedelta(days=7)) - explicit_cutoff) < timedelta(seconds=5)
+    assert abs((now - timedelta(days=DEFAULT_JOB_POSTED_WITHIN_DAYS)) - default_cutoff) < timedelta(
+        seconds=5
     )
-    compiled = stmt.compile(dialect=postgresql.dialect())
-    sql = str(compiled)
-    assert "posted_at >=" in sql.lower() or "posted_at >" in sql.lower()
+    assert explicit_cutoff > default_cutoff
 
 
 def test_posted_within_all_bypasses_filter() -> None:
@@ -202,7 +230,10 @@ class _FakeCache:
 
 
 @pytest.mark.asyncio
-async def test_count_is_cached_across_pages() -> None:
+async def test_count_is_cached_across_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_get_version = AsyncMock(return_value=CatalogVersion("v1", settled=True))
+    monkeypatch.setattr(search_module, "get_catalog_version", mock_get_version)
+
     cache = _FakeCache()
     service = JobSearchService(cache=cache)  # type: ignore[arg-type]
     service.build_filtered_stmt = Mock(return_value=(select(Job), []))  # type: ignore[method-assign]
@@ -218,6 +249,7 @@ async def test_count_is_cached_across_pages() -> None:
     await service._execute_search(JobSearchParams(page=2, company="Acme"))
 
     assert service._count_results.await_count == 1
+    assert mock_get_version.await_count >= 1
     assert cache.data
 
 

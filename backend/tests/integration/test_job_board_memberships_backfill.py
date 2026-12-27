@@ -6,21 +6,18 @@ on the migrated schema inside a transaction that is rolled back.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 
 import pytest
 from sqlalchemy import text
 
-from tests.paths import ALEMBIC_VERSIONS
+from tests.migration_helpers import load_migration
+
+pytestmark = pytest.mark.integration
 
 
 def _backfill_sql() -> str:
-    path = ALEMBIC_VERSIONS / "0023_job_board_memberships.py"
-    spec = importlib.util.spec_from_file_location("migration_0023", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._BACKFILL_SQL
+    return load_migration("0023_job_board_memberships")._BACKFILL_SQL
 
 
 @pytest.mark.asyncio

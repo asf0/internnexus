@@ -41,18 +41,15 @@ class TestAccessToken:
 
     def test_create_access_token_with_expiration(self, mock_settings):
         """Test creating token with custom expiration."""
-        # Arrange
         data = {"sub": "user-123"}
         expires_delta = timedelta(hours=2)
 
-        # Act
         token = create_access_token(data, expires_delta=expires_delta)
         decoded = decode_access_token(token)
 
-        # Assert
         assert decoded is not None
         assert decoded["sub"] == "user-123"
-        assert "exp" in decoded
+        assert decoded["exp"] - decoded["iat"] == int(expires_delta.total_seconds())
 
     def test_create_access_token_with_zero_expiration_delta(self, mock_settings):
         """Passing timedelta(0) must expire immediately rather than defaulting to 24h."""
@@ -74,14 +71,15 @@ class TestAccessToken:
 
     def test_create_access_token_uses_configured_default_expiration(self, mock_settings):
         mock_settings.return_value.jwt_expiration_hours = 2
-        before = datetime.now(timezone.utc)
+        issued_at = datetime.now(timezone.utc).replace(microsecond=0)
 
-        token = create_access_token({"sub": "user-123"})
+        token = create_access_token({"sub": "user-123"}, issued_at=issued_at)
         decoded = decode_access_token(token)
 
         assert decoded is not None
         expiration = datetime.fromtimestamp(decoded["exp"], tz=timezone.utc)
-        assert timedelta(hours=2) - timedelta(seconds=2) <= expiration - before <= timedelta(hours=2)
+        assert expiration == issued_at + timedelta(hours=2)
+        assert decoded["exp"] - decoded["iat"] == 2 * 3600
 
     def test_create_access_token_includes_jti(self, mock_settings):
         """Test that token includes unique JWT ID."""

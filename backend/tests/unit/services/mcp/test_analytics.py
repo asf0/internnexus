@@ -2,20 +2,19 @@ from __future__ import annotations
 
 import inspect
 from datetime import date, datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI, Request
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin import router
 from app.api.admin.mcp_usage import get_mcp_invocation_events, get_mcp_usage_stats
 from app.models import Admin, MCPInvocation
 from app.services.mcp import analytics as mcp_analytics_service
-from tests.paths import ALEMBIC_VERSIONS
 from app.services.mcp.analytics import record_mcp_invocation, sanitize_mcp_metadata
 
 
@@ -141,6 +140,34 @@ async def test_mcp_stats_maps_aggregate_values() -> None:
     assert response.average_search_result_count == 7.25
 
 
+class _FakeEventsResult:
+    def __init__(self, *, count: int | None = None, rows: list[object] | None = None) -> None:
+        self.count = count
+        self.rows = rows
+
+    def scalar_one(self):
+        return self.count
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class _FakeEventsDB:
+    def __init__(self, *, count: int, rows: list[object]) -> None:
+        self.statements: list[object] = []
+        self._count = count
+        self._rows = rows
+
+    async def execute(self, statement: object) -> _FakeEventsResult:
+        self.statements.append(statement)
+        if len(self.statements) == 1:
+            return _FakeEventsResult(count=self._count)
+        return _FakeEventsResult(rows=self._rows)
+
+
 @pytest.mark.asyncio
 async def test_mcp_events_filters_and_maps_retention_safe_ids() -> None:
     event_id, key_id = uuid4(), uuid4()
@@ -158,28 +185,7 @@ async def test_mcp_events_filters_and_maps_retention_safe_ids() -> None:
         metadata_={"keyword": "python"},
     )
 
-    class Result:
-        def __init__(self, *, count=None, rows=None):
-            self.count = count
-            self.rows = rows
-
-        def scalar_one(self):
-            return self.count
-
-        def scalars(self):
-            return self
-
-        def all(self):
-            return self.rows
-
-    class DB:
-        statements = []
-
-        async def execute(self, statement):
-            self.statements.append(statement)
-            return Result(count=1) if len(self.statements) == 1 else Result(rows=[(event, "u@example.com", "my key", "inx_mcp_abc")])
-
-    db = DB()
+    db = _FakeEventsDB(count=1, rows=[(event, "u@example.com", "my key", "inx_mcp_abc")])
     endpoint = inspect.unwrap(get_mcp_invocation_events)
     response = await endpoint(
         request=cast(Request, object()),
@@ -208,28 +214,7 @@ async def test_mcp_events_filters_and_maps_retention_safe_ids() -> None:
 
 @pytest.mark.asyncio
 async def test_mcp_events_empty_result_uses_single_empty_page() -> None:
-    class Result:
-        def __init__(self, *, count=None, rows=None):
-            self.count = count
-            self.rows = rows
-
-        def scalar_one(self):
-            return self.count
-
-        def scalars(self):
-            return self
-
-        def all(self):
-            return self.rows
-
-    class DB:
-        statements = []
-
-        async def execute(self, statement):
-            self.statements.append(statement)
-            return Result(count=0) if len(self.statements) == 1 else Result(rows=[])
-
-    db = DB()
+    db = _FakeEventsDB(count=0, rows=[])
     endpoint = inspect.unwrap(get_mcp_invocation_events)
     response = await endpoint(
         request=cast(Request, object()),
@@ -244,15 +229,14 @@ async def test_mcp_events_empty_result_uses_single_empty_page() -> None:
     assert response.total_pages == 1
 
 
-def test_mcp_analytics_migration_uses_retention_safe_foreign_keys() -> None:
-    migration = (
-        ALEMBIC_VERSIONS / "0013_mcp_invocation_analytics.py"
-    ).read_text()
-
-    assert migration.count('ondelete="SET NULL"') == 3
-    assert 'sa.Column("metadata", postgresql.JSONB' in migration
-    assert "key_hash" not in migration
-    assert "authorization" not in migration.lower()
+def test_mcp_invocation_table_uses_retention_safe_foreign_keys() -> None:
+    table = MCPInvocation.__table__
+    fks = list(table.foreign_key_constraints)
+    assert len(fks) == 3
+    assert all(fk.ondelete == "SET NULL" for fk in fks)
+    assert isinstance(table.c["metadata"].type, postgresql.JSONB)
+    column_names = {col.name.lower() for col in table.columns}
+    assert all("key_hash" not in name and "authorization" not in name for name in column_names)
 
 
 @pytest.mark.asyncio

@@ -26,27 +26,19 @@ from app.models import (
     WorkMode,
 )
 from app.services.jobs import catalog_counts
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
 NOW = datetime.now(timezone.utc)
 
 
-async def _register(client, db: AsyncSession, *, admin: bool) -> tuple[dict, UUID, str]:
-    email = f"panel_{uuid4().hex[:8]}@example.com"
-    response = await oauth_sign_in(client, email, name="Panel User")
-    assert response.status_code == 200, response.text
-    user_id = UUID(response.json()["user"]["id"])
-    if admin:
-        db.add(Admin(id=uuid4(), user_id=user_id, role=AdminRole.admin))
-        await db.commit()
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}, user_id, email
-
-
 @pytest.fixture
 async def admin(client, db_session):
-    return await _register(client, db_session, admin=True)
+    signed = await sign_in_user(
+        client, db_session, role=AdminRole.admin, email_prefix="panel", name="Panel User"
+    )
+    return signed.headers, signed.user_id, signed.email
 
 
 def _job(**overrides) -> Job:
@@ -88,7 +80,7 @@ class TestAuth:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("method", "path"), NEW_ENDPOINTS)
     async def test_non_admin_forbidden(self, client, db_session, method, path):
-        headers, _, _ = await _register(client, db_session, admin=False)
+        headers = (await sign_in_user(client, email_prefix="panel", name="Panel User")).headers
         response = await client.request(method, path, headers=headers)
         assert response.status_code == 403
 

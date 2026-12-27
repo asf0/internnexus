@@ -15,9 +15,9 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Admin, AdminRole, Job, JobClick, JobSource, User
+from app.models import AdminRole, Job, JobClick, JobSource, User
 from app.services.matching.cache import get_match_cache_service
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -40,13 +40,13 @@ def _job(**overrides) -> Job:
 
 
 async def _sign_in(client, db_session: AsyncSession, *, admin: bool = False) -> tuple[dict[str, str], UUID]:
-    response = await oauth_sign_in(client, f"audit_{uuid4().hex[:8]}@example.com")
-    assert response.status_code == 200, response.text
-    user_id = UUID(response.json()["user"]["id"])
-    if admin:
-        db_session.add(Admin(id=uuid4(), user_id=user_id, role=AdminRole.super_admin))
-        await db_session.commit()
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}, user_id
+    signed = await sign_in_user(
+        client,
+        db_session,
+        role=AdminRole.super_admin if admin else None,
+        email_prefix="audit",
+    )
+    return signed.headers, signed.user_id
 
 
 async def test_click_returns_apply_url_and_persists_click(client, db_session) -> None:

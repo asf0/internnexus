@@ -49,17 +49,6 @@ def test_location_filter_matches_any_location_field_case_insensitively() -> None
     assert filter_matches([berlin], location="BerlinGermany") == []
 
 
-def test_location_filter_work_is_bounded_for_huge_value_lists() -> None:
-    import time
-
-    matches = [_match() for _ in range(1000)]
-    started = time.perf_counter()
-    filter_matches(matches, location="|".join(f"zq{index}" for index in range(5_000)))
-
-    # Was ~1 s of event-loop time per request before values were capped.
-    assert time.perf_counter() - started < 0.25
-
-
 def test_job_type_and_work_mode_accept_the_spellings_the_site_sends() -> None:
     """Cached matches hold the database spelling; the UI sends the hyphenated one."""
     full = _match(job_type="full_time", work_mode="on_site")

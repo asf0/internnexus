@@ -9,18 +9,17 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Admin, AdminAuditLog, AdminRole, Job, JobSource, User
-from tests.auth_helpers import oauth_sign_in
+from app.models import AdminAuditLog, AdminRole, Job, JobSource, User
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def headers(client, db_session: AsyncSession) -> dict[str, str]:
-    signed_in = (await oauth_sign_in(client, f"admin_{uuid4().hex[:8]}@example.com")).json()
-    db_session.add(Admin(id=uuid4(), user_id=signed_in["user"]["id"], role=AdminRole.super_admin))
-    await db_session.commit()
-    return {"Authorization": f"Bearer {signed_in['access_token']}"}
+    return (
+        await sign_in_user(client, db_session, role=AdminRole.super_admin, email_prefix="admin")
+    ).headers
 
 
 @pytest.fixture
