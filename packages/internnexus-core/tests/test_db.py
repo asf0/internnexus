@@ -5,7 +5,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -152,25 +151,6 @@ async def test_recreate_session_safely_reapplies_statement_cache_size(monkeypatc
             return None
 
         engine.dispose = fake_dispose
-
-        session_cm = MagicMock()
-
-        async def fake_execute(*args, **kwargs):
-            return None
-
-        session = MagicMock()
-        session.execute = fake_execute
-
-        async def aenter(*args, **kwargs):
-            return session
-
-        async def aexit(*args, **kwargs):
-            return None
-
-        session_cm.__aenter__ = aenter
-        session_cm.__aexit__ = aexit
-        engine.connect = MagicMock(return_value=session_cm)
-
         async_calls.append(kwargs)
         return engine
 
@@ -208,3 +188,176 @@ async def test_recreate_session_safely_reapplies_statement_cache_size(monkeypatc
     assert result is True
     assert len(async_calls) == 2
     assert async_calls[1]["connect_args"] == {"statement_cache_size": 0}
+
+
+def _make_fake_async_engine(events: list[str], label: str) -> MagicMock:
+    engine = MagicMock(spec=AsyncEngine)
+    engine.disposed = False
+
+    async def fake_dispose() -> None:
+        engine.disposed = True
+        events.append(f"dispose:{label}")
+
+    engine.dispose = fake_dispose
+    return engine
+
+
+def _make_fake_sync_engine(events: list[str], label: str) -> MagicMock:
+    engine = MagicMock(spec=Engine)
+    engine.disposed = False
+
+    def fake_dispose() -> None:
+        engine.disposed = True
+        events.append(f"dispose:{label}")
+
+    engine.dispose = fake_dispose
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_recreate_session_safely_keeps_existing_engines_when_health_check_fails(monkeypatch):
+    events: list[str] = []
+    async_engines: list[MagicMock] = []
+    sync_engines: list[MagicMock] = []
+
+    def fake_create_async_engine(url, **kwargs):
+        engine = _make_fake_async_engine(events, f"async-{len(async_engines)}")
+        async_engines.append(engine)
+        return engine
+
+    def fake_create_engine(url, **kwargs):
+        engine = _make_fake_sync_engine(events, f"sync-{len(sync_engines)}")
+        sync_engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(db_module, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(db_module, "create_engine", fake_create_engine)
+
+    runtime = DatabaseRuntime("postgresql+asyncpg://user:pass@localhost/db", pool_size=5, max_overflow=5)
+    runtime.get_sync_engine()
+
+    orig_async = runtime.async_engine
+    orig_async_session = runtime.async_session_local
+    orig_sync = runtime.sync_engine
+    orig_sync_session = runtime.session_local
+
+    class FailingSessionCM:
+        async def __aenter__(self):
+            session = MagicMock()
+
+            async def failing_execute(*args, **kwargs):
+                events.append("probe:fail")
+                raise RuntimeError("db down")
+
+            session.execute = failing_execute
+            return session
+
+        async def __aexit__(self, *args):
+            return None
+
+    monkeypatch.setattr(db_module, "make_async_sessionmaker", lambda engine: (lambda: FailingSessionCM()))
+
+    result = await runtime.recreate_session_safely()
+
+    assert result is False
+    assert runtime.async_engine is orig_async
+    assert runtime.async_session_local is orig_async_session
+    assert runtime.sync_engine is orig_sync
+    assert runtime.session_local is orig_sync_session
+    assert async_engines[0].disposed is False
+    assert sync_engines[0].disposed is False
+    assert async_engines[1].disposed is True
+    assert sync_engines[1].disposed is True
+    assert events == ["probe:fail", "dispose:async-1", "dispose:sync-1"]
+
+
+@pytest.mark.asyncio
+async def test_recreate_session_safely_keeps_existing_engines_when_sync_creation_fails(monkeypatch):
+    events: list[str] = []
+    async_engines: list[MagicMock] = []
+    sync_engines: list[MagicMock] = []
+
+    def fake_create_async_engine(url, **kwargs):
+        engine = _make_fake_async_engine(events, f"async-{len(async_engines)}")
+        async_engines.append(engine)
+        return engine
+
+    def fake_create_engine(url, **kwargs):
+        if len(sync_engines) >= 1:
+            raise RuntimeError("sync pool init failed")
+        engine = _make_fake_sync_engine(events, f"sync-{len(sync_engines)}")
+        sync_engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(db_module, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(db_module, "create_engine", fake_create_engine)
+
+    runtime = DatabaseRuntime("postgresql+asyncpg://user:pass@localhost/db", pool_size=5, max_overflow=5)
+    runtime.get_sync_engine()
+
+    orig_async = runtime.async_engine
+    orig_async_session = runtime.async_session_local
+    orig_sync = runtime.sync_engine
+    orig_sync_session = runtime.session_local
+
+    result = await runtime.recreate_session_safely()
+
+    assert result is False
+    assert runtime.async_engine is orig_async
+    assert runtime.async_session_local is orig_async_session
+    assert runtime.sync_engine is orig_sync
+    assert runtime.session_local is orig_sync_session
+    assert async_engines[0].disposed is False
+    assert sync_engines[0].disposed is False
+    assert async_engines[1].disposed is True
+    assert events == ["dispose:async-1"]
+
+
+@pytest.mark.asyncio
+async def test_recreate_session_safely_disposes_old_engines_only_after_health_check(monkeypatch):
+    events: list[str] = []
+    async_engines: list[MagicMock] = []
+    sync_engines: list[MagicMock] = []
+
+    def fake_create_async_engine(url, **kwargs):
+        engine = _make_fake_async_engine(events, f"async-{len(async_engines)}")
+        async_engines.append(engine)
+        return engine
+
+    def fake_create_engine(url, **kwargs):
+        engine = _make_fake_sync_engine(events, f"sync-{len(sync_engines)}")
+        sync_engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(db_module, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(db_module, "create_engine", fake_create_engine)
+
+    runtime = DatabaseRuntime("postgresql+asyncpg://user:pass@localhost/db", pool_size=5, max_overflow=5)
+    runtime.get_sync_engine()
+
+    class PassingSessionCM:
+        async def __aenter__(self):
+            session = MagicMock()
+
+            async def passing_execute(*args, **kwargs):
+                events.append("probe:ok")
+                return None
+
+            session.execute = passing_execute
+            return session
+
+        async def __aexit__(self, *args):
+            return None
+
+    monkeypatch.setattr(db_module, "make_async_sessionmaker", lambda engine: (lambda: PassingSessionCM()))
+
+    result = await runtime.recreate_session_safely()
+
+    assert result is True
+    assert runtime.async_engine is async_engines[1]
+    assert runtime.sync_engine is sync_engines[1]
+    assert async_engines[0].disposed is True
+    assert sync_engines[0].disposed is True
+    assert async_engines[1].disposed is False
+    assert sync_engines[1].disposed is False
+    assert events == ["probe:ok", "dispose:async-0", "dispose:sync-0"]

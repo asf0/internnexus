@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from internnexus_core.jobs import JobSource, JobType, WorkMode
 
 
@@ -56,8 +58,6 @@ class TestEnumConsistency:
 
     def test_no_duplicate_values(self):
         for enum_cls in (JobSource, JobType, WorkMode):
-            values = [m.value for m in enum_cls]
+            values = [m.value for m in enum_cls.__members__.values()]
             assert len(values) == len(set(values))
-
-
-import pytest
+            assert len(enum_cls.__members__) == len(enum_cls)

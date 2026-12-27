@@ -16,7 +16,6 @@ from internnexus_core.text import clean_text_for_embedding
 
 logger = logging.getLogger(__name__)
 
-OPENAI_COMPATIBLE_PROVIDER = "openai-compatible"
 # Longest provider-requested retry delay (Retry-After) that is honoured.
 MAX_RETRY_AFTER_SECONDS = 60.0
 
@@ -143,7 +142,7 @@ class QueryEmbeddingService:
         text = self._prepare(text)
 
         try:
-            return await self._embed_openai_compatible(text)
+            return await self._embed_openai_compatible_impl(text)
         except asyncio.CancelledError:
             logger.warning("Embedding request cancelled")
             raise
@@ -155,10 +154,6 @@ class QueryEmbeddingService:
             return []
 
         return await self._embed_many_openai_compatible(texts_list, batch_size=batch_size)
-
-    async def _embed_openai_compatible(self, text: str) -> list[float]:
-        """Generate embedding using an OpenAI-compatible API."""
-        return await self._embed_openai_compatible_impl(text)
 
     def _parse_openai_compatible_embeddings(self, data: dict, expected_count: int) -> list[list[float]]:
         items = data.get("data")
@@ -242,7 +237,8 @@ class QueryEmbeddingService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001  # permanent batch failure falls back to per-item
-                if isinstance(exc, EmbeddingAuthError) or _is_retryable_exception(exc):
+                if len(batch) <= 1 or isinstance(exc, EmbeddingAuthError) or _is_retryable_exception(exc):
+                    # Single-item batches already sent an identical request;
                     # 401/403, 429s, timeouts, connection errors and 5xx are not
                     # caused by one bad text; per-item requests would fail the same
                     # way or only multiply load on a struggling provider. Let the
@@ -256,7 +252,7 @@ class QueryEmbeddingService:
                 for offset, text in enumerate(batch):
                     try:
                         results.append(await self._embed_openai_compatible_impl(text))
-                    except EmbeddingAuthError:
+                    except (EmbeddingAuthError, RateLimitError):
                         raise
                     except Exception as item_exc:  # noqa: BLE001  # wrap any per-item embedding failure as EmbeddingError
                         raise EmbeddingError(
@@ -330,18 +326,18 @@ class QueryEmbeddingService:
         return f"{self._base_url}/v1/{suffix}"
 
 
-class SettingsBoundQueryEmbeddingService:
-    """Service-facing wrapper that resolves config from a settings loader.
+class SettingsBoundQueryEmbeddingService(QueryEmbeddingService):
+    """Service-facing subclass that resolves config from a settings loader.
 
-    Backend and pipeline subclass this with their own ``get_settings`` so the
-    delegate surface (including the internal methods their tests patch) lives
-    in exactly one place.
+    Backend and pipeline subclass this with their own ``get_settings`` so
+    settings-to-config wiring lives in one place while keeping direct
+    inheritance from :class:`QueryEmbeddingService`.
     """
 
     def __init__(self, settings_loader, model: str | None = None, query_prefix: str = "") -> None:
         settings = settings_loader()
         secret = getattr(settings, "embedding_api_key", None)
-        self._service = QueryEmbeddingService(
+        super().__init__(
             config=EmbeddingConfig(
                 model=settings.embedding_model,
                 dimensions=settings.embedding_dimensions,
@@ -352,48 +348,3 @@ class SettingsBoundQueryEmbeddingService:
             ),
             model=model,
         )
-
-    # -- Delegate public API --
-
-    async def embed(self, text: str) -> list[float]:
-        return await self._service.embed(text)
-
-    async def embed_many(self, texts, batch_size: int = 3) -> list[list[float]]:
-        return await self._service.embed_many(texts, batch_size=batch_size)
-
-    # -- Delegate internal methods for test compatibility --
-
-    async def _embed_openai_compatible(self, text: str) -> list[float]:
-        return await self._service._embed_openai_compatible(text)
-
-    async def _embed_openai_compatible_impl(self, text: str) -> list[float]:
-        return await self._service._embed_openai_compatible_impl(text)
-
-    async def _embed_many_openai_compatible(self, texts: list[str], batch_size: int) -> list[list[float]]:
-        return await self._service._embed_many_openai_compatible(texts, batch_size=batch_size)
-
-    async def _embed_openai_compatible_many_impl(self, texts: list[str]) -> list[list[float]]:
-        return await self._service._embed_openai_compatible_many_impl(texts)
-
-    def _coerce_embedding_dimensions(self, embedding: list[float]) -> list[float]:
-        return self._service._coerce_embedding_dimensions(embedding)
-
-    def _parse_openai_compatible_embeddings(self, data: dict, expected_count: int) -> list[list[float]]:
-        return self._service._parse_openai_compatible_embeddings(data, expected_count)
-
-    def _handle_openai_compatible_http_status(self, exc) -> None:
-        return self._service._handle_openai_compatible_http_status(exc)
-
-    # -- Expose internal attributes for test compatibility --
-
-    @property
-    def _model(self) -> str:
-        return self._service._model
-
-    @property
-    def _dimensions(self) -> int:
-        return self._service._dimensions
-
-    @property
-    def _base_url(self) -> str:
-        return self._service._base_url

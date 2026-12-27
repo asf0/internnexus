@@ -5,6 +5,7 @@ from __future__ import annotations
 import enum
 
 
+@enum.unique
 class JobSource(enum.Enum):
     greenhouse = "greenhouse"
     lever = "lever"
@@ -16,12 +17,14 @@ class JobSource(enum.Enum):
     manual = "manual"
 
 
+@enum.unique
 class JobType(enum.Enum):
     internship = "internship"
     full_time = "full_time"
     part_time = "part_time"
 
 
+@enum.unique
 class WorkMode(enum.Enum):
     remote = "remote"
     hybrid = "hybrid"

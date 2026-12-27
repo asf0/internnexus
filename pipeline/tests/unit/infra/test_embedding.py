@@ -113,4 +113,4 @@ def test_pipeline_embedding_service_never_prefixes_job_text(monkeypatch):
 
     service = pipeline_embedding.QueryEmbeddingService()
 
-    assert service._service._query_prefix == ""
+    assert service._query_prefix == ""

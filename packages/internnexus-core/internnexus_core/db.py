@@ -179,31 +179,56 @@ class DatabaseRuntime:
         Returns True if recreation succeeded, False otherwise (the original
         engines are kept as a best effort).
         """
+        new_async_engine: AsyncEngine | None = None
+        new_sync_engine: Engine | None = None
         try:
             had_sync_engine = self.sync_engine is not None
 
-            if self.async_engine:
-                await self.async_engine.dispose()
-            if self.sync_engine:
-                self.sync_engine.dispose()
-
-            self.async_engine = create_async_engine_with_pooling(
+            new_async_engine = create_async_engine_with_pooling(
                 self._database_url,
                 pool_size=self._pool_size,
                 max_overflow=self._max_overflow,
                 statement_cache_size=self._statement_cache_size,
             )
-            self.async_session_local = make_async_sessionmaker(self.async_engine)
+            new_async_session_local = make_async_sessionmaker(new_async_engine)
 
-            self.sync_engine = None
-            self.session_local = None
+            new_session_local: sessionmaker | None = None
             if had_sync_engine:
-                self.sync_engine, self.session_local = self._create_sync_engine()
+                new_sync_engine, new_session_local = self._create_sync_engine()
 
-            async with self.async_session_local() as session:
+            async with new_async_session_local() as session:
                 await session.execute(text("SELECT 1"))
-
-            return True
         except Exception:  # noqa: BLE001  # best-effort: any recreation failure falls back to original engines
+            if new_async_engine is not None:
+                try:
+                    await new_async_engine.dispose()
+                except Exception:  # noqa: BLE001
+                    self._logger.debug("Failed to dispose replacement async engine after error", exc_info=True)
+            if new_sync_engine is not None:
+                try:
+                    new_sync_engine.dispose()
+                except Exception:  # noqa: BLE001
+                    self._logger.debug("Failed to dispose replacement sync engine after error", exc_info=True)
             self._logger.warning("Engine recreation failed; keeping existing engines", exc_info=True)
             return False
+
+        old_async_engine = self.async_engine
+        old_sync_engine = self.sync_engine
+
+        self.async_engine = new_async_engine
+        self.async_session_local = new_async_session_local
+        self.sync_engine = new_sync_engine
+        self.session_local = new_session_local
+
+        if old_async_engine is not None:
+            try:
+                await old_async_engine.dispose()
+            except Exception:  # noqa: BLE001
+                self._logger.warning("Failed to dispose previous async engine after recreation", exc_info=True)
+        if old_sync_engine is not None:
+            try:
+                old_sync_engine.dispose()
+            except Exception:  # noqa: BLE001
+                self._logger.warning("Failed to dispose previous sync engine after recreation", exc_info=True)
+
+        return True
