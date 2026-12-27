@@ -107,8 +107,10 @@ describe('proxy maintenance gate', () => {
 
   it.each([
     '/robots.txt',
+    '/sitemap.xml',
     '/sitemap-index.xml',
     '/sitemap/0.xml',
+    '/llms.txt',
     '/og',
     '/manifest.webmanifest',
     '/sitemap/hubs.xml',

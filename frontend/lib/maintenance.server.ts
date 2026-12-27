@@ -93,7 +93,9 @@ const EXEMPT_PREFIXES = [
 // backend path besides /api/jobs/:id that next.config.mjs proxies).
 const EXEMPT_EXACT = new Set([
   '/robots.txt',
+  '/sitemap.xml',
   '/sitemap-index.xml',
+  '/llms.txt',
   '/og',
   '/manifest.webmanifest',
   '/api/maintenance',
