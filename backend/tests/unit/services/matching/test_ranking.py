@@ -78,3 +78,37 @@ def test_threshold_applies_to_recent_rows_without_fallback() -> None:
     assert chosen == [strong]
     assert used_fallback is False
     assert select_ranked_rows([], 0.5, 20) == ([], [], False)
+
+
+@pytest.mark.parametrize("all_stale", [True, False])
+async def test_only_eligible_candidates_are_scored(monkeypatch, all_stale):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.services.matching import ranking
+
+    cutoff = datetime.now(timezone.utc)
+    cutoff_fn = Mock(return_value=cutoff)
+    monkeypatch.setattr(ranking, "_recency_cutoff", cutoff_fn)
+    score = Mock(return_value=0.4)
+    monkeypatch.setattr(ranking, "skill_title_score", score)
+    monkeypatch.setattr(ranking, "job_to_match_result", lambda job, **kwargs: job.title)
+    stale = SimpleNamespace(posted_at=cutoff - timedelta(microseconds=1))
+    rows = [(stale, 1.0)]
+    if not all_stale:
+        for title, posted_at in [("boundary", cutoff), ("undated", None)]:
+            job = SimpleNamespace(posted_at=posted_at, title=title, description_text="text", work_mode=None)
+            rows.append((job, 0.1))
+    result = Mock()
+    result.tuples.return_value.all.return_value = rows
+    db = AsyncMock()
+    db.execute.side_effect = [None, result]
+
+    matches, fallback = await ranking.rank_matches(db, [0.1] * 1024, "Python", 1.0)
+
+    cutoff_fn.assert_called_once()
+    expected = [] if all_stale else ["boundary", "undated"]
+    assert [call.args[1] for call in score.call_args_list] == expected
+    assert sorted(matches) == expected
+    assert fallback == bool(expected)
