@@ -124,17 +124,6 @@ async def cleanup_locations(
     active_session = session if session is not None else AsyncSessionLocal()
 
     try:
-        # The raw normalization UPDATEs otherwise scan every job row; scope
-        # them to rows seen since the last completed run unless the caller
-        # explicitly asked for a full pass (since/process_all semantics for
-        # the parse loop below are unchanged).
-        raw_update_since = since if since is not None else normalize_since
-        if process_all:
-            raw_update_since = since
-        states_fixed = await _normalize_existing_states(active_session, since=raw_update_since)
-        if states_fixed > 0:
-            logger.info(f"Fixed {states_fixed} states that were actually countries")
-
         if since:
             logger.info(f"Processing jobs updated since {since}")
         elif process_all:
@@ -151,6 +140,17 @@ async def cleanup_locations(
                 chunk_size=chunk_size,
                 location_cache_max_size=location_cache_max_size,
             )
+
+        # The raw normalization UPDATEs otherwise scan every job row; scope
+        # them to rows seen since the last completed run unless the caller
+        # explicitly asked for a full pass (since/process_all semantics for
+        # the parse loop below are unchanged).
+        raw_update_since = since if since is not None else normalize_since
+        if process_all:
+            raw_update_since = since
+        states_fixed = await _normalize_existing_states(active_session, since=raw_update_since)
+        if states_fixed > 0:
+            logger.info(f"Fixed {states_fixed} states that were actually countries")
 
         # Same scope as the raw normalization above. Ingest derives these fields
         # for every row it writes, so only rows from before that need filling.

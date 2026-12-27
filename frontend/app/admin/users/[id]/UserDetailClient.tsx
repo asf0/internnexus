@@ -69,6 +69,8 @@ export default function UserDetailClient({
         const result = await getUserClicks(userId, page, clicksPageSize);
         if (result.data) {
           setClicksData(result.data);
+        } else if (result.error) {
+          message.error(result.error);
         }
       } catch {
         message.error('Failed to load the click history. Please try again.');

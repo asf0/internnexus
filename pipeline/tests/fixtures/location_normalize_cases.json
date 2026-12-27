@@ -499,10 +499,10 @@
       "input": "NYC | Remote",
       "expected": {
         "full": "NYC",
-        "city": null,
+        "city": "NYC",
         "state": null,
         "country": null,
-        "all_cities": null,
+        "all_cities": "NYC",
         "is_remote": true,
         "is_multi_location": true
       }

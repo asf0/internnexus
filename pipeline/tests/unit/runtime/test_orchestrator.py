@@ -427,18 +427,13 @@ async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
 
     monkeypatch.setattr("pipeline.stages.classification.reset_classifier_async", _noop_async)
     import pipeline.runtime.orchestrator.steps as runner_module
-
-    runner_module.AsyncSessionLocal = lambda: fake_session
-    runner_module.Job = _FakeJobModel
-    runner_module.get_classifier = _get_classifier
-    runner_module.reset_classifier_async = _noop_async
-    runner_module.select = fake_select
-    runner_module.func = SimpleNamespace(count=lambda: _FAKE_COUNT)
-
     import pipeline.runtime.classify_step as classify_step_module
 
-    classify_step_module.select = fake_select
-    classify_step_module.func = SimpleNamespace(count=lambda: _FAKE_COUNT)
+    monkeypatch.setattr(runner_module, "AsyncSessionLocal", lambda: fake_session)
+    monkeypatch.setattr(runner_module, "get_classifier", _get_classifier)
+    monkeypatch.setattr(runner_module, "reset_classifier_async", _noop_async)
+    monkeypatch.setattr(classify_step_module, "select", fake_select)
+    monkeypatch.setattr(classify_step_module, "func", SimpleNamespace(count=lambda: _FAKE_COUNT))
 
     runner = PipelineRunner(classify_commit_batch_size=2)
     success, errors = await runner.step_classify(state=None)
@@ -488,13 +483,13 @@ async def test_step_classify_does_not_starve_new_rows_when_first_row_fails(monke
 
     monkeypatch.setattr("pipeline.stages.classification.reset_classifier_async", _noop_async)
     import pipeline.runtime.orchestrator.steps as runner_module
+    import pipeline.runtime.classify_step as classify_step_module
 
-    runner_module.AsyncSessionLocal = lambda: fake_session
-    runner_module.Job = _FakeJobModel
-    runner_module.get_classifier = lambda: _FakeClassifier()
-    runner_module.reset_classifier_async = _noop_async
-    runner_module.select = fake_select
-    runner_module.func = SimpleNamespace(count=lambda: _FAKE_COUNT)
+    monkeypatch.setattr(runner_module, "AsyncSessionLocal", lambda: fake_session)
+    monkeypatch.setattr(runner_module, "get_classifier", lambda: _FakeClassifier())
+    monkeypatch.setattr(runner_module, "reset_classifier_async", _noop_async)
+    monkeypatch.setattr(classify_step_module, "select", fake_select)
+    monkeypatch.setattr(classify_step_module, "func", SimpleNamespace(count=lambda: _FAKE_COUNT))
 
     runner = PipelineRunner(classify_commit_batch_size=1)
     success, errors = await runner.step_classify(state=None)
@@ -1515,6 +1510,14 @@ async def test_cleanup_dry_run_counts_the_fill_only_for_a_full_pass(monkeypatch,
     async def _must_not_run(**_kwargs):
         raise AssertionError("a dry run must not clean up")
 
+    class _DummySessionCtx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(steps, "AsyncSessionLocal", lambda: _DummySessionCtx())
     monkeypatch.setattr(steps, "fill_filter_fields", _fill)
     monkeypatch.setattr(steps, "cleanup_locations", _must_not_run)
     runner = PipelineRunner(dry_run=True, process_all=process_all)
