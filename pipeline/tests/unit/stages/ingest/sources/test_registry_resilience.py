@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -11,43 +10,43 @@ import pytest
 from pipeline.stages.ingest.sources import registry as registry_module
 
 
-
-@pytest.fixture
-def temp_dir(tmp_path: Path) -> Path:
-    return tmp_path
+@pytest.fixture(autouse=True)
+def _isolate_logged_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep warning-dedup state isolated across tests and repeat runs."""
+    monkeypatch.setattr(registry_module, "_logged_rejects", set())
 
 
 def test_load_roster_missing_file_returns_defaults(
-    temp_dir: Path,
+    tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(registry_module, "ROSTER_FILE", temp_dir / "missing.json")
+    monkeypatch.setattr(registry_module, "ROSTER_FILE", tmp_path / "missing.json")
     assert registry_module.load_roster() == {"greenhouse": [], "lever": [], "ashby": []}
 
 
 def test_load_roster_corrupt_json_returns_defaults(
-    temp_dir: Path,
+    tmp_path: Path,
     monkeypatch,
 ) -> None:
-    corrupt = temp_dir / "discovered_companies.json"
+    corrupt = tmp_path / "discovered_companies.json"
     corrupt.write_text("not json", encoding="utf-8")
     monkeypatch.setattr(registry_module, "ROSTER_FILE", corrupt)
     assert registry_module.load_roster() == {"greenhouse": [], "lever": [], "ashby": []}
 
 
 def test_load_common_companies_missing_file_returns_empty(
-    temp_dir: Path,
+    tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(registry_module, "COMMON_COMPANIES_FILE", temp_dir / "missing.json")
+    monkeypatch.setattr(registry_module, "COMMON_COMPANIES_FILE", tmp_path / "missing.json")
     assert registry_module.load_common_companies() == []
 
 
 def test_load_common_companies_corrupt_json_returns_empty(
-    temp_dir: Path,
+    tmp_path: Path,
     monkeypatch,
 ) -> None:
-    corrupt = temp_dir / "companies.json"
+    corrupt = tmp_path / "companies.json"
     corrupt.write_text("not json", encoding="utf-8")
     monkeypatch.setattr(registry_module, "COMMON_COMPANIES_FILE", corrupt)
     assert registry_module.load_common_companies() == []
@@ -107,7 +106,6 @@ def test_common_companies_are_filtered_too(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_slugs_are_stripped_before_validation_and_rejects_logged_once(tmp_path: Path, monkeypatch, caplog) -> None:
-    registry_module._logged_rejects.clear()
     _write_roster(tmp_path, monkeypatch, {"greenhouse": [" acme ", "bad/slug"]})
 
     with caplog.at_level("WARNING"):

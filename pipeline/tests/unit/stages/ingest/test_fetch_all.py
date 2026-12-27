@@ -91,67 +91,6 @@ class _RecordingClient:
         return []
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bootstrap", [False, True])
-async def test_only_smartrecruiters_gets_known_postings_and_never_in_bootstrap(monkeypatch, bootstrap) -> None:
-    from typing import cast
-    from uuid import uuid4
-
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-    from pipeline.stages.ingest import source_stream
-
-    clients: dict[str, _RecordingClient] = {}
-
-    def _factory(name: str):
-        def make(*args, **kwargs):
-            clients[name] = _RecordingClient(*args, **kwargs)
-            return clients[name]
-
-        return make
-
-    for name in ("Greenhouse", "Lever", "Ashby", "Recruitee", "Workable", "Rippling", "SmartRecruiters"):
-        monkeypatch.setattr(fetch_all, f"{name}Client", _factory(name))
-    for getter in ("get_greenhouse_slugs", "get_lever_slugs", "get_ashby_slugs"):
-        monkeypatch.setattr(fetch_all, getter, lambda: ["acme"])
-    monkeypatch.setattr(fetch_all, "get_lever_eu_slugs", lambda: [])
-    monkeypatch.setattr(fetch_all, "get_roster_slugs", lambda _source: ["acme"])
-    monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
-
-    async def _bootstrap_complete(_db):
-        return not bootstrap
-
-    async def _rows(_db, _source):
-        yield "acme", "https://jobs.smartrecruiters.com/acme/1-intern", RELEASED, "Intern"
-
-    async def _process(*_args, **_kwargs):
-        return 0
-
-    monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrap_complete)
-    monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
-    monkeypatch.setattr(fetch_all, "process_ingest_board", _process)
-
-    await fetch_all.fetch_and_ingest_streamed(
-        cast(AsyncSession, _Session()),
-        chunk_size=10,
-        upsert_batch_size=10,
-        api_fetch_concurrency=1,
-        not_found_cooldown_hours=1,
-        sync_id=uuid4(),
-    )
-
-    assert clients["SmartRecruiters"].known_during_fetch == [not bootstrap]
-    assert clients["Rippling"].known_during_fetch == [not bootstrap]
-    assert all(
-        c.known_during_fetch == [False] for name, c in clients.items() if name not in {"SmartRecruiters", "Rippling"}
-    )
-    assert clients["SmartRecruiters"].cleared
-    assert clients["Rippling"].cleared
-
-
-# --- sources fetched concurrently ----------------------------------------------
-
 _SOURCES = ("Greenhouse", "Lever", "Ashby", "Recruitee", "Workable", "Rippling", "SmartRecruiters")
 
 
@@ -173,6 +112,11 @@ def _patch_sources(monkeypatch, clients: dict) -> None:
     monkeypatch.setattr(fetch_all, "get_roster_slugs", lambda _source: ["acme"])
     monkeypatch.setattr(source_stream, "load_slug_404_cache", lambda: {})
     monkeypatch.setattr(source_stream, "save_source_404_cache", lambda _source, _entries: None)
+    monkeypatch.setattr(fetch_all, "load_response_cache", lambda: {})
+    monkeypatch.setattr(fetch_all, "save_response_cache", lambda _cache: None)
+
+    async def _empty_dict(*_args, **_kwargs):
+        return {}
 
     async def _bootstrap_complete(_db):
         return True
@@ -181,13 +125,15 @@ def _patch_sources(monkeypatch, clients: dict) -> None:
         return
         yield
 
+    monkeypatch.setattr(fetch_all, "load_settled_board_hashes", _empty_dict)
+    monkeypatch.setattr(fetch_all, "load_settled_empty_boards", _empty_dict)
+    monkeypatch.setattr(fetch_all, "load_settled_dormant_boards", _empty_dict)
     monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrap_complete)
     monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
 
 
 async def _ingest():
     from typing import cast
-    from uuid import uuid4
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -199,6 +145,39 @@ async def _ingest():
         not_found_cooldown_hours=1,
         sync_id=uuid4(),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bootstrap", [False, True])
+async def test_only_smartrecruiters_gets_known_postings_and_never_in_bootstrap(monkeypatch, bootstrap) -> None:
+    clients: dict[str, _RecordingClient] = {}
+    _patch_sources(monkeypatch, clients)
+
+    async def _bootstrap_complete(_db):
+        return not bootstrap
+
+    async def _rows(_db, _source):
+        yield "acme", "https://jobs.smartrecruiters.com/acme/1-intern", RELEASED, "Intern"
+
+    async def _process(*_args, **_kwargs):
+        return 0
+
+    monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrap_complete)
+    monkeypatch.setattr(fetch_all, "iter_settled_member_jobs", _rows)
+    monkeypatch.setattr(fetch_all, "process_ingest_board", _process)
+
+    await _ingest()
+
+    assert clients["SmartRecruiters"].known_during_fetch == [not bootstrap]
+    assert clients["Rippling"].known_during_fetch == [not bootstrap]
+    assert all(
+        c.known_during_fetch == [False] for name, c in clients.items() if name not in {"SmartRecruiters", "Rippling"}
+    )
+    assert clients["SmartRecruiters"].cleared
+    assert clients["Rippling"].cleared
+
+
+# --- sources fetched concurrently ----------------------------------------------
 
 
 @pytest.mark.asyncio

@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.cli import run_pipeline
 from pipeline.stages.embeddings import embed_stage as embeddings_pipeline
@@ -134,15 +128,6 @@ async def test_continuous_with_resume_uses_run_lock_and_get_resumable_run(monkey
 
     resolve.assert_not_called()
     assert seen_resume_id == [None]
-
-
-def test_cli_parser_rejects_removed_sync_inactive() -> None:
-    parser = run_pipeline.build_parser(_fake_config())
-
-    with pytest.raises(SystemExit) as exc_info:
-        parser.parse_args(["--step", "sync_inactive"])
-
-    assert exc_info.value.code == 2
 
 
 @pytest.mark.asyncio
@@ -275,6 +260,7 @@ async def test_generate_embeddings_honors_injected_session(monkeypatch):
 @pytest.mark.parametrize(
     "argv",
     [
+        ["--step", "sync_inactive"],
         ["--step", "delete_inactive"],
         ["--check", "--resume"],
         ["--check", "--continuous"],

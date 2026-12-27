@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
 import asyncio
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
@@ -11,12 +8,44 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from pipeline.stages.ingest import fetch_all as pipeline
 from pipeline.stages.ingest import board_processing, source_stream
 from pipeline.domain import JobSchema
+
+_ALL_CLIENT_ATTRS = (
+    "GreenhouseClient",
+    "LeverClient",
+    "AshbyClient",
+    "RecruiteeClient",
+    "WorkableClient",
+    "RipplingClient",
+    "SmartRecruitersClient",
+)
+
+
+class _NoopSession:
+    async def commit(self) -> None:
+        return None
+
+    async def rollback(self) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ingest_io(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent response-cache disk writes and real DB/roster lookups during lifecycle tests."""
+
+    async def _empty_dict(*_args, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(pipeline, "load_response_cache", lambda: {})
+    monkeypatch.setattr(pipeline, "save_response_cache", lambda _cache: None)
+    monkeypatch.setattr(pipeline, "load_settled_board_hashes", _empty_dict)
+    monkeypatch.setattr(pipeline, "load_settled_empty_boards", _empty_dict)
+    monkeypatch.setattr(pipeline, "load_settled_dormant_boards", _empty_dict)
+    monkeypatch.setattr(pipeline, "get_roster_slugs", lambda _key: [])
+    for attr in _ALL_CLIENT_ATTRS:
+        monkeypatch.setattr(pipeline, attr, lambda *_args, **_kwargs: _FakeClient())
 
 
 class _FakeClient:
@@ -51,9 +80,8 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
-    monkeypatch.setattr(pipeline, "LeverClient", _client_factory)
-    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
+    for attr in _ALL_CLIENT_ATTRS:
+        monkeypatch.setattr(pipeline, attr, _client_factory)
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
@@ -67,7 +95,7 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
     monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_complete)
 
     result = await pipeline.fetch_and_ingest_streamed(
-        cast(AsyncSession, object()),
+        cast(AsyncSession, _NoopSession()),
         chunk_size=10,
         upsert_batch_size=10,
         api_fetch_concurrency=1,
@@ -76,7 +104,7 @@ async def test_streamed_ingest_closes_clients_on_success(monkeypatch):
     )
 
     assert result.total_fetched == 0
-    assert len(clients) == 3
+    assert len(clients) == 7
     assert all(client.closed for client in clients)
 
 
@@ -89,9 +117,8 @@ async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monke
         clients.append(client)
         return client
 
-    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
-    monkeypatch.setattr(pipeline, "LeverClient", _client_factory)
-    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
+    for attr in _ALL_CLIENT_ATTRS:
+        monkeypatch.setattr(pipeline, attr, _client_factory)
 
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
@@ -115,8 +142,11 @@ async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monke
     async def _rollback():
         rollbacks.append(1)
 
+    async def _commit():
+        return None
+
     result = await pipeline.fetch_and_ingest_streamed(
-        cast(AsyncSession, SimpleNamespace(rollback=_rollback)),
+        cast(AsyncSession, SimpleNamespace(commit=_commit, rollback=_rollback)),
         chunk_size=10,
         upsert_batch_size=10,
         api_fetch_concurrency=1,
@@ -129,7 +159,7 @@ async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monke
     assert result.boards_incomplete == 1
     assert result.boards_failed == 1
     assert result.source_complete["greenhouse"] is False
-    assert len(clients) == 3
+    assert len(clients) == 7
     assert all(client.closed for client in clients)
 
 
@@ -137,9 +167,6 @@ async def test_streamed_ingest_survives_a_board_failure_and_closes_clients(monke
 async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(monkeypatch):
     lever_kwargs: list[dict] = []
     slugs_by_source: dict[str, list[str]] = {}
-
-    def _client_factory(*_args, **_kwargs):
-        return _FakeClient()
 
     def _lever_factory(*_args, **kwargs):
         lever_kwargs.append(kwargs)
@@ -150,9 +177,7 @@ async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(mo
         return
         yield  # pragma: no cover - makes this an async generator
 
-    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
     monkeypatch.setattr(pipeline, "LeverClient", _lever_factory)
-    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: ["stripe"])
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: ["aavelabs"])
@@ -164,10 +189,8 @@ async def test_streamed_ingest_fetches_eu_lever_slugs_through_eu_aware_client(mo
 
     monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_complete)
 
-    monkeypatch.setattr(pipeline, "get_roster_slugs", lambda _key: [])
-
     result = await pipeline.fetch_and_ingest_streamed(
-        cast(AsyncSession, object()),
+        cast(AsyncSession, _NoopSession()),
         chunk_size=10,
         upsert_batch_size=10,
         api_fetch_concurrency=1,
@@ -190,9 +213,8 @@ async def test_streamed_ingest_closes_clients_on_cancellation(monkeypatch):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(pipeline, "GreenhouseClient", _client_factory)
-    monkeypatch.setattr(pipeline, "LeverClient", _client_factory)
-    monkeypatch.setattr(pipeline, "AshbyClient", _client_factory)
+    for attr in _ALL_CLIENT_ATTRS:
+        monkeypatch.setattr(pipeline, attr, _client_factory)
 
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
@@ -213,7 +235,7 @@ async def test_streamed_ingest_closes_clients_on_cancellation(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         await pipeline.fetch_and_ingest_streamed(
-            cast(AsyncSession, object()),
+            cast(AsyncSession, _NoopSession()),
             chunk_size=10,
             upsert_batch_size=10,
             api_fetch_concurrency=1,
@@ -221,7 +243,7 @@ async def test_streamed_ingest_closes_clients_on_cancellation(monkeypatch):
             sync_id=uuid4(),
         )
 
-    assert len(clients) == 3
+    assert len(clients) == 7
     assert all(client.closed for client in clients)
 
 
@@ -235,9 +257,6 @@ async def test_partial_bootstrap_board_makes_its_source_incomplete(monkeypatch):
         return
         yield
 
-    monkeypatch.setattr(pipeline, "GreenhouseClient", lambda *a, **k: _FakeClient())
-    monkeypatch.setattr(pipeline, "LeverClient", lambda *a, **k: _FakeClient())
-    monkeypatch.setattr(pipeline, "AshbyClient", lambda *a, **k: _FakeClient())
     monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
     monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
     monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
@@ -250,7 +269,7 @@ async def test_partial_bootstrap_board_makes_its_source_incomplete(monkeypatch):
     monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_incomplete)
 
     result = await pipeline.fetch_and_ingest_streamed(
-        cast(AsyncSession, object()),
+        cast(AsyncSession, _NoopSession()),
         chunk_size=10,
         upsert_batch_size=10,
         api_fetch_concurrency=1,

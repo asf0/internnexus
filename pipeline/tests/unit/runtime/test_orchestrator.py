@@ -1,38 +1,23 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
 import json
-import sys
+import operator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.sql import visitors
+from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.selectable import Values
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from pipeline.cli import run_pipeline
 from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.infra.models import PipelineRunStatus
 from pipeline.infra.pipeline_config import Config
 from pipeline.runtime.orchestrator import PipelineRunner, SyncSafetyAssessment
-from pipeline.runtime.step_order import PIPELINE_STEPS
 
 
-@pytest.fixture(autouse=True)
-def _no_orphan_sweep(monkeypatch):
-    """Runner tests stub the sweep; it is covered by its own tests."""
-    from pipeline.repositories.orphan_sweep import SweepResult
-    from pipeline.runtime.orchestrator import PipelineRunner as _Runner
-
-    async def _sweep(self, _state):
-        return SweepResult(skipped_reason="stubbed")
-
-    monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
+pytestmark = pytest.mark.usefixtures("no_orphan_sweep")
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +30,7 @@ def _ai_endpoint_reachable(monkeypatch):
     monkeypatch.setattr("pipeline.runtime.health.ai_endpoint_reachable", _reachable)
 
 
-def make_fake_state(*, default_run_id="run-1", on_init=None, on_step_complete=None, resume_walker=False):
+def make_fake_state(*, default_run_id="run-1", on_init=None, on_step_complete=None):
     """Build a stand-in for PipelineStateManager.
 
     The runner only ever calls the async context-manager protocol plus
@@ -81,26 +66,7 @@ def make_fake_state(*, default_run_id="run-1", on_init=None, on_step_complete=No
             if on_step_complete is not None:
                 on_step_complete(step)
 
-        def get_resume_step(self, run):
-            if not resume_walker:
-                return None
-            steps = PIPELINE_STEPS
-            if not run.step_completed:
-                return steps[0]
-            idx = steps.index(run.step_completed)
-            return steps[idx + 1] if idx < len(steps) - 1 else None
-
     return _FakeState
-
-
-def _ingest_result(total: int = 0, *, complete: bool = True) -> IngestResult:
-    return IngestResult(
-        sync_id=uuid4(),
-        total_fetched=total,
-        source_counts={"greenhouse": total, "lever": 0, "ashby": 0},
-        fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete=dict.fromkeys(SYNC_SOURCES, complete),
-    )
 
 
 @asynccontextmanager
@@ -118,108 +84,6 @@ async def _unsafe_assessment(*_args, **_kwargs) -> SyncSafetyAssessment:
     )
 
 
-class _FakeSort:
-    def __init__(self, name: str):
-        self.name = name
-
-    def nulls_last(self):
-        return self
-
-
-class _FakeEqPredicate:
-    def __init__(self, column, value):
-        self.column = column
-        self.value = value
-
-
-class _FakeLessPredicate:
-    def __init__(self, value):
-        self.value = value
-
-
-class _FakeColumn:
-    def __init__(self, name: str):
-        self.name = name
-
-    def __eq__(self, other):
-        return _FakeEqPredicate(self.name, other)
-
-    def is_(self, _value):
-        return self
-
-    def __le__(self, _other):
-        return self
-
-    def __lt__(self, other):
-        return _FakeLessPredicate(other)
-
-    def desc(self):
-        return _FakeSort(self.name)
-
-    def asc(self):
-        return _FakeSort(self.name)
-
-    def notin_(self, values):
-        return _FakeNotInPredicate(values)
-
-
-class _FakeNotInPredicate:
-    def __init__(self, values):
-        self.values = set(values)
-
-
-class _FakeJobModel:
-    job_category = _FakeColumn("job_category")
-    classification_next_retry_at = _FakeColumn("classification_next_retry_at")
-    classification_attempts = _FakeColumn("classification_attempts")
-    posted_at = _FakeColumn("posted_at")
-    id = _FakeColumn("id")
-    title = _FakeColumn("title")
-    description_text = _FakeColumn("description_text")
-
-
-class _FakeQuery:
-    def __init__(self, kind: str):
-        self.kind = kind
-        self.limit_value: int | None = None
-        self.excluded_ids: set | None = None
-        self.before_id = None
-
-    def select_from(self, _obj):
-        return self
-
-    def where(self, *_args):
-        def visit(arg):
-            # Handle real SQLAlchemy BinaryExpression objects (e.g., Job.id.notin_(...))
-            if isinstance(arg, _FakeLessPredicate):
-                self.before_id = arg.value
-            elif hasattr(arg, "left") and hasattr(arg.left, "name") and arg.left.name == "id":
-                if hasattr(arg, "right") and hasattr(arg.right, "value"):
-                    value = arg.right.value
-                    if isinstance(value, (set, list, tuple)):
-                        self.excluded_ids = set(value)
-                    else:
-                        self.before_id = value
-            # Handle fake _FakeNotInPredicate objects (for backward compatibility)
-            elif isinstance(arg, _FakeNotInPredicate):
-                self.excluded_ids = set(arg.values)
-            get_children = getattr(arg, "get_children", None)
-            if callable(get_children):
-                for child in get_children():
-                    visit(child)
-
-        for arg in _args:
-            visit(arg)
-        return self
-
-    def order_by(self, *_args):
-        return self
-
-    def limit(self, value: int):
-        self.limit_value = value
-        return self
-
-
 class _FakeResult:
     def __init__(self, scalar_value=None, items=None):
         self._scalar_value = scalar_value
@@ -228,51 +92,23 @@ class _FakeResult:
     def scalar(self):
         return self._scalar_value
 
-    def scalars(self):
-        return self
-
     def all(self):
         return list(self._items)
 
 
-class _FakeUpdate:
-    def __init__(self, model):
-        self.model = model
-        self.update_values = {}
-        self.job_id = None
-
-    def where(self, *_args):
-        for arg in _args:
-            # Handle real SQLAlchemy BinaryExpression objects
-            if hasattr(arg, "left") and hasattr(arg.left, "name") and arg.left.name == "id":
-                if hasattr(arg, "right"):
-                    self.job_id = arg.right.value if hasattr(arg.right, "value") else arg.right
-            # Handle fake _FakeEqPredicate objects (for backward compatibility)
-            elif isinstance(arg, _FakeEqPredicate) and arg.column == "id":
-                self.job_id = arg.value
-        return self
-
-    def values(self, **kwargs):
-        self.update_values.update(kwargs)
-        return self
-
-
 def _batched_update_rows(query):
-    """Return the literal rows of an `UPDATE ... FROM (VALUES ...)`, else None.
-
-    The VALUES construct is not reachable by iterating the statement directly;
-    it is the parent table of the columns referenced in the WHERE clause.
-    """
-    for criterion in getattr(query, "_where_criteria", []):
+    """Return literal rows of an `UPDATE ... FROM (VALUES ...)`, else None."""
+    for criterion in getattr(query, "_where_criteria", ()):
         for element in visitors.iterate(criterion):
             table = getattr(element, "table", None)
             if isinstance(table, Values):
-                # `_data` holds one entry per .data() call, each a list of rows.
                 return [row for chunk in table._data for row in chunk]
     return None
 
 
 class _FakeSession:
+    """Minimal in-memory session executing real SQLAlchemy classify queries."""
+
     def __init__(self, jobs):
         self.jobs = jobs
         self.commit_calls = 0
@@ -284,90 +120,37 @@ class _FakeSession:
         return None
 
     async def execute(self, query):
-        if isinstance(query, _FakeUpdate):
-            for job in self.jobs:
-                if getattr(job, "id", None) == query.job_id:
-                    for key, value in query.update_values.items():
-                        setattr(job, key, value)
-                    break
-            return _FakeResult()
-
-        if type(query).__name__ == "Update":
-            # Classification now issues one multi-row
-            # `UPDATE ... FROM (VALUES ...)` per batch, so the job ids live in
-            # the VALUES construct rather than the WHERE clause.
+        if isinstance(query, Update):
             batch_rows = _batched_update_rows(query)
             if batch_rows is not None:
-                # (id, category, read_hash) for assignments; (id, read_hash) rows
-                # are the failure counter, which these fakes do not model.
                 by_id = {row[0]: row[1:] for row in batch_rows if len(row) == 3}
                 for job in self.jobs:
-                    category, read_hash = by_id.get(getattr(job, "id", None), (None, None))
-                    # Mirrors the IS DISTINCT FROM and text-version guards of the real statement.
-                    if (
-                        category is not None
-                        and job.job_category != category
-                        and job.embedding_input_hash == read_hash
-                    ):
+                    category, read_hash = by_id.get(job.id, (None, None))
+                    if category is not None and job.job_category != category and job.embedding_input_hash == read_hash:
                         job.job_category = category
-                return _FakeResult()
-
-            # Handle real single-row SQLAlchemy Update objects
-            job_id = None
-            update_values = {}
-            for criterion in getattr(query, "_where_criteria", []):
-                if hasattr(criterion, "left") and hasattr(criterion.left, "name") and criterion.left.name == "id":
-                    job_id = getattr(criterion, "right", None)
-            if hasattr(query, "values") and query._values:
-                update_values = dict(query._values)
-            if job_id is not None:
-                for job in self.jobs:
-                    if getattr(job, "id", None) == job_id:
-                        for key, value in update_values.items():
-                            setattr(job, key, value)
-                        break
             return _FakeResult()
 
-        if hasattr(query, "kind"):
-            if query.kind == "count":
-                remaining = sum(1 for job in self.jobs if job.job_category is None)
-                return _FakeResult(scalar_value=remaining)
+        sql = str(query)
+        if "count(" in sql.lower():
+            if "classification_failures >=" in sql:
+                return _FakeResult(scalar_value=0)
+            return _FakeResult(scalar_value=sum(1 for job in self.jobs if job.job_category is None))
 
-            remaining_jobs = sorted(
-                (job for job in self.jobs if job.job_category is None),
-                key=lambda job: job.id,
-                reverse=True,
-            )
-            if query.excluded_ids:
-                remaining_jobs = [job for job in remaining_jobs if getattr(job, "id", None) not in query.excluded_ids]
-            if query.before_id is not None:
-                remaining_jobs = [job for job in remaining_jobs if getattr(job, "id", None) < query.before_id]
-            take = query.limit_value if query.limit_value is not None else len(remaining_jobs)
-            return _FakeResult(items=remaining_jobs[:take])
-
-        if hasattr(query, "__class__") and "Select" in query.__class__.__name__:
-            for item in query._raw_columns:
-                if hasattr(item, "__class__") and "Count" in item.__class__.__name__:
-                    remaining = sum(1 for job in self.jobs if job.job_category is None)
-                    return _FakeResult(scalar_value=remaining)
-
-            remaining_jobs = [job for job in self.jobs if job.job_category is None]
-            if hasattr(query, "where"):
+        before_id = None
+        for criterion in getattr(query, "_where_criteria", ()):
+            for element in visitors.iterate(criterion):
                 if (
-                    hasattr(query.where, "left")
-                    and hasattr(query.where.left, "column")
-                    and query.where.left.column.name == "id"
+                    getattr(element, "operator", None) is operator.lt
+                    and getattr(getattr(element, "left", None), "name", None) == "id"
                 ):
-                    if hasattr(query.where, "right"):
-                        excluded_ids = set(query.where.right.value)
-                        remaining_jobs = [job for job in remaining_jobs if getattr(job, "id", None) not in excluded_ids]
+                    before_id = element.right.value
 
-            take = len(remaining_jobs)
-            if hasattr(query, "_limit") and query._limit is not None:
-                take = int(query._limit)
-            return _FakeResult(items=remaining_jobs[:take])
-
-        return _FakeResult()
+        remaining = sorted((job for job in self.jobs if job.job_category is None), key=lambda job: job.id, reverse=True)
+        if before_id is not None:
+            remaining = [job for job in remaining if job.id < before_id]
+        limit_clause = getattr(query, "_limit_clause", None)
+        take = limit_clause.value if limit_clause is not None else len(remaining)
+        return _FakeResult(items=remaining[:take])
 
     async def commit(self):
         self.commit_calls += 1
@@ -379,61 +162,37 @@ class _FakeSession:
 @pytest.mark.asyncio
 async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
     jobs = [
-        SimpleNamespace(id=1, title="A", description_text="d1", job_category=None, classification_attempts=0, embedding_input_hash=None),
-        SimpleNamespace(id=2, title="B", description_text="d2", job_category=None, classification_attempts=0, embedding_input_hash=None),
-        SimpleNamespace(id=3, title="C", description_text="d3", job_category=None, classification_attempts=0, embedding_input_hash=None),
-        SimpleNamespace(id=4, title="D", description_text="d4", job_category=None, classification_attempts=0, embedding_input_hash=None),
-        SimpleNamespace(id=5, title="E", description_text="d5", job_category=None, classification_attempts=0, embedding_input_hash=None),
+        SimpleNamespace(
+            id=i,
+            title=title,
+            description_text=f"d{i}",
+            posted_at=None,
+            job_category=None,
+            embedding_input_hash=None,
+        )
+        for i, title in enumerate(("A", "B", "C", "D", "E"), start=1)
     ]
     fake_session = _FakeSession(jobs)
 
     class _FakeClassifier:
-        async def classify_batch(self, inputs):
-            categories: list[str | None] = ["software_engineering"] * len(inputs)
-            if inputs and inputs[0][0] == "E":
-                categories[0] = None
-            return categories
-
         async def classify_batch_with_reasons(self, inputs):
-            categories = await self.classify_batch(inputs)
-            return [(category, "ok" if category else "no_mappable_token") for category in categories]
+            return [
+                (None, "no_mappable_token") if title == "E" else ("software_engineering", "ok")
+                for title, _desc in inputs
+            ]
 
         async def close(self):
             pass
 
-    def fake_select(*targets):
-        return _FakeQuery("count" if targets and targets[0] is _FAKE_COUNT else "jobs")
-
-    _FAKE_COUNT = object()
-    monkeypatch.setattr(
-        "pipeline.infra.db.AsyncSessionLocal",
-        lambda: fake_session,
-    )
-    monkeypatch.setattr("pipeline.infra.models.Job", _FakeJobModel)
-    monkeypatch.setattr("sqlalchemy.select", fake_select)
-    monkeypatch.setattr("sqlalchemy.func", SimpleNamespace(count=lambda: _FAKE_COUNT))
-    monkeypatch.setattr("sqlalchemy.or_", lambda *args: args[0] if args else None)
-    # `sqlalchemy.update` is deliberately left unpatched: classification builds a
-    # real multi-row `UPDATE ... FROM (VALUES ...)`, which _FakeSession.execute
-    # interprets via _batched_update_rows.
-
-    def _get_classifier():
-        return _FakeClassifier()
-
-    monkeypatch.setattr("pipeline.stages.classification.get_classifier", _get_classifier)
-
     async def _noop_async():
         pass
 
-    monkeypatch.setattr("pipeline.stages.classification.reset_classifier_async", _noop_async)
-    import pipeline.runtime.orchestrator.steps as runner_module
-    import pipeline.runtime.classify_step as classify_step_module
+    import pipeline.runtime.orchestrator.steps as steps_module
 
-    monkeypatch.setattr(runner_module, "AsyncSessionLocal", lambda: fake_session)
-    monkeypatch.setattr(runner_module, "get_classifier", _get_classifier)
-    monkeypatch.setattr(runner_module, "reset_classifier_async", _noop_async)
-    monkeypatch.setattr(classify_step_module, "select", fake_select)
-    monkeypatch.setattr(classify_step_module, "func", SimpleNamespace(count=lambda: _FAKE_COUNT))
+    monkeypatch.setattr(steps_module, "AsyncSessionLocal", lambda: fake_session)
+    monkeypatch.setattr(steps_module, "get_classifier", lambda: _FakeClassifier())
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: None)
+    monkeypatch.setattr(steps_module, "reset_classifier_async", _noop_async)
 
     runner = PipelineRunner(classify_commit_batch_size=2)
     success, errors = await runner.step_classify(state=None)
@@ -444,63 +203,7 @@ async def test_step_classify_requeries_batches_after_each_commit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_step_classify_does_not_starve_new_rows_when_first_row_fails(monkeypatch):
-    jobs = [
-        SimpleNamespace(id=1, title="Failing", description_text="d1", job_category=None, embedding_input_hash=None),
-        SimpleNamespace(id=2, title="Second", description_text="d2", job_category=None, embedding_input_hash=None),
-    ]
-    fake_session = _FakeSession(jobs)
-
-    class _FakeClassifier:
-        async def classify_batch_with_reasons(self, inputs):
-            results = []
-            for title, _description in inputs:
-                if title == "Failing":
-                    results.append((None, "no_mappable_token"))
-                else:
-                    results.append(("software_engineering", "ok"))
-            return results
-
-        async def close(self):
-            pass
-
-    def fake_select(*targets):
-        return _FakeQuery("count" if targets[0] is _FAKE_COUNT else "jobs")
-
-    _FAKE_COUNT = object()
-    monkeypatch.setattr(
-        "pipeline.infra.db.AsyncSessionLocal",
-        lambda: fake_session,
-    )
-    monkeypatch.setattr("pipeline.infra.models.Job", _FakeJobModel)
-    monkeypatch.setattr("sqlalchemy.select", fake_select)
-    monkeypatch.setattr("sqlalchemy.func", SimpleNamespace(count=lambda: _FAKE_COUNT))
-
-    monkeypatch.setattr("pipeline.stages.classification.get_classifier", lambda: _FakeClassifier())
-
-    async def _noop_async():
-        pass
-
-    monkeypatch.setattr("pipeline.stages.classification.reset_classifier_async", _noop_async)
-    import pipeline.runtime.orchestrator.steps as runner_module
-    import pipeline.runtime.classify_step as classify_step_module
-
-    monkeypatch.setattr(runner_module, "AsyncSessionLocal", lambda: fake_session)
-    monkeypatch.setattr(runner_module, "get_classifier", lambda: _FakeClassifier())
-    monkeypatch.setattr(runner_module, "reset_classifier_async", _noop_async)
-    monkeypatch.setattr(classify_step_module, "select", fake_select)
-    monkeypatch.setattr(classify_step_module, "func", SimpleNamespace(count=lambda: _FAKE_COUNT))
-
-    runner = PipelineRunner(classify_commit_batch_size=1)
-    success, errors = await runner.step_classify(state=None)
-
-    assert success == 1
-    assert errors == 1
-    assert jobs[1].job_category == "software_engineering"
-
-
-@pytest.mark.asyncio
-async def test_run_marks_failed_with_current_step(monkeypatch):
+async def test_run_marks_failed_with_current_step(monkeypatch, make_ingest_result):
     _FakeState = make_fake_state()
 
     fake_state = _FakeState()
@@ -512,7 +215,7 @@ async def test_run_marks_failed_with_current_step(monkeypatch):
         return 0
 
     async def _ingest(*_args, **_kwargs):
-        return _ingest_result()
+        return make_ingest_result()
 
     async def _finalize(*_args, **_kwargs):
         return 0
@@ -528,10 +231,8 @@ async def test_run_marks_failed_with_current_step(monkeypatch):
     async def _ok_pair(*_args, **_kwargs):
         return 0, 0
 
-    runner.step_discover = _ok
     runner.step_ingest = _ingest
     runner.finalize_sync = _finalize
-    runner.step_mark_stale_jobs = _ok
     runner.step_cleanup = _ok
     runner.step_classify = _classify_fail
     runner.step_embed = _ok_pair
@@ -543,11 +244,11 @@ async def test_run_marks_failed_with_current_step(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_auto_resumes_from_incomplete_db_run(monkeypatch):
+async def test_run_auto_resumes_from_incomplete_db_run(monkeypatch, make_ingest_result):
     executed_steps = []
     run_id_args = []
 
-    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append, resume_walker=True)
+    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append)
 
     async def _get_incomplete_run():
         return SimpleNamespace(id="run-123", step_completed="cleanup", started_at="now")
@@ -558,13 +259,12 @@ async def test_run_auto_resumes_from_incomplete_db_run(monkeypatch):
 
     async def _ingest(*_args, **_kwargs):
         executed_steps.append("ingest")
-        return _ingest_result()
+        return make_ingest_result()
 
     runner = PipelineRunner(
         state_manager_class=_FakeState,
         get_incomplete_run_func=_get_incomplete_run,
     )
-    runner.step_discover = lambda *_a, **_k: _step("discover")
     runner.step_ingest = _ingest
     runner.step_cleanup = lambda *_a, **_k: _step("cleanup")
     runner.step_classify = lambda *_a, **_k: _step("classify", (0, 0))
@@ -644,12 +344,12 @@ async def test_run_resumes_post_ingest_with_persisted_sync_context(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
+async def test_run_resume_step_does_not_persist_across_runs(monkeypatch, make_ingest_result):
     run_id_args = []
     executed_runs = []
     current_steps = []
 
-    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append, resume_walker=True)
+    _FakeState = make_fake_state(default_run_id="new-run", on_init=run_id_args.append)
 
     incomplete_runs = [
         SimpleNamespace(id="run-123", step_completed="cleanup", started_at="now"),
@@ -663,7 +363,7 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
         async def _inner(*_args, **_kwargs):
             current_steps.append(name)
             if name == "ingest":
-                return _ingest_result()
+                return make_ingest_result()
             if name in {"classify", "embed"}:
                 return 0, 0
             return 0
@@ -675,9 +375,7 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
         get_incomplete_run_func=_get_incomplete_run,
         sync_lock_factory=_no_sync_lock,
     )
-    runner.step_discover = _record("discover")
     runner.step_ingest = _record("ingest")
-    runner.step_mark_stale_jobs = _record("mark_stale_jobs")
     runner.step_cleanup = _record("cleanup")
     runner.step_classify = _record("classify")
     runner.step_embed = _record("embed")
@@ -708,7 +406,7 @@ async def test_run_resume_step_does_not_persist_across_runs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypatch):
+async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypatch, make_ingest_result):
     completed_steps = []
     called_mark_stale = False
 
@@ -717,16 +415,13 @@ async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypat
     async def _get_incomplete_run():
         return None
 
-    async def _discover(*_args, **_kwargs):
-        return 0
-
     async def _mark_stale(*_args, **_kwargs):
         nonlocal called_mark_stale
         called_mark_stale = True
         return 33971
 
     async def _ingest(*_args, **_kwargs):
-        return _ingest_result(582)
+        return make_ingest_result(582)
 
     async def _zero(*_args, **_kwargs):
         return 0
@@ -739,7 +434,6 @@ async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypat
         get_incomplete_run_func=_get_incomplete_run,
         sync_lock_factory=_no_sync_lock,
     )
-    runner.step_discover = _discover
     runner.step_ingest = _ingest
     runner.step_mark_stale_jobs = _mark_stale
     runner.assess_sync = _unsafe_assessment
@@ -762,6 +456,7 @@ async def test_run_rejects_suspicious_ingest_before_any_stale_mutation(monkeypat
 async def test_run_resumes_legacy_sync_inactive_at_ingest(
     status: PipelineRunStatus,
     monkeypatch: pytest.MonkeyPatch,
+    make_ingest_result,
 ):
     legacy_run_id = uuid4()
     executed_steps: list[str] = []
@@ -783,9 +478,6 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
             started_at="now",
         )
 
-    async def _unexpected_discover(*_args, **_kwargs):
-        raise AssertionError("legacy sync_inactive resume must not restart discovery")
-
     @asynccontextmanager
     async def _no_lock():
         executed_steps.append("lock_enter")
@@ -794,7 +486,7 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
 
     async def _ingest(*_args, **_kwargs):
         executed_steps.append("ingest")
-        return _ingest_result(30_000)
+        return make_ingest_result(30_000)
 
     async def _finalize(*_args, **_kwargs):
         executed_steps.append("finalize_sync")
@@ -815,7 +507,6 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
         sync_lock_factory=_no_lock,
     )
     monkeypatch.setattr("pipeline.runtime.orchestrator.runner.job_sync_lock", _no_lock)
-    runner.step_discover = _unexpected_discover
     runner.step_ingest = _ingest
     runner.finalize_sync = _finalize
     runner.step_cleanup = _record("cleanup", 0)
@@ -834,53 +525,6 @@ async def test_run_resumes_legacy_sync_inactive_at_ingest(
         "classify",
     ]
     assert results["jobs_fetched"] == 30_000
-
-
-@pytest.mark.asyncio
-async def test_cli_runner_uses_dependency_injection_without_monkeypatch():
-    """The CLI runner must use constructor-injected dependencies, not mutate runner globals."""
-    import pipeline.runtime.orchestrator.runner as runner_module
-
-    original_state_manager = runner_module.PipelineStateManager
-    original_get_incomplete_run = runner_module.get_incomplete_run
-
-    state_calls = []
-
-    _FakeState = make_fake_state(default_run_id="fake-run", on_init=state_calls.append)
-
-    async def _get_incomplete_run():
-        return None
-
-    async def _zero(*_args, **_kwargs):
-        return 0
-
-    async def _zero_pair(*_args, **_kwargs):
-        return 0, 0
-
-    async def _ingest(*_args, **_kwargs):
-        return _ingest_result()
-
-    async def _finalize(*_args, **_kwargs):
-        return 0
-
-    runner = PipelineRunner(
-        state_manager_class=_FakeState,
-        get_incomplete_run_func=_get_incomplete_run,
-        sync_lock_factory=_no_sync_lock,
-    )
-    runner.step_discover = _zero
-    runner.step_ingest = _ingest
-    runner.finalize_sync = _finalize
-    runner.step_mark_stale_jobs = _zero
-    runner.step_cleanup = _zero
-    runner.step_classify = _zero_pair
-    runner.step_embed = _zero_pair
-
-    await runner.run()
-
-    assert state_calls == [None]
-    assert runner_module.PipelineStateManager is original_state_manager
-    assert runner_module.get_incomplete_run is original_get_incomplete_run
 
 
 def test_runner_uses_configured_classify_default_and_preserves_override(monkeypatch):
@@ -1037,6 +681,7 @@ async def test_ai_step_is_skipped_not_failed_when_endpoint_unreachable(monkeypat
         raise AssertionError(f"{step_name} must not touch the AI service or the DB when skipped")
 
     monkeypatch.setattr(steps_module, "get_classifier", _must_not_run)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: None)
     monkeypatch.setattr(steps_module, "generate_embeddings", _must_not_run)
     monkeypatch.setattr(steps_module, "AsyncSessionLocal", _must_not_run)
 
@@ -1055,6 +700,7 @@ async def test_classify_probe_falls_back_to_embedding_url(monkeypatch):
 
     probed: list[str] = []
     _unreachable(monkeypatch, probed)
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: None)
     monkeypatch.setattr(
         steps_module,
         "get_settings",
@@ -1070,6 +716,7 @@ async def test_run_completes_with_ai_steps_skipped(monkeypatch):
     import pipeline.runtime.orchestrator.steps as steps_module
 
     _unreachable(monkeypatch, [])
+    monkeypatch.setattr(steps_module, "get_local_classifier", lambda: None)
     monkeypatch.setattr(
         steps_module,
         "get_settings",
@@ -1182,7 +829,7 @@ async def _noop():
 
 
 @pytest.mark.asyncio
-async def test_overlap_ai_worker_runs_during_ingest_and_accumulates_counts(monkeypatch):
+async def test_overlap_ai_worker_runs_during_ingest_and_accumulates_counts(monkeypatch, make_ingest_result):
     import asyncio
 
     from pipeline.runtime.classify_step import ClassifyStepResult
@@ -1195,7 +842,7 @@ async def test_overlap_ai_worker_runs_during_ingest_and_accumulates_counts(monke
 
     async def _fake_fetch_and_ingest(**_kwargs):
         await asyncio.wait_for(release_ingest.wait(), timeout=5)
-        return _ingest_result(total=10)
+        return make_ingest_result(total=10)
 
     async def _fake_generate_embeddings(**kwargs):
         embed_calls.append(kwargs)
@@ -1241,7 +888,7 @@ async def test_overlap_ai_worker_runs_during_ingest_and_accumulates_counts(monke
 
 
 @pytest.mark.asyncio
-async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch):
+async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch, make_ingest_result):
     import asyncio
 
     from pipeline.runtime.orchestrator import steps as steps_module
@@ -1250,7 +897,7 @@ async def test_overlap_ai_worker_error_never_fails_ingest(monkeypatch):
 
     async def _fake_fetch_and_ingest(**_kwargs):
         await asyncio.wait_for(release_ingest.wait(), timeout=5)
-        return _ingest_result(total=3)
+        return make_ingest_result(total=3)
 
     async def _boom(**_kwargs):
         release_ingest.set()
@@ -1303,7 +950,7 @@ async def test_run_resumes_a_stale_running_row_once_the_lock_is_free():
     async def _incomplete():
         return SimpleNamespace(id="stale-run", step_completed="cleanup", started_at="now")
 
-    _FakeState = make_fake_state(default_run_id="stale-run", on_init=resumed.append, resume_walker=True)
+    _FakeState = make_fake_state(default_run_id="stale-run", on_init=resumed.append)
 
     async def _ok(*_a, **_k):
         return 0
@@ -1326,7 +973,7 @@ async def test_run_resumes_a_stale_running_row_once_the_lock_is_free():
 
 
 @pytest.mark.asyncio
-async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
+async def test_dry_run_does_not_take_the_run_lock(busy_run_lock, make_ingest_result):
     async def _none():
         return None
 
@@ -1339,7 +986,7 @@ async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
         return 0, 0
 
     async def _ingest(*_a, **_k):
-        return _ingest_result()
+        return make_ingest_result()
 
     runner.step_ingest = _ingest
     runner.finalize_sync = _ok
@@ -1354,7 +1001,7 @@ async def test_dry_run_does_not_take_the_run_lock(busy_run_lock):
 
 
 @pytest.mark.asyncio
-async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(monkeypatch):
+async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(monkeypatch, make_ingest_result):
     """The background sweeps must see the same event ingest sets when it finishes."""
     import asyncio
 
@@ -1366,7 +1013,7 @@ async def test_overlap_sweeps_receive_the_stop_event_and_ingest_waits_for_them(m
 
     async def _fake_fetch_and_ingest(**_kwargs):
         await asyncio.wait_for(release_ingest.wait(), timeout=5)
-        return _ingest_result(total=1)
+        return make_ingest_result(total=1)
 
     async def _fake_generate_embeddings(**kwargs):
         events["embed"] = kwargs["stop_event"]

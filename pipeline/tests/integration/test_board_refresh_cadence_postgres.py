@@ -10,25 +10,17 @@ Each test runs in an outer transaction that is rolled back.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import IngestResult
 from pipeline.infra.pipeline_config import get_config
 from pipeline.runtime.orchestrator import PipelineRunner, sync_safety
 from pipeline.stages.ingest import fetch_all
-
-TEST_DATABASE_URL = os.getenv("PIPELINE_TEST_DATABASE_URL")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(not TEST_DATABASE_URL, reason="PIPELINE_TEST_DATABASE_URL is not configured"),
-]
 
 LISTED = [f"listed-{n}" for n in range(40)]
 EMPTY = [f"empty-{n}" for n in range(20)]
@@ -37,19 +29,15 @@ EVERY_JOB_BOARD = {*LISTED, *GREENHOUSE}
 
 
 @pytest.fixture
-async def session():
-    assert TEST_DATABASE_URL is not None
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        await connection.execute(text("DELETE FROM job_board_snapshots"))
-        await connection.execute(text("UPDATE jobs SET is_active = false WHERE is_active"))
-        await connection.execute(text("UPDATE pipeline_runs SET status = 'failed' WHERE status = 'completed'"))
-        factory = async_sessionmaker(bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint")
-        async with factory() as db:
-            yield db
-        await transaction.rollback()
-    await engine.dispose()
+async def session(open_pg_session):
+    async with open_pg_session(
+        isolate_sql=(
+            "DELETE FROM job_board_snapshots",
+            "UPDATE jobs SET is_active = false WHERE is_active",
+            "UPDATE pipeline_runs SET status = 'failed' WHERE status = 'completed'",
+        ),
+    ) as db:
+        yield db
 
 
 def _posting(slug: str) -> JobSchema:
@@ -130,21 +118,14 @@ class _Pipeline:
 
 
 @pytest.fixture
-def pipeline(session, monkeypatch, tmp_path) -> _Pipeline:
+def pipeline(session, borrowed_session, monkeypatch, tmp_path) -> _Pipeline:
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     driver = _Pipeline(session)
-
-    class _SessionCtx:
-        async def __aenter__(self):
-            return session
-
-        async def __aexit__(self, *_exc):
-            return None
 
     async def _bootstrapped(_db) -> bool:
         return True
 
-    monkeypatch.setattr(sync_safety, "AsyncSessionLocal", _SessionCtx)
+    monkeypatch.setattr(sync_safety, "AsyncSessionLocal", lambda: borrowed_session(session))
     monkeypatch.setattr(sync_safety, "is_bootstrap_complete", _bootstrapped)
     monkeypatch.setattr(fetch_all, "is_bootstrap_complete", _bootstrapped)
     monkeypatch.setattr(fetch_all, "WorkableClient", lambda: driver)

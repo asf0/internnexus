@@ -1,4 +1,4 @@
-"""Focused regression tests for the database I/O remediation."""
+"""Unit tests for sync safety, bootstrap handover, and orphan sweep orchestration."""
 
 from __future__ import annotations
 
@@ -7,30 +7,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy.dialects import postgresql
 
-from pipeline.stages.cleanup.normalizer import _normalize_existing_states
-from pipeline.domain import JobSchema
-from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
-from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
-from pipeline.stages.ingest.upsert import upsert_jobs
-from internnexus_core.text import embedding_input_hash
+from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.runtime.orchestrator import PipelineRunner, SyncSafetyAssessment, _assess_sync_safety
 from pipeline.runtime import services as runtime_services
-from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
-
-
-def _job(**overrides) -> JobSchema:
-    values = {
-        "source": "greenhouse",
-        "title": "Software Engineer Intern",
-        "company": "Example",
-        "location": "Remote",
-        "apply_url": "https://example.com/jobs/1",
-        "description_text": "A sufficiently long internship description for embedding.",
-    }
-    values.update(overrides)
-    return JobSchema(**values)
 
 
 def _sync_config():
@@ -40,27 +20,6 @@ def _sync_config():
         min_stale_guard_count=1000,
         min_fetched_to_stale_ratio=0.5,
     )
-
-
-def test_sync_safety_rejects_incomplete_source_before_mutation() -> None:
-    ingest = IngestResult(
-        sync_id=uuid4(),
-        total_fetched=100,
-        source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
-        fetch_error_counts={"greenhouse": 0, "lever": 1, "ashby": 0},
-        source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
-    )
-
-    assessment = _assess_sync_safety(
-        ingest,
-        source_counts=ingest.source_counts,
-        previous_source_counts=None,
-        stale_count=10,
-        config=_sync_config(),
-    )
-
-    assert assessment.safe is False
-    assert any("incomplete sources" in reason for reason in assessment.reasons)
 
 
 def test_sync_safety_accepts_complete_plausible_run() -> None:
@@ -121,27 +80,6 @@ async def test_finalize_sync_uses_run_scoped_session_for_sightings() -> None:
         "cleanup_session": run_session,
         "sync_id": ingest.sync_id,
     }
-
-
-def test_sync_safety_rejects_large_per_source_drop() -> None:
-    ingest = IngestResult(
-        sync_id=uuid4(),
-        total_fetched=190_000,
-        source_counts={"greenhouse": 10_000, "lever": 90_000, "ashby": 90_000},
-        fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete=dict.fromkeys(SYNC_SOURCES, True),
-    )
-
-    assessment = _assess_sync_safety(
-        ingest,
-        source_counts=ingest.source_counts,
-        previous_source_counts={"greenhouse": 90_000, "lever": 90_000, "ashby": 90_000},
-        stale_count=80_000,
-        config=_sync_config(),
-    )
-
-    assert assessment.safe is False
-    assert any("greenhouse sightings" in reason for reason in assessment.reasons)
 
 
 @pytest.mark.asyncio

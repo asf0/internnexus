@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import time
 from typing import ClassVar
 
 import httpx
-import pytest
 
 from pipeline.stages.ingest.sources.client_base import PartialJobList, PipelineATSClient
 
@@ -16,13 +14,12 @@ class _DetailClient(PipelineATSClient):
     detail_concurrency: ClassVar[int] = 1  # deterministic ordering of requests
 
 
-def _client(statuses: dict[str, int], delay: float = 0.0) -> tuple[_DetailClient, list[str]]:
+def _client(statuses: dict[str, int]) -> tuple[_DetailClient, list[str]]:
     requested: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         item = request.url.path.rsplit("/", 1)[1]
         requested.append(item)
-        time.sleep(delay)
         status = statuses.get(item, 200)
         return httpx.Response(status, json={"id": item}, request=request)
 

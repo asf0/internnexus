@@ -7,8 +7,10 @@ import re
 from pipeline.stages.classification.mapping import CANONICAL_CATEGORIES
 from pipeline.stages.classification.prompts import (
     CATEGORY_DEFINITIONS,
+    MAX_DESCRIPTION_LENGTH,
     _build_batch_classification_prompts,
     _build_classification_prompts,
+    _truncate_description,
 )
 
 
@@ -53,3 +55,22 @@ def test_system_prompts_render_json_examples_without_stray_braces() -> None:
     for prompt in (single_system, batch_system):
         assert "{{" not in prompt
         assert "}}" not in prompt
+
+
+def test_truncate_description_bounds_long_text_and_handles_empty() -> None:
+    assert _truncate_description("") == ""
+    exact = "a" * MAX_DESCRIPTION_LENGTH
+    assert _truncate_description(exact) == exact
+    over = "b" * (MAX_DESCRIPTION_LENGTH + 50)
+    assert _truncate_description(over) == ("b" * MAX_DESCRIPTION_LENGTH) + "..."
+
+
+def test_prompts_truncate_long_and_preserve_empty_descriptions() -> None:
+    long_desc = "x" * (MAX_DESCRIPTION_LENGTH + 200)
+    _, single_user = _build_classification_prompts("Engineer", long_desc)
+    assert ("x" * MAX_DESCRIPTION_LENGTH) + "..." in single_user
+    assert long_desc not in single_user
+
+    _, batch_user = _build_batch_classification_prompts([("Engineer", ""), ("Scientist", long_desc)])
+    assert '"description":""' in batch_user
+    assert f'"description":"{"x" * MAX_DESCRIPTION_LENGTH}..."' in batch_user

@@ -51,7 +51,9 @@ def test_extract_batch_categories_rejects_invalid_json():
 
 
 @pytest.mark.asyncio
-async def test_openai_compatible_batch_classification_uses_one_request(monkeypatch):
+async def test_openai_compatible_batch_classification_uses_one_request(
+    monkeypatch, make_classification_settings
+):
     calls: list[tuple[str, dict[str, object]]] = []
 
     class _Response:
@@ -83,20 +85,11 @@ async def test_openai_compatible_batch_classification_uses_one_request(monkeypat
     monkeypatch.setattr(
         classifier_mod,
         "get_settings",
-        lambda: SimpleNamespace(
+        lambda: make_classification_settings(
             resolved_classification_model="qwen3.6-35b-a3b:code",
             openai_base_url="http://192.168.0.4:8080",
             openai_classification_url="http://192.168.0.4:8080",
             classification_timeout_seconds=90.0,
-            classification_max_concurrent=1,
-            classification_batch_size=10,
-            classification_temperature=0.0,
-            classification_openai_max_tokens=64,
-            classification_openai_batch_min_tokens=256,
-            classification_openai_batch_tokens_per_job=48,
-            classification_parse_retry_attempts=0,
-            classification_disable_thinking=False,
-            classification_api_key=None,
         ),
     )
 
@@ -124,24 +117,15 @@ async def test_openai_compatible_batch_classification_uses_one_request(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_batch_classification_falls_back_to_individual_on_bad_json(monkeypatch):
+async def test_batch_classification_falls_back_to_individual_on_bad_json(
+    monkeypatch, make_classification_settings
+):
     monkeypatch.setattr(
         classifier_mod,
         "get_settings",
-        lambda: SimpleNamespace(
-            resolved_classification_model="model",
+        lambda: make_classification_settings(
             openai_base_url="http://localhost:8080",
-            openai_classification_url=None,
             classification_timeout_seconds=90.0,
-            classification_max_concurrent=1,
-            classification_batch_size=10,
-            classification_temperature=0.0,
-            classification_openai_max_tokens=64,
-            classification_openai_batch_min_tokens=256,
-            classification_openai_batch_tokens_per_job=48,
-            classification_parse_retry_attempts=0,
-            classification_disable_thinking=False,
-            classification_api_key=None,
         ),
     )
     classifier = classifier_mod.JobClassifier()
@@ -171,24 +155,15 @@ async def test_batch_classification_falls_back_to_individual_on_bad_json(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_batch_classification_retries_omitted_jobs_individually(monkeypatch):
+async def test_batch_classification_retries_omitted_jobs_individually(
+    monkeypatch, make_classification_settings
+):
     monkeypatch.setattr(
         classifier_mod,
         "get_settings",
-        lambda: SimpleNamespace(
-            resolved_classification_model="model",
+        lambda: make_classification_settings(
             openai_base_url="http://localhost:8080",
-            openai_classification_url=None,
             classification_timeout_seconds=90.0,
-            classification_max_concurrent=1,
-            classification_batch_size=10,
-            classification_temperature=0.0,
-            classification_openai_max_tokens=64,
-            classification_openai_batch_min_tokens=256,
-            classification_openai_batch_tokens_per_job=48,
-            classification_parse_retry_attempts=0,
-            classification_disable_thinking=False,
-            classification_api_key=None,
         ),
     )
     classifier = classifier_mod.JobClassifier()
@@ -390,23 +365,12 @@ async def test_batch_reply_with_a_foreign_id_is_reclassified_job_by_job(monkeypa
 
 
 @pytest.fixture
-def endpoint(monkeypatch, tmp_path):
+def endpoint(monkeypatch, tmp_path, make_classification_settings):
     """Build a classifier over a fake endpoint: ``endpoint(handler)`` gives it, its requests and its sleeps."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    settings = SimpleNamespace(
-        resolved_classification_model="model",
+    settings = make_classification_settings(
         openai_base_url="http://llm.invalid",
-        openai_classification_url=None,
-        classification_timeout_seconds=1.0,
         classification_max_concurrent=4,
-        classification_batch_size=10,
-        classification_temperature=0.0,
-        classification_openai_max_tokens=64,
-        classification_openai_batch_min_tokens=256,
-        classification_openai_batch_tokens_per_job=48,
-        classification_parse_retry_attempts=0,
-        classification_disable_thinking=False,
-        classification_api_key=None,
     )
     monkeypatch.setattr(classifier_mod, "get_settings", lambda: settings)
     sleeps: list[float] = []

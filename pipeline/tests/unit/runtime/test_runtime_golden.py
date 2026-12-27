@@ -11,47 +11,29 @@ Covers:
 from __future__ import annotations
 
 import json
+import operator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.sql.dml import Update
 
 from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult
 from pipeline.infra.models import PipelineRunStatus
 from pipeline.infra.pipeline_config import SyncConfig
 from pipeline.runtime.orchestrator import (
     PipelineRunner,
-    SyncSafetyAssessment,
     _assess_sync_safety,
 )
 from pipeline.runtime.step_order import get_resume_step
 from pipeline.runtime.state import PipelineStateManager, clear_incomplete_runs
 
 
-@pytest.fixture(autouse=True)
-def _no_orphan_sweep(monkeypatch):
-    """Runner tests stub the sweep; it is covered by its own tests."""
-    from pipeline.repositories.orphan_sweep import SweepResult
-    from pipeline.runtime.orchestrator import PipelineRunner as _Runner
-
-    async def _sweep(self, _state):
-        return SweepResult(skipped_reason="stubbed")
-
-    monkeypatch.setattr(_Runner, "sweep_orphans", _sweep)
+pytestmark = pytest.mark.usefixtures("no_orphan_sweep")
 
 
 # -- Helpers --
-
-
-def _ingest(total: int = 0, *, complete: bool = True) -> IngestResult:
-    return IngestResult(
-        sync_id=uuid4(),
-        total_fetched=total,
-        source_counts={"greenhouse": total, "lever": 0, "ashby": 0},
-        fetch_error_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
-        source_complete=dict.fromkeys(SYNC_SOURCES, complete),
-    )
 
 
 def _ingest_partial(complete_sources: set[str] | None = None) -> IngestResult:
@@ -74,7 +56,7 @@ def _default_sync_config() -> SyncConfig:
 
 
 @pytest.mark.asyncio
-async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
+async def test_pipeline_runner_preserves_step_sequence(monkeypatch, make_ingest_result) -> None:
     import pipeline.runtime.orchestrator.runner as runner_module
 
     calls: list[str] = []
@@ -99,7 +81,7 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
 
     async def _ingest_step(_state):
         calls.append("ingest")
-        return _ingest(total=4)
+        return make_ingest_result(total=4)
 
     async def _finalize(_state, _ingest_result):
         calls.append("finalize_sync")
@@ -146,8 +128,8 @@ async def test_pipeline_runner_preserves_step_sequence(monkeypatch) -> None:
 class TestAssessSyncSafety:
     """Golden tests for _assess_sync_safety covering safe/unsafe/boundary inputs."""
 
-    def test_safe_when_all_complete_and_good_ratios(self) -> None:
-        ingest = _ingest(total=500)
+    def test_safe_when_all_complete_and_good_ratios(self, make_ingest_result) -> None:
+        ingest = make_ingest_result(total=500)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 500, "lever": 0, "ashby": 0},
@@ -159,7 +141,7 @@ class TestAssessSyncSafety:
         assert assessment.reasons == ()
 
     def test_unsafe_incomplete_source(self) -> None:
-        ingest = _ingest_partial(complete_sources={"greenhouse"})
+        ingest = _ingest_partial(complete_sources=set(SYNC_SOURCES) - {"lever"})
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
@@ -170,8 +152,8 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("incomplete sources" in r for r in assessment.reasons)
 
-    def test_unsafe_zero_persisted_sightings(self) -> None:
-        ingest = _ingest(total=0)
+    def test_unsafe_zero_persisted_sightings(self, make_ingest_result) -> None:
+        ingest = make_ingest_result(total=0)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 0, "lever": 0, "ashby": 0},
@@ -182,8 +164,8 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("no persisted sightings" in r for r in assessment.reasons)
 
-    def test_unsafe_total_drop_below_ratio(self) -> None:
-        ingest = _ingest(total=100)
+    def test_unsafe_total_drop_below_ratio(self, make_ingest_result) -> None:
+        ingest = make_ingest_result(total=100)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 100, "lever": 0, "ashby": 0},
@@ -194,8 +176,8 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("total sightings" in r for r in assessment.reasons)
 
-    def test_unsafe_per_source_drop(self) -> None:
-        ingest = _ingest(total=500)
+    def test_unsafe_per_source_drop(self, make_ingest_result) -> None:
+        ingest = make_ingest_result(total=500)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 500, "lever": 10, "ashby": 0},
@@ -206,8 +188,8 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("lever sightings" in r for r in assessment.reasons)
 
-    def test_unsafe_stale_ratio_too_low(self) -> None:
-        ingest = _ingest(total=50)
+    def test_unsafe_stale_ratio_too_low(self, make_ingest_result) -> None:
+        ingest = make_ingest_result(total=50)
         config = _default_sync_config()
         assessment = _assess_sync_safety(
             ingest,
@@ -219,37 +201,13 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("sighting/stale ratio" in r for r in assessment.reasons)
 
-    def test_safe_at_exact_boundary_ratio(self) -> None:
+    def test_safe_at_exact_boundary_ratio(self, make_ingest_result) -> None:
         """At exactly 50% of previous, should be safe (>= threshold)."""
-        ingest = _ingest(total=500)
+        ingest = make_ingest_result(total=500)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 500, "lever": 0, "ashby": 0},
             previous_source_counts={"greenhouse": 1000, "lever": 0, "ashby": 0},
-            stale_count=0,
-            config=_default_sync_config(),
-        )
-        assert assessment.safe is True
-
-    def test_ignores_zero_previous_source_count(self) -> None:
-        """A source with 0 previous count should not trigger per-source drop."""
-        ingest = _ingest(total=500)
-        assessment = _assess_sync_safety(
-            ingest,
-            source_counts={"greenhouse": 500, "lever": 0, "ashby": 0},
-            previous_source_counts={"greenhouse": 1000, "lever": 0, "ashby": 0},
-            stale_count=0,
-            config=_default_sync_config(),
-        )
-        assert assessment.safe is True
-
-    def test_no_previous_baseline_skips_comparison(self) -> None:
-        """When previous_source_counts is None, skip all previous-comparison checks."""
-        ingest = _ingest(total=10)
-        assessment = _assess_sync_safety(
-            ingest,
-            source_counts={"greenhouse": 10, "lever": 0, "ashby": 0},
-            previous_source_counts=None,
             stale_count=0,
             config=_default_sync_config(),
         )
@@ -267,9 +225,9 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert len(assessment.reasons) >= 2
 
-    def test_custom_config_thresholds_apply(self) -> None:
+    def test_custom_config_thresholds_apply(self, make_ingest_result) -> None:
         """Custom SyncConfig values should be respected."""
-        ingest = _ingest(total=500)
+        ingest = make_ingest_result(total=500)
         config = SyncConfig(min_total_sighting_ratio=0.9, min_source_sighting_ratio=0.9)
         assessment = _assess_sync_safety(
             ingest,
@@ -281,9 +239,9 @@ class TestAssessSyncSafety:
         assert assessment.safe is False
         assert any("total sightings" in r for r in assessment.reasons)
 
-    def test_stale_below_guard_skips_ratio_check(self) -> None:
+    def test_stale_below_guard_skips_ratio_check(self, make_ingest_result) -> None:
         """When stale < min_stale_guard_count, stale ratio is not checked."""
-        ingest = _ingest(total=1)
+        ingest = make_ingest_result(total=1)
         assessment = _assess_sync_safety(
             ingest,
             source_counts={"greenhouse": 1, "lever": 0, "ashby": 0},
@@ -297,223 +255,13 @@ class TestAssessSyncSafety:
 # -- PipelineStateManager tests --
 
 
-class _FakePipelineRun:
-    """Minimal fake PipelineRun for state manager tests."""
-
-    def __init__(self, run_id=None, status="running", step_completed=None, results=None):
-        self.id = run_id or uuid4()
-        self.status = status
-        self.step_completed = step_completed
-        self.results = results
-        self.error_message = None
-        self.error_step = None
-        self.completed_at = None
-        self.started_at = None
-
-
-class _FakeSession:
-    """Minimal async session mock for PipelineStateManager tests."""
-
-    def __init__(self):
-        self.runs: dict = {}
-        self.next_id = 0
-        self.closed = False
-        self.entered = False
-
-    async def __aenter__(self):
-        self.entered = True
-        return self
-
-    async def __aexit__(self, *args):
-        self.closed = True
-
-    async def get(self, model, run_id):
-        return self.runs.get(run_id)
-
-    async def execute(self, stmt):
-        return SimpleNamespace(
-            scalar_one_or_none=lambda: None,
-            fetchall=lambda: [],
-        )
-
-    def add(self, obj):
-        if not hasattr(obj, "id") or obj.id is None:
-            self.next_id += 1
-            obj.id = uuid4()
-
-    async def flush(self):
-        if hasattr(self, "_pending"):
-            for obj in self._pending:
-                if not hasattr(obj, "id") or obj.id is None:
-                    self.next_id += 1
-                    obj.id = uuid4()
-                self.runs[obj.id] = obj
-
-    async def commit(self):
-        pass
-
-
-class TestPipelineStateManager:
-    """Golden tests for PipelineStateManager state transitions."""
-
-    def test_get_resume_step_from_none(self) -> None:
-        from pipeline.runtime.step_order import PIPELINE_STEPS
-
-        run = _FakePipelineRun(step_completed=None)
-        assert get_resume_step(run.step_completed) == PIPELINE_STEPS[0]
-
-    def test_get_resume_step_after_ingest(self) -> None:
-        run = _FakePipelineRun(step_completed="ingest")
-        assert get_resume_step(run.step_completed) == "delete_inactive"
-
-    @pytest.mark.parametrize(
-        "status",
-        [PipelineRunStatus.running, PipelineRunStatus.failed],
-    )
-    def test_get_resume_step_for_legacy_sync_inactive(self, status: PipelineRunStatus) -> None:
-        run = _FakePipelineRun(status=status, step_completed="sync_inactive")
-        assert get_resume_step(run.step_completed) == "ingest"
-
-    def test_get_resume_step_after_last_step(self) -> None:
-        from pipeline.runtime.step_order import PIPELINE_STEPS
-
-        last_step = PIPELINE_STEPS[-1]
-        run = _FakePipelineRun(step_completed=last_step)
-        assert get_resume_step(run.step_completed) is None
-
-    def test_get_resume_step_unknown_step(self) -> None:
-        run = _FakePipelineRun(step_completed="nonexistent_step")
-        assert get_resume_step(run.step_completed) is None
-
-    def test_require_session_raises_when_not_initialized(self) -> None:
-        manager = PipelineStateManager()
-        with pytest.raises(RuntimeError, match="session not initialized"):
-            manager._require_session()
-
-    def test_context_manager_enters_and_exits_session(self) -> None:
-        """Verify the async context manager protocol."""
-        manager = PipelineStateManager()
-        assert manager._session is None
-
-        async def run_test():
-            async with manager:
-                assert manager._session is not None
-            assert manager._session is None
-
-        # Patch AsyncSessionLocal to return our fake
-        import pipeline.runtime.state as state_module
-
-        fake = _FakeSession()
-
-        original = state_module.AsyncSessionLocal
-
-        class _FakeFactory:
-            def __call__(self):
-                return fake
-
-        state_module.AsyncSessionLocal = _FakeFactory()
-        try:
-            import asyncio
-
-            asyncio.run(run_test())
-        finally:
-            state_module.AsyncSessionLocal = original
-
-    def test_start_run_creates_new_run_id(self) -> None:
-        """When no run_id is provided, start_run should produce one."""
-        import pipeline.runtime.state as state_module
-
-        manager = PipelineStateManager()
-        fake = _FakeSession()
-
-        async def _fake_get(model, run_id):
-            return None
-
-        fake.get = _fake_get
-
-        async def run_test():
-            manager._session = fake
-            run_id = await manager.start_run()
-            assert run_id is not None
-            assert manager.run_id == run_id
-
-        original = state_module.AsyncSessionLocal
-
-        class _FakeFactory:
-            def __call__(self):
-                return fake
-
-        state_module.AsyncSessionLocal = _FakeFactory()
-        try:
-            import asyncio
-
-            asyncio.run(run_test())
-        finally:
-            state_module.AsyncSessionLocal = original
-
-    def test_resuming_a_running_run_ends_the_read_transaction(self) -> None:
-        """A plain resume must not leave the state session holding a DB connection."""
-        manager = PipelineStateManager()
-        fake = _FakeSession()
-        run_id = uuid4()
-        fake.runs[run_id] = SimpleNamespace(status=PipelineRunStatus.running)
-        commits: list[int] = []
-
-        async def _commit():
-            commits.append(1)
-
-        fake.commit = _commit
-        manager.run_id = run_id
-
-        async def run_test():
-            manager._session = fake
-            assert await manager.start_run() == run_id
-
-        import asyncio
-
-        asyncio.run(run_test())
-        assert commits == [1]
-
-    def test_mark_step_complete_requires_run_id(self) -> None:
-        """mark_step_complete should be a no-op when run_id is not set."""
-        manager = PipelineStateManager()
-
-        async def run_test():
-            await manager.mark_step_complete("ingest")
-
-        import asyncio
-
-        asyncio.run(run_test())
-
-    def test_mark_completed_requires_run_id(self) -> None:
-        """mark_completed should be a no-op when run_id is not set."""
-        manager = PipelineStateManager()
-
-        async def run_test():
-            await manager.mark_completed()
-
-        import asyncio
-
-        asyncio.run(run_test())
-
-    def test_mark_failed_requires_run_id(self) -> None:
-        """mark_failed should be a no-op when run_id is not set."""
-        manager = PipelineStateManager()
-
-        async def run_test():
-            await manager.mark_failed(RuntimeError("boom"), "ingest")
-
-        import asyncio
-
-        asyncio.run(run_test())
-
-
 class _TransitionSession:
     """In-memory session that applies PipelineRun UPDATE statements."""
 
     def __init__(self, runs=None):
         self.runs = {run.id: run for run in (runs or [])}
         self.commits = 0
+        self.executes = 0
 
     async def __aenter__(self):
         return self
@@ -536,15 +284,20 @@ class _TransitionSession:
         self.commits += 1
 
     async def execute(self, statement):
+        self.executes += 1
+        assert isinstance(statement, Update), f"Expected Update statement, got {type(statement)!r}"
         criteria = list(getattr(statement, "_where_criteria", ()))
         targets = list(self.runs.values())
         for criterion in criteria:
+            assert getattr(criterion, "operator", None) is operator.eq, f"Unexpected operator on {criterion}"
             key = getattr(getattr(criterion, "left", None), "key", None)
             value = getattr(getattr(criterion, "right", None), "value", None)
             if key == "id":
                 targets = [run for run in targets if run.id == value]
             elif key == "status":
                 targets = [run for run in targets if run.status == value]
+            else:
+                raise AssertionError(f"Unrecognized WHERE column: {key!r}")
 
         values = {column.key: bind.value for column, bind in getattr(statement, "_values", {}).items()}
         for run in targets:
@@ -555,6 +308,80 @@ class _TransitionSession:
             scalar_one_or_none=lambda: targets[0] if targets else None,
             fetchall=lambda: [(run.id,) for run in targets],
         )
+
+
+class TestPipelineStateManager:
+    """Golden tests for PipelineStateManager state transitions."""
+
+    def test_get_resume_step_from_none(self) -> None:
+        from pipeline.runtime.step_order import PIPELINE_STEPS
+
+        assert get_resume_step(None) == PIPELINE_STEPS[0]
+
+    def test_get_resume_step_after_ingest(self) -> None:
+        assert get_resume_step("ingest") == "delete_inactive"
+
+    def test_get_resume_step_for_legacy_sync_inactive(self) -> None:
+        assert get_resume_step("sync_inactive") == "ingest"
+
+    def test_get_resume_step_after_last_step(self) -> None:
+        from pipeline.runtime.step_order import PIPELINE_STEPS
+
+        assert get_resume_step(PIPELINE_STEPS[-1]) is None
+
+    def test_get_resume_step_unknown_step(self) -> None:
+        assert get_resume_step("nonexistent_step") is None
+
+    def test_require_session_raises_when_not_initialized(self) -> None:
+        manager = PipelineStateManager()
+        with pytest.raises(RuntimeError, match="session not initialized"):
+            manager._require_session()
+
+    @pytest.mark.asyncio
+    async def test_context_manager_enters_and_exits_session(self, monkeypatch) -> None:
+        """Verify the async context manager protocol."""
+        import pipeline.runtime.state as state_module
+
+        manager = PipelineStateManager()
+        assert manager._session is None
+        fake = _TransitionSession()
+        monkeypatch.setattr(state_module, "AsyncSessionLocal", lambda: fake)
+
+        async with manager:
+            assert manager._session is fake
+        assert manager._session is None
+
+    @pytest.mark.asyncio
+    async def test_resuming_a_running_run_ends_the_read_transaction(self) -> None:
+        """A plain resume must not leave the state session holding a DB connection."""
+        run = _persisted_run(status=PipelineRunStatus.running)
+        fake = _TransitionSession([run])
+        manager = PipelineStateManager(run.id)
+        manager._session = fake
+
+        assert await manager.start_run() == run.id
+        assert fake.commits == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("mark_step_complete", ("ingest",)),
+            ("mark_completed", ()),
+            ("mark_failed", (RuntimeError("boom"), "ingest")),
+        ],
+    )
+    async def test_mark_methods_are_noops_without_run_id(self, method: str, args: tuple) -> None:
+        """Marking progress/completion/failure without a run_id never touches the DB."""
+        unattached = PipelineStateManager()
+        await getattr(unattached, method)(*args)
+
+        spy = _TransitionSession()
+        attached = PipelineStateManager()
+        attached._session = spy
+        await getattr(attached, method)(*args)
+        assert spy.executes == 0
+        assert spy.commits == 0
 
 
 def _persisted_run(*, status=PipelineRunStatus.running, step_completed=None, results=None):

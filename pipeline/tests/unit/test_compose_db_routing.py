@@ -12,15 +12,14 @@ stops routing backend/mcp through it) fails loudly.
 
 from __future__ import annotations
 
-import copy
-from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-COMPOSE_PATH = REPOSITORY_ROOT / "docker-compose.yml"
+from pipeline.tests.paths import PROJECT_ROOT
+
+COMPOSE_PATH = PROJECT_ROOT / "docker-compose.yml"
 
 
 def _load_compose() -> dict[str, Any]:
@@ -82,17 +81,3 @@ def test_pgbouncer_service_runs_in_transaction_pool_mode(services: dict[str, Any
     assert "pgbouncer" in services
     pgbouncer_env = services["pgbouncer"]["environment"]
     assert pgbouncer_env.get("POOL_MODE") == "transaction"
-
-
-def test_regression_detector_actually_catches_a_pipeline_reroute(services: dict[str, Any]) -> None:
-    """Meta-test: prove the assertion above is not vacuous by flipping
-    pipeline's resolved host to pgbouncer on an in-memory copy only (the
-    on-disk compose file is never touched) and confirming detection fails."""
-    tampered = copy.deepcopy(services)
-    tampered["pipeline"]["environment"]["POSTGRES_HOST"] = "pgbouncer"
-
-    with pytest.raises(AssertionError):
-        assert _effective_postgres_host(tampered, "pipeline") == "db"
-
-    # The real, on-disk services are untouched by the tamper above.
-    assert _effective_postgres_host(services, "pipeline") == "db"

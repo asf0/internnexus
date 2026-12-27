@@ -7,13 +7,6 @@ batch with CharacterNotInRepertoireError.
 
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
-from pathlib import Path
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from pipeline.domain import JobSchema
 from pipeline.repositories.job_upsert import build_job_rows
 from internnexus_core.text import clean_job_description

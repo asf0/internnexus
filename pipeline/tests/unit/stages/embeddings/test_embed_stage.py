@@ -439,3 +439,87 @@ def test_batch_embedder_logs_skipped_entries_directly_via_skipped_logger(monkeyp
     assert len(skipped) == 1
     assert len(logged) == 1
     assert logged[0][0]["reason"] == "too_short"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_count", "batch_result", "retry_queue_size", "retry_result", "expected"),
+    [
+        (0, (0, 0, 0), 0, (0, 0, 0), (0, 0, 0, 0)),
+        (2, (1, 0, 1), 0, (0, 0, 0), (1, 0, 1, 0)),
+        (2, (1, 0, 0), 1, (1, 0, 0), (2, 0, 0, 1)),
+        (2, (1, 1, 0), 0, (0, 0, 0), (1, 1, 0, 0)),
+    ],
+    ids=["empty_queue", "skipped_jobs_counted", "retryable_then_success", "permanent_failure"],
+)
+async def test_run_embedding_pipeline_aggregates_batch_and_retry_counts(
+    initial_count, batch_result, retry_queue_size, retry_result, expected, monkeypatch
+):
+    retry_queue = [(uuid.uuid4(), "embedding_error", "temporary", 0) for _ in range(retry_queue_size)]
+    observed: dict[str, int] = {"retried": 0, "parallelism": 0}
+    remaining = iter([initial_count, 0])
+
+    async def get_remaining(_db):
+        return next(remaining, 0)
+
+    async def process_batches(_db, semaphore, _embedder, _batch_size, _parallel_batches, pending_estimate=None):
+        observed["pending_estimate"] = pending_estimate or 0
+        observed["parallelism"] = semaphore._value
+        return (*batch_result, list(retry_queue), False)
+
+    async def process_retries(*_args, **_kwargs):
+        observed["retried"] = retry_queue_size
+        return (*retry_result, [])
+
+    async def log_final_stats(_db, success, errors, skipped):
+        observed["final_skipped"] = skipped
+
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", get_remaining)
+    monkeypatch.setattr(embed_stage, "_process_batches", process_batches)
+    monkeypatch.setattr(embed_stage, "_process_retry_queue", process_retries)
+    monkeypatch.setattr(embed_stage, "_log_final_stats", log_final_stats)
+
+    success, errors = await embed_stage._run_embedding_pipeline(object(), object(), batch_size=3, parallel_batches=2)
+
+    exp_success, exp_errors, exp_skipped, exp_retried = expected
+    assert (success, errors, observed.get("final_skipped", 0), observed["retried"]) == (
+        exp_success,
+        exp_errors,
+        exp_skipped,
+        exp_retried,
+    )
+    if initial_count:
+        assert observed["parallelism"] == 2
+        assert observed["pending_estimate"] == initial_count
+
+
+@pytest.mark.asyncio
+async def test_exhausted_retry_is_counted_once_by_pipeline(monkeypatch) -> None:
+    job_id = uuid.uuid4()
+    remaining = [(job_id, "embedding_error", "unavailable", 2)]
+    final_log_calls: list[list[tuple]] = []
+
+    async def process_retries(*_args, **_kwargs):
+        return 0, 0, 0, remaining
+
+    async def log_exhausted(queue, _db):
+        final_log_calls.append(queue)
+        return len(queue)
+
+    monkeypatch.setattr(embed_stage, "_process_retry_queue", process_retries)
+    monkeypatch.setattr(embed_stage, "_log_exhausted_retries", log_exhausted)
+
+    result = await embed_stage._handle_retries(
+        remaining,
+        embedder=object(),
+        db=object(),
+        semaphore=asyncio.Semaphore(1),
+        batch_size=1,
+        parallel_batches=1,
+        total_success=0,
+        total_errors=0,
+        total_skipped=0,
+    )
+
+    assert result == (0, 1, 0)
+    assert final_log_calls == [remaining]

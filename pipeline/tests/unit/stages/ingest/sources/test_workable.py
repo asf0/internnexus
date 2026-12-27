@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from pipeline.stages.ingest.sources.workable import WorkableClient
 
 DESC = "<p>A sufficiently long internship description.</p>"
@@ -101,7 +103,7 @@ def test_workable_dates_are_utc(fake_http) -> None:
     fake_http(lambda url, params: (200, {"name": "Acme", "jobs": [_job()]}))
     with WorkableClient() as client:
         [job] = client.fetch_jobs("acme")
-    assert job.posted_at is not None and job.posted_at.utcoffset() is not None
+    assert job.posted_at is not None and job.posted_at.utcoffset() == timedelta(0)
 
 
 def test_workable_intern_title_wins_over_the_employment_type(fake_http) -> None:

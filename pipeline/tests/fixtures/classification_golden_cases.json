@@ -96,30 +96,6 @@
         [null, "no_mappable_token"],
         [null, "no_mappable_token"]
       ]
-    },
-    {
-      "name": "empty_descriptions",
-      "jobs": [
-        ["Software Engineer", ""],
-        ["Finance Analyst", ""]
-      ],
-      "batch_size": 5,
-      "expected": [
-        ["software_engineering", "ok"],
-        ["finance", "ok"]
-      ]
-    },
-    {
-      "name": "long_descriptions",
-      "jobs": [
-        ["Software Engineer", "__LONG__"],
-        ["Data Scientist", "__LONG__"]
-      ],
-      "batch_size": 5,
-      "expected": [
-        ["software_engineering", "ok"],
-        ["data_science", "ok"]
-      ]
     }
   ],
   "mapping_cases": [

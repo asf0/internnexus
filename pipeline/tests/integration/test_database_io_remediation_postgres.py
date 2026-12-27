@@ -7,13 +7,11 @@ run this suite. The tests use an outer transaction and leave no committed rows.
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.job_identity import fingerprint_for
@@ -35,37 +33,18 @@ from pipeline.runtime.orchestrator import PipelineRunner
 from pipeline.runtime.state import PipelineStateManager
 
 
-TEST_DATABASE_URL = os.getenv("PIPELINE_TEST_DATABASE_URL")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(
-        not TEST_DATABASE_URL,
-        reason="PIPELINE_TEST_DATABASE_URL is not configured",
-    ),
-]
-
-
 @pytest.fixture
-async def postgres_session():
-    assert TEST_DATABASE_URL is not None
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.connect() as connection:
-        migrated = await connection.scalar(text("SELECT to_regclass('public.pipeline_job_sightings') IS NOT NULL"))
-        await connection.rollback()
-        if not migrated:
-            await engine.dispose()
-            pytest.skip("test database has not been upgraded to the sightings migration")
-
-        transaction = await connection.begin()
-        factory = async_sessionmaker(
-            bind=connection,
-            expire_on_commit=False,
-            join_transaction_mode="create_savepoint",
-        )
-        async with factory() as session:
-            yield session
-        await transaction.rollback()
-    await engine.dispose()
+async def postgres_session(open_pg_session):
+    async with open_pg_session(
+        require_table="public.pipeline_job_sightings",
+        skip_reason="test database has not been upgraded to the sightings migration",
+        isolate_sql=(
+            "DELETE FROM pipeline_job_sightings",
+            "DELETE FROM pipeline_runs",
+            "UPDATE jobs SET is_active = false WHERE is_active",
+        ),
+    ) as session:
+        yield session
 
 
 def _job(
@@ -620,28 +599,9 @@ async def test_prune_expired_pipeline_runs_respects_status_age_and_references(
     assert referenced in remaining
 
 
-class _BorrowedSession:
-    """Expose one transaction-bound session without allowing helpers to close it."""
-
-    def __init__(self, session):
-        self._session = session
-
-    async def __aenter__(self):
-        return self._session
-
-    async def __aexit__(self, _exc_type, _exc, _tb):
-        return None
-
-    async def close(self):
-        return None
-
-    def __getattr__(self, name):
-        return getattr(self._session, name)
-
-
-def _use_borrowed_session(monkeypatch, session) -> None:
+def _use_borrowed_session(monkeypatch, session, borrowed_session) -> None:
     def factory():
-        return _BorrowedSession(session)
+        return borrowed_session(session)
 
     # Patch every module that opens a session on the finalize_sync path so the
     # code under test borrows the fixture's outer-transaction session instead
@@ -657,6 +617,7 @@ def _use_borrowed_session(monkeypatch, session) -> None:
 @pytest.mark.asyncio
 async def test_incomplete_source_run_performs_no_stale_mutation(
     postgres_session,
+    borrowed_session,
     monkeypatch,
 ) -> None:
     sync_id = uuid4()
@@ -678,7 +639,7 @@ async def test_incomplete_source_run_performs_no_stale_mutation(
         source_complete={**dict.fromkeys(SYNC_SOURCES, True), "lever": False},
         jobs_changed=1,
     )
-    _use_borrowed_session(monkeypatch, postgres_session)
+    _use_borrowed_session(monkeypatch, postgres_session, borrowed_session)
 
     marked = await PipelineRunner().finalize_sync(None, ingest)
     stale_active = await postgres_session.scalar(
@@ -693,6 +654,7 @@ async def test_incomplete_source_run_performs_no_stale_mutation(
 @pytest.mark.asyncio
 async def test_failed_post_ingest_run_resumes_with_same_sightings(
     postgres_session,
+    borrowed_session,
     monkeypatch,
 ) -> None:
     sync_id = uuid4()
@@ -733,7 +695,7 @@ async def test_failed_post_ingest_run_resumes_with_same_sightings(
         {"sync_id": sync_id},
     )
     resumed = IngestResult.from_metadata(json.loads(persisted_results))
-    _use_borrowed_session(monkeypatch, postgres_session)
+    _use_borrowed_session(monkeypatch, postgres_session, borrowed_session)
 
     assert resumed_id == sync_id
     assert resumed == ingest

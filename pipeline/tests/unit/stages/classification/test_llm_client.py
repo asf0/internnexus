@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json as json_module
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,21 +11,12 @@ from pydantic import SecretStr
 from pipeline.stages.classification.llm_client import ClassificationAuthError, ClassificationClient
 
 
-def _settings() -> SimpleNamespace:
-    return SimpleNamespace(
+@pytest.fixture
+def _settings(make_classification_settings):
+    return lambda **overrides: make_classification_settings(
         resolved_classification_model="test-model",
-        openai_classification_url=None,
         openai_base_url="http://provider",
-        classification_timeout_seconds=1,
-        classification_max_concurrent=1,
-        classification_batch_size=10,
-        classification_temperature=0.0,
-        classification_openai_max_tokens=64,
-        classification_openai_batch_min_tokens=256,
-        classification_openai_batch_tokens_per_job=48,
-        classification_parse_retry_attempts=0,
-        classification_disable_thinking=False,
-        classification_api_key=None,
+        **overrides,
     )
 
 
@@ -75,6 +65,7 @@ async def test_provider_strategy_single_and_batch_paths(
     batch: bool,
     response_payload: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    _settings,
 ) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -110,6 +101,7 @@ async def test_provider_strategy_single_and_batch_paths(
 @pytest.mark.asyncio
 async def test_openai_request_parameters_come_from_settings(
     monkeypatch: pytest.MonkeyPatch,
+    _settings,
 ) -> None:
     settings = _settings()
     settings.classification_temperature = 0.25
@@ -165,6 +157,7 @@ async def test_openai_request_parameters_come_from_settings(
 @pytest.mark.asyncio
 async def test_single_job_retries_on_unparseable_response_then_succeeds(
     monkeypatch: pytest.MonkeyPatch,
+    _settings,
 ) -> None:
     settings = _settings()
     settings.classification_parse_retry_attempts = 2
@@ -193,6 +186,7 @@ async def test_single_job_retries_on_unparseable_response_then_succeeds(
 @pytest.mark.asyncio
 async def test_single_job_gives_up_after_exhausting_parse_retries(
     monkeypatch: pytest.MonkeyPatch,
+    _settings,
 ) -> None:
     settings = _settings()
     settings.classification_parse_retry_attempts = 1
@@ -222,6 +216,7 @@ async def test_single_job_gives_up_after_exhausting_parse_retries(
 async def test_disable_thinking_controls_chat_template_kwargs(
     disable_thinking: bool,
     monkeypatch: pytest.MonkeyPatch,
+    _settings,
 ) -> None:
     settings = _settings()
     settings.classification_disable_thinking = disable_thinking
@@ -254,7 +249,7 @@ async def test_disable_thinking_controls_chat_template_kwargs(
 
 
 @pytest.mark.asyncio
-async def test_api_key_is_sent_as_bearer_token() -> None:
+async def test_api_key_is_sent_as_bearer_token(_settings) -> None:
     settings = _settings()
     settings.classification_api_key = SecretStr("s3cret")
     client = ClassificationClient(settings=settings)
@@ -265,7 +260,7 @@ async def test_api_key_is_sent_as_bearer_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_api_key_sends_no_authorization_header() -> None:
+async def test_no_api_key_sends_no_authorization_header(_settings) -> None:
     client = ClassificationClient(settings=_settings())
     try:
         assert "Authorization" not in client._get_client().headers
@@ -274,7 +269,7 @@ async def test_no_api_key_sends_no_authorization_header() -> None:
 
 
 @pytest.mark.asyncio
-async def test_blank_api_key_sends_no_authorization_header() -> None:
+async def test_blank_api_key_sends_no_authorization_header(_settings) -> None:
     settings = _settings()
     settings.classification_api_key = SecretStr("  ")
     client = ClassificationClient(settings=settings)
@@ -285,7 +280,7 @@ async def test_blank_api_key_sends_no_authorization_header() -> None:
 
 
 @pytest.mark.asyncio
-async def test_api_key_whitespace_is_stripped_from_header() -> None:
+async def test_api_key_whitespace_is_stripped_from_header(_settings) -> None:
     settings = _settings()
     settings.classification_api_key = SecretStr("s3cret\r\n")
     client = ClassificationClient(settings=settings)
@@ -296,7 +291,7 @@ async def test_api_key_whitespace_is_stripped_from_header() -> None:
 
 
 @pytest.mark.asyncio
-async def test_api_key_survives_client_recreation_after_close() -> None:
+async def test_api_key_survives_client_recreation_after_close(_settings) -> None:
     settings = _settings()
     settings.classification_api_key = SecretStr("s3cret")
     client = ClassificationClient(settings=settings)
@@ -320,6 +315,7 @@ async def test_api_key_survives_client_recreation_after_close() -> None:
 )
 def test_malformed_api_key_rejected_at_construction_without_leaking_secret(
     bad_key: str,
+    _settings,
 ) -> None:
     settings = _settings()
     settings.classification_api_key = SecretStr(bad_key)
