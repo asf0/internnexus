@@ -302,15 +302,39 @@ class MatchCacheService:
         min_score: float,
         session_id: str,
         ttl: int = 1800,
+        *,
+        fallback: bool = False,
     ) -> bool:
-        """Store mapping from resume hash to a match session ID."""
+        """Store mapping from resume hash to a match session ID and fallback flag."""
         redis = self._get_cache()
         key = self._make_resume_hash_key(user_id, resume_hash, min_score)
         try:
-            return await redis.set(key, session_id, ttl=ttl)
+            return await redis.set(key, {"session_id": session_id, "fallback": fallback}, ttl=ttl)
         except (RuntimeError, TypeError, ValueError) as e:
             logger.warning(f"Failed to cache resume hash mapping for user {user_id} session {session_id}: {e}")
             return False
+
+    async def get_cached_session_info_for_resume(
+        self,
+        user_id: UUID,
+        resume_hash: str,
+        min_score: float,
+    ) -> tuple[str, bool] | None:
+        """Resolve a previous (session_id, used_fallback) pair for the same user+resume hash."""
+        redis = self._get_cache()
+        key = self._make_resume_hash_key(user_id, resume_hash, min_score)
+        try:
+            cached = await redis.get(key)
+            if isinstance(cached, str) and cached.strip():
+                return (cached, False)
+            if isinstance(cached, dict):
+                session_id = cached.get("session_id")
+                if isinstance(session_id, str) and session_id.strip():
+                    return (session_id, bool(cached.get("fallback", False)))
+            return None
+        except (RuntimeError, TypeError, ValueError) as e:
+            logger.warning(f"Failed to read resume hash mapping for user {user_id}, hash {resume_hash[:12]}: {e}")
+            return None
 
     async def get_cached_session_for_resume(
         self,
@@ -319,16 +343,8 @@ class MatchCacheService:
         min_score: float,
     ) -> str | None:
         """Resolve a previous match session ID for the same user+resume hash."""
-        redis = self._get_cache()
-        key = self._make_resume_hash_key(user_id, resume_hash, min_score)
-        try:
-            cached = await redis.get(key)
-            if isinstance(cached, str) and cached.strip():
-                return cached
-            return None
-        except (RuntimeError, TypeError, ValueError) as e:
-            logger.warning(f"Failed to read resume hash mapping for user {user_id}, hash {resume_hash[:12]}: {e}")
-            return None
+        info = await self.get_cached_session_info_for_resume(user_id, resume_hash, min_score)
+        return info[0] if info is not None else None
 
 
 def get_match_cache_service() -> MatchCacheService:

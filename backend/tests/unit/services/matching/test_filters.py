@@ -82,3 +82,16 @@ def test_free_text_locations_beyond_the_limit_are_ignored_as_in_the_listing() ->
     kept = filter_matches(matches, location="|".join(places))
 
     assert [match.location for match in kept] == places[:10]
+
+
+def test_unrecognized_posted_within_applies_default_recency_window() -> None:
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    recent = _match(title="Recent", posted_at=now - timedelta(days=5))
+    stale = _match(title="Stale", posted_at=now - timedelta(days=200))
+
+    for value in ("week", "invalid", "   ", None):
+        assert filter_matches([recent, stale], posted_within=value) == [recent]
+
+    assert filter_matches([recent, stale], posted_within="all") == [recent, stale]

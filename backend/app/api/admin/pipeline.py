@@ -48,7 +48,7 @@ async def get_pipeline_stats(
     Returns:
         Dictionary with pipeline statistics
     """
-    # Per-status counts in one round-trip.
+    # Per-status counts and most recent non-null completion timestamps in one round-trip.
     counts_stmt = select(
         func.count(PipelineRun.id).label("total_runs"),
         func.count(PipelineRun.id)
@@ -60,34 +60,22 @@ async def get_pipeline_stats(
         func.count(PipelineRun.id)
         .filter(PipelineRun.status == PipelineRunStatus.running)
         .label("running"),
+        func.max(PipelineRun.completed_at)
+        .filter(PipelineRun.status == PipelineRunStatus.completed)
+        .label("last_success"),
+        func.max(PipelineRun.completed_at)
+        .filter(PipelineRun.status == PipelineRunStatus.failed)
+        .label("last_failure"),
     ).select_from(PipelineRun)
     counts = (await db.execute(counts_stmt)).one()
-
-    # Last success
-    last_success_result = await db.execute(
-        select(PipelineRun.completed_at)
-        .where(PipelineRun.status == PipelineRunStatus.completed)
-        .order_by(PipelineRun.completed_at.desc())
-        .limit(1)
-    )
-    last_success = last_success_result.scalar_one_or_none()
-
-    # Last failure
-    last_failure_result = await db.execute(
-        select(PipelineRun.completed_at)
-        .where(PipelineRun.status == PipelineRunStatus.failed)
-        .order_by(PipelineRun.completed_at.desc())
-        .limit(1)
-    )
-    last_failure = last_failure_result.scalar_one_or_none()
 
     return {
         "total_runs": counts.total_runs,
         "completed": counts.completed,
         "failed": counts.failed,
         "running": counts.running,
-        "last_success": last_success,
-        "last_failure": last_failure,
+        "last_success": counts.last_success,
+        "last_failure": counts.last_failure,
     }
 
 

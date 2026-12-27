@@ -36,7 +36,7 @@ def create_access_token(
 
     if expires_at is not None:
         expire = expires_at
-    elif expires_delta:
+    elif expires_delta is not None:
         expire = now + expires_delta
     else:
         expire = now + timedelta(hours=settings.jwt_expiration_hours)

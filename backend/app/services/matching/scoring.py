@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -74,14 +75,17 @@ def clamp_01(value: float | None) -> float:
 def tokenize(text: str, limit: int = 300) -> set[str]:
     if not text:
         return set()
-    tokens = {
-        token.lower()
-        for token in _TOKEN_RE.findall(text)
-        if token and token.lower() not in _STOPWORDS and len(token) > 2
-    }
-    if len(tokens) <= limit:
-        return tokens
-    return set(sorted(tokens)[:limit])
+    counts: Counter[str] = Counter()
+    for token in _TOKEN_RE.findall(text):
+        lowered = token.lower()
+        if lowered not in _STOPWORDS and len(lowered) > 2:
+            counts[lowered] += 1
+    if len(counts) <= limit:
+        return set(counts)
+    # Rank by frequency descending, breaking ties by first-appearance order
+    # so late-alphabet skills (e.g. python, react, rust, sql, typescript) are
+    # not systematically truncated.
+    return set(sorted(counts, key=counts.__getitem__, reverse=True)[:limit])
 
 
 def extract_resume_signals(resume_text: str) -> ResumeSignals:

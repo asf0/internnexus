@@ -324,6 +324,11 @@ def _error_category(exc: Exception) -> str:
         return "rate_limit_error"
     if isinstance(exc, MaintenanceModeError):
         return "maintenance"
+    if isinstance(exc, HTTPException):
+        if exc.status_code == 429:
+            return "rate_limit_error"
+        if exc.status_code == 503:
+            return "service_unavailable"
     if isinstance(exc, SQLAlchemyError):
         return "database_error"
     return "internal_error"

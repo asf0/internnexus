@@ -12,7 +12,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy import select
-from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.matching import MatchFacetsResponse, MatchResponse
@@ -37,10 +36,7 @@ from app.infra.commit import commit_or_500
 from app.services.users.resume import (
     decrypt_resume_text,
     ResumeProcessingError,
-    RESUME_SCHEMA_ERROR_DETAIL,
     extract_resume_text,
-    is_resume_schema_error,
-    map_resume_schema_commit_error,
     normalize_resume_text,
     read_resume_upload,
     resume_processing_slot,
@@ -180,12 +176,7 @@ async def match_resume(
 
 
 async def _load_profile_resume(db: AsyncSession, user_id: UUID) -> UserResume:
-    try:
-        resume_result = await db.execute(select(UserResume).where(UserResume.user_id == user_id))
-    except ProgrammingError as exc:
-        if is_resume_schema_error(exc):
-            raise HTTPException(status_code=503, detail=RESUME_SCHEMA_ERROR_DETAIL) from exc
-        raise
+    resume_result = await db.execute(select(UserResume).where(UserResume.user_id == user_id))
     user_resume = resume_result.scalar_one_or_none()
     if user_resume is None:
         raise HTTPException(status_code=400, detail="No profile resume found. Upload one in your profile first.")
@@ -211,7 +202,6 @@ async def _record_resume_failure(db: AsyncSession, user_resume: UserResume, oper
         db,
         operation=operation,
         detail="Failed to update resume status",
-        error_mapper=map_resume_schema_commit_error,
     )
 
 

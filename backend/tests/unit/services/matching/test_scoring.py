@@ -168,3 +168,23 @@ def test_on_site_preference_recognises_the_stored_spelling() -> None:
 
     assert work_mode_score("on_site", signals) == 1.0
     assert work_mode_score("remote", signals) < work_mode_score("hybrid", signals) < 1.0
+
+
+def test_tokenize_preserves_late_alphabet_skills_when_truncating() -> None:
+    from app.services.matching.scoring import tokenize
+
+    filler = " ".join(f"aaatoken{i:03d}" for i in range(310))
+    skills = {"python", "react", "rust", "sql", "typescript"}
+
+    # Early-appearing late-alphabet skills must not be dropped by alphabetical sorting.
+    early_tokens = tokenize("python react rust sql typescript " + filler, limit=300)
+    assert skills <= early_tokens
+    assert len(early_tokens) == 300
+
+    # Repeated late-alphabet skills at the end also survive via frequency ranking.
+    repeated_tokens = tokenize(
+        filler + " python python react react rust rust sql sql typescript typescript",
+        limit=300,
+    )
+    assert skills <= repeated_tokens
+    assert len(repeated_tokens) == 300

@@ -78,6 +78,8 @@ class UploadSizeLimitMiddleware:
         try:
             await self.app(scope, limited_receive, tracking_send)
         except _BodyTooLarge:
+            if swallow:
+                return
             if response_started:
                 raise
             await self._reject(scope, receive, send)

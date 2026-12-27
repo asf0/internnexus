@@ -26,7 +26,7 @@ def _cached_match(index: int) -> dict[str, object]:
 @pytest.mark.asyncio
 async def test_cached_first_page_preserves_page_and_full_total() -> None:
     cache = AsyncMock()
-    cache.get_cached_session_for_resume.return_value = "session-1"
+    cache.get_cached_session_info_for_resume.return_value = ("session-1", False)
     cache.validate_match_session.return_value = True
     cache.get_paginated_matches.return_value = ([_cached_match(index) for index in range(20)], 45)
 
@@ -42,7 +42,45 @@ async def test_cached_first_page_preserves_page_and_full_total() -> None:
     assert len(response.matches) == 20
     assert response.total == 45
     assert response.total_pages == 3
+    assert response.fallback is False
     assert "description_text" not in response.matches[0].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_cached_first_page_preserves_fallback_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.infra.cache.cache_service import InMemoryCacheService
+    from app.schemas.matching import MatchResult
+    from app.services.matching import ranking
+    from app.services.matching.cache import MatchCacheService
+
+    cache = MatchCacheService(InMemoryCacheService())
+    match = MatchResult.model_validate(_cached_match(1))
+    monkeypatch.setattr(ranking, "rank_matches", AsyncMock(return_value=([match], True)))
+
+    user_id = uuid4()
+    initial = await ranking.build_match_response(
+        db=AsyncMock(),
+        cache_service=cache,
+        user_id=user_id,
+        cache_hash="resume-hash",
+        min_score=0.9,
+        page_size=20,
+        resume_text="Python",
+        resume_embedding=[0.1] * 4,
+    )
+    assert initial.fallback is True
+    assert initial.reused_from_cache is False
+
+    cached = await return_cached_first_page(
+        cache_service=cache,
+        user_id=user_id,
+        cache_hash="resume-hash",
+        min_score=0.9,
+        page_size=20,
+    )
+    assert cached is not None
+    assert cached.reused_from_cache is True
+    assert cached.fallback is True
 
 
 def _row(score: float, *, days_old: int | None):

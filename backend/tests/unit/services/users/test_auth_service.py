@@ -203,3 +203,47 @@ class TestAuthService:
         assert exc_info.value.detail["code"] == "account_deactivated"
         mock_session.add.assert_not_called()
         mock_session.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_oauth_integrity_error_rejects_when_provider_not_linked_to_user(
+        self, auth_service, mock_session, mock_user_repo, mock_account_repo
+    ):
+        from fastapi import HTTPException
+        from sqlalchemy.exc import IntegrityError
+
+        victim = self._user(email="victim@example.com")
+        mock_user_repo.get_by_email_ci.return_value = victim
+        mock_account_repo.get_oauth_providers.return_value = []
+        mock_account_repo.get_by_provider.return_value = None
+        mock_account_repo.create_oauth_account.side_effect = IntegrityError("stmt", {}, Exception("dup"))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub-other", email="victim@example.com"
+            )
+
+        assert exc_info.value.status_code == 409
+        assert mock_account_repo.get_by_provider.await_count == 2
+        mock_session.add.assert_not_called()
+        mock_session.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_oauth_integrity_error_succeeds_when_same_user_already_linked(
+        self, auth_service, mock_user_repo, mock_account_repo
+    ):
+        from sqlalchemy.exc import IntegrityError
+
+        user = self._user(email="ok@example.com")
+        mock_user_repo.get_by_email_ci.return_value = user
+        mock_account_repo.get_oauth_providers.return_value = []
+        mock_account_repo.get_by_provider.side_effect = [None, MagicMock(user_id=user.id)]
+        mock_account_repo.create_oauth_account.side_effect = IntegrityError("stmt", {}, Exception("dup"))
+
+        with patch("app.services.users.auth_service.create_access_token", return_value="tok"):
+            result_user, token = await auth_service.handle_oauth_callback(
+                provider="google", provider_account_id="sub1", email="ok@example.com"
+            )
+
+        assert result_user is user
+        assert token == "tok"
+        assert mock_account_repo.get_by_provider.await_count == 2

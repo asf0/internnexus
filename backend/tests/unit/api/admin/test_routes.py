@@ -81,3 +81,42 @@ async def test_trigger_pipeline_rejects_removed_sync_inactive_before_queueing() 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == f"Invalid step. Must be one of: {sorted(VALID_PIPELINE_STEPS)}"
     assert db.added is False
+
+
+@pytest.mark.asyncio
+async def test_pipeline_stats_uses_max_completed_at_in_single_query() -> None:
+    """`last_success`/`last_failure` must not use DESC without NULLS LAST."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.api.admin.pipeline import get_pipeline_stats
+
+    statements: list[str] = []
+    ts = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    class _FakeDb:
+        async def execute(self, stmt: object) -> object:
+            statements.append(str(stmt.compile(dialect=postgresql.dialect())))  # type: ignore[attr-defined]
+            return SimpleNamespace(
+                one=lambda: SimpleNamespace(
+                    total_runs=3,
+                    completed=2,
+                    failed=1,
+                    running=0,
+                    last_success=ts,
+                    last_failure=None,
+                )
+            )
+
+    result = await inspect.unwrap(get_pipeline_stats)(
+        request=cast(Request, object()),
+        admin=cast(Admin, SimpleNamespace(user_id=uuid4())),
+        db=cast(AsyncSession, _FakeDb()),
+    )
+
+    assert len(statements) == 1
+    assert "max(pipeline_runs.completed_at) FILTER" in statements[0]
+    assert "ORDER BY" not in statements[0]
+    assert result["last_success"] == ts
+    assert result["last_failure"] is None

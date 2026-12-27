@@ -13,7 +13,6 @@ from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastapi import HTTPException, UploadFile
-from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from app.infra.config import get_settings
 from app.services.users.pdf_extract import (
@@ -63,24 +62,6 @@ _SAFE_RESUME_PROCESSING_MESSAGES = {
     "File too large (max 10MB)",
 }
 _TEXT_DECODE_ERROR = "Failed to decode text file"
-
-
-RESUME_SCHEMA_ERROR_DETAIL = (
-    "Resume storage schema is outdated. Run database migrations (uv run alembic upgrade head) and retry."
-)
-
-
-def is_resume_schema_error(exc: ProgrammingError) -> bool:
-    """Detect the "user_resumes.content_hash is missing" failure from an unmigrated DB."""
-    message = str(getattr(exc, "orig", exc)).lower()
-    return "user_resumes" in message and "content_hash" in message
-
-
-def map_resume_schema_commit_error(exc: SQLAlchemyError) -> HTTPException | None:
-    """Translate an unmigrated-schema commit failure into a 503, or None to re-raise."""
-    if isinstance(exc, ProgrammingError) and is_resume_schema_error(exc):
-        return HTTPException(status_code=503, detail=RESUME_SCHEMA_ERROR_DETAIL)
-    return None
 
 
 async def read_resume_upload(file: UploadFile) -> bytes:

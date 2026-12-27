@@ -76,6 +76,50 @@ class TestInMemoryCacheService:
         assert result == {"id": 1, "name": "test"}
 
     @pytest.mark.asyncio
+    async def test_set_serializes_pydantic_models_with_uuid_and_datetime(
+        self, cache: InMemoryCacheService
+    ) -> None:
+        from datetime import datetime, timezone
+        from decimal import Decimal
+        from uuid import UUID, uuid4
+
+        from pydantic import BaseModel
+
+        class RichModel(BaseModel):
+            id: UUID
+            created_at: datetime
+            score: Decimal
+
+        item_id = uuid4()
+        ts = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        model = RichModel(id=item_id, created_at=ts, score=Decimal("0.95"))
+
+        assert await cache.set("rich_model", model, ttl=60) is True
+        result = await cache.get("rich_model")
+        assert result["id"] == str(item_id)
+        assert result["score"] == "0.95"
+        assert result["created_at"].startswith("2026-12-01T12:00:00")
+
+    @pytest.mark.asyncio
+    async def test_redis_service_imports_redis_and_handles_serialization_errors(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from app.infra.cache.cache_service import RedisService, _import_redis
+
+        redis_mod = _import_redis()
+        assert hasattr(redis_mod, "Redis")
+
+        client = AsyncMock()
+        service = RedisService(client=client)
+
+        class BrokenModel:
+            def model_dump(self, mode: str = "python") -> dict:
+                raise ValueError("cannot dump")
+
+        assert await service.set("bad", BrokenModel(), ttl=60) is False
+        client.setex.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_protocol_compliance(self, cache: InMemoryCacheService) -> None:
         assert isinstance(cache, CacheService)
 

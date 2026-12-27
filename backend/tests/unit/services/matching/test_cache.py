@@ -101,6 +101,21 @@ async def test_resume_hash_mapping_roundtrip():
 
 
 @pytest.mark.asyncio
+async def test_resume_hash_mapping_preserves_fallback_flag_and_reads_legacy_string():
+    redis = FakeRedisService()
+    service = MatchCacheService(cache_service=redis)
+    user_id = uuid4()
+
+    await service.cache_resume_session(user_id, "h1", 0.5, "session-fb", ttl=60, fallback=True)
+    assert await service.get_cached_session_info_for_resume(user_id, "h1", 0.5) == ("session-fb", True)
+
+    # Simulate legacy plain-string entry from a previous release during a rolling deploy.
+    legacy_key = service._make_resume_hash_key(user_id, "h2", 0.5)
+    await redis.set(legacy_key, "session-legacy", ttl=60)
+    assert await service.get_cached_session_info_for_resume(user_id, "h2", 0.5) == ("session-legacy", False)
+
+
+@pytest.mark.asyncio
 async def test_resume_hash_key_changes_when_scoring_settings_change(monkeypatch):
     from app.infra import config as config_module
 

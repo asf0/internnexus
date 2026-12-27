@@ -108,6 +108,23 @@ class Settings(PostgresSettingsMixin):
         extra="ignore",
     )
 
+    @field_validator("db_statement_cache_size", mode="before")
+    @classmethod
+    def _blank_statement_cache_size_is_none(cls, value: object) -> object:
+        # A blank ``DB_STATEMENT_CACHE_SIZE=`` in .env must use the default None.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("trust_proxy_headers", "enable_api_docs", "benchmark_counters_enabled", mode="before")
+    @classmethod
+    def _blank_optional_bool_is_false(cls, value: object) -> object:
+        # Blank boolean entries in .env (e.g. ``TRUST_PROXY_HEADERS=`` from
+        # .env.example) must fall back to False instead of failing startup.
+        if isinstance(value, str) and not value.strip():
+            return False
+        return value
+
     @field_validator("embedding_query_prefix")
     @classmethod
     def _decode_query_prefix_newlines(cls, value: str) -> str:

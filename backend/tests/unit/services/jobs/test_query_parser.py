@@ -464,3 +464,38 @@ class TestFieldGroups:
     def test_no_term_is_left_holding_the_raw_group_text(self):
         for query in ("company:(google OR meta)", "x title:(a b) y", "location:(remote)"):
             assert all("(" not in value for value, _ in _leaves(parse_search_query(query).expression))
+
+    def test_nested_parentheses_inside_field_group(self):
+        parsed = parse_search_query("title:((python OR java) AND remote)")
+
+        assert parsed.is_boolean is True
+        assert parsed.expression is not None
+        assert parsed.expression.operator == "AND"
+        assert _leaves(parsed.expression) == [
+            ("python", "title"),
+            ("java", "title"),
+            ("remote", "title"),
+        ]
+
+    def test_quoted_closing_paren_inside_field_group(self):
+        parsed = parse_search_query('title:(python OR "c)++")')
+
+        assert parsed.is_boolean is True
+        assert parsed.expression is not None
+        assert _leaves(parsed.expression) == [("python", "title"), ("c)++", "title")]
+
+    def test_unclosed_field_group_falls_back_to_simple_terms(self):
+        parsed = parse_search_query("title:(python OR java")
+
+        assert parsed.is_boolean is False
+        assert parsed.simple_terms == ["title", "python", "OR", "java"]
+
+    def test_stray_closing_paren_does_not_truncate_trailing_terms(self):
+        for query, expected_terms in (
+            ("python) django", ["python", "django"]),
+            ("(python OR java)) AND remote", ["python", "OR", "java", "AND", "remote"]),
+            ("C) engineer", ["C", "engineer"]),
+        ):
+            parsed = parse_search_query(query)
+            assert parsed.is_boolean is False
+            assert parsed.simple_terms == expected_terms

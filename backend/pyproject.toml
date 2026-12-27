@@ -25,6 +25,7 @@ dependencies = [
     "pypdf>=6.16.1",
     "PyJWT[crypto]>=2.13.0",
     "python-multipart>=0.0.9",
+    "redis>=5.0.0",
     "slowapi>=0.1.9",
     "uvicorn[standard]>=0.30.0",
     "nh3>=0.2.20",

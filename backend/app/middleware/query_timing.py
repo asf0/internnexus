@@ -22,12 +22,24 @@ def setup_query_timing(engine: AsyncEngine) -> None:
 
     @event.listens_for(engine.sync_engine, "after_cursor_execute")
     def after_cursor_execute(conn, cursor, statement, parameters, context, executemany):
-        total_time = time.perf_counter() - conn.info["query_start_time"].pop()
+        stack = conn.info.get("query_start_time")
+        if not stack:
+            return
+        total_time = time.perf_counter() - stack.pop()
         total_ms = total_time * 1000
 
         if total_ms > SLOW_QUERY_THRESHOLD_MS:
             statement_short = statement.replace("\n", " ")[:200]
             logger.warning(f"[SLOW_QUERY] {total_ms:.1f}ms - {statement_short}")
+
+    @event.listens_for(engine.sync_engine, "handle_error")
+    def handle_error(exception_context):
+        conn = exception_context.connection
+        if conn is None:
+            return
+        stack = conn.info.get("query_start_time")
+        if stack:
+            stack.pop()
 
 
 def log_query_metrics(total_time_ms: float, query_count: int) -> None:

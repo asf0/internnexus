@@ -30,12 +30,17 @@ def _parse_ip(value: str | None) -> str | None:
     return str(address)
 
 
-@lru_cache
+@lru_cache(maxsize=16)
+def _parse_trusted_networks_cached(
+    raw: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    return tuple(parse_trusted_networks(raw))
+
+
 def _get_trusted_proxy_networks() -> (
     list[ipaddress.IPv4Network | ipaddress.IPv6Network]
 ):
-    settings = get_settings()
-    return parse_trusted_networks(settings.trusted_proxy_ips)
+    return list(_parse_trusted_networks_cached(get_settings().trusted_proxy_ips))
 
 
 def _request_source_ip(request) -> str:

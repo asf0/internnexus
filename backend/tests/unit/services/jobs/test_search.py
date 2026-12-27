@@ -29,14 +29,15 @@ def test_posted_within_canonical_values_are_supported() -> None:
 
 def test_legacy_posted_within_values_fall_back_to_default_window() -> None:
     service = JobSearchService()
+    default_params = JobSearchParams(posted_within=None, saved_only=False)
 
-    for value in ("week", "month"):
-        stmt = service._apply_filters(
-            select(Job),
-            JobSearchParams(posted_within=value, saved_only=False),
-            valid_ids=[],
-        )
-        assert "jobs.posted_at" in str(stmt)
+    for value in ("week", "month", "invalid", "   "):
+        params = JobSearchParams(posted_within=value, saved_only=False)
+        assert params.posted_within is None
+        stmt = service._apply_filters(select(Job), params, valid_ids=[])
+        sql = str(stmt.compile(dialect=postgresql.dialect())).lower()
+        assert "posted_at >=" in sql
+        assert service._cache_key(params) == service._cache_key(default_params)
 
 
 @pytest.mark.asyncio
@@ -390,3 +391,81 @@ def test_how_long_results_are_kept(params, page, count, facet) -> None:
 
 def test_the_ranking_decision_outlives_every_count() -> None:
     assert search_module._RANKING_TTL_SECONDS > JobSearchParams(search="x").count_ttl(CatalogVersion("v", settled=True))
+
+
+def test_pipe_characters_cannot_cause_cross_field_cache_key_collisions() -> None:
+    service = JobSearchService()
+    first = JobSearchParams(search="python|company:Google", company=None)
+    second = JobSearchParams(search="python", company="Google|company:")
+
+    assert service._cache_key(first) != service._cache_key(second)
+    assert service._count_cache_key(first) != service._count_cache_key(second)
+    assert service._filter_digest(first) != service._filter_digest(second)
+
+
+@pytest.mark.parametrize("punct", ["%", "_", "\\"])
+def test_punctuation_keyword_fallback_escapes_like_wildcards(punct: str) -> None:
+    service = JobSearchService()
+    stmt, _ = service.build_filtered_stmt(JobSearchParams(search=punct))
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+
+    assert "ESCAPE" in sql
+    assert "%%%" not in compiled.params.values()
+    assert "%_%" not in compiled.params.values()
+
+
+def test_keyword_ordering_breaks_ties_by_newest_first_without_duplicate_order_by() -> None:
+    service = JobSearchService()
+
+    ranked_stmt, valid_ids = service.build_filtered_stmt(JobSearchParams(search="python"), ranked=True)
+    ranked_sql = str(service._apply_ordering(ranked_stmt, valid_ids).compile(dialect=postgresql.dialect()))
+    ranked_order = ranked_sql.split("ORDER BY", 1)[1]
+    assert ranked_order.index("ts_rank_cd") < ranked_order.index("jobs.posted_at DESC NULLS LAST")
+    assert ranked_order.index("jobs.posted_at DESC NULLS LAST") < ranked_order.index("jobs.id")
+    assert ranked_order.count("jobs.posted_at") == 1
+    assert ranked_order.count("jobs.id") == 1
+
+    punct_stmt, punct_ids = service.build_filtered_stmt(JobSearchParams(search="%"), ranked=True)
+    punct_sql = str(service._apply_ordering(punct_stmt, punct_ids).compile(dialect=postgresql.dialect()))
+    punct_order = punct_sql.split("ORDER BY", 1)[1]
+    assert punct_order.index("jobs.posted_at DESC NULLS LAST") < punct_order.index("jobs.id")
+    assert punct_order.count("jobs.posted_at") == 1
+
+    unranked_stmt, unranked_ids = service.build_filtered_stmt(JobSearchParams(search="python"), ranked=False)
+    unranked_sql = str(service._apply_ordering(unranked_stmt, unranked_ids).compile(dialect=postgresql.dialect()))
+    unranked_order = unranked_sql.split("ORDER BY", 1)[1]
+    assert unranked_order.count("jobs.posted_at") == 1
+    assert unranked_order.count("jobs.id") == 1
+
+
+def test_job_type_and_work_mode_text_fallbacks_do_not_override_populated_columns() -> None:
+    service = JobSearchService()
+
+    full_time_sql = str(
+        service._apply_job_type_filter(select(Job.id), "full_time").compile(dialect=postgresql.dialect())
+    )
+    assert "jobs.job_type IS NULL" in full_time_sql
+    assert "%full%time%" not in full_time_sql
+
+    internship_sql = str(
+        service._apply_job_type_filter(select(Job.id), "internship").compile(dialect=postgresql.dialect())
+    )
+    assert "jobs.title !~*" in internship_sql
+    assert "jobs.job_type IS NULL" in internship_sql
+
+    remote_sql = str(
+        service._apply_work_mode_filter(select(Job.id), "remote").compile(dialect=postgresql.dialect())
+    )
+    assert "jobs.work_mode IS NULL" in remote_sql
+    assert "%remote%" not in remote_sql
+
+    hybrid_sql = str(
+        service._apply_work_mode_filter(select(Job.id), "hybrid").compile(dialect=postgresql.dialect())
+    )
+    assert "jobs.work_mode IS NULL" in hybrid_sql
+
+    onsite_sql = str(
+        service._apply_work_mode_filter(select(Job.id), "on_site").compile(dialect=postgresql.dialect())
+    )
+    assert "jobs.work_mode IS NULL" in onsite_sql

@@ -116,23 +116,27 @@ def upgrade() -> None:
         # ~131 MB dynamic shared memory segment. Build single-threaded.
         op.execute("SET max_parallel_maintenance_workers = 0")
         op.execute("SET maintenance_work_mem = '512MB'")
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_embedding_hnsw "
-            "ON jobs USING hnsw (description_embedding halfvec_cosine_ops) "
-            "WITH (m = 16, ef_construction = 64)"
-        )
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_resumes_embedding_hnsw "
-            "ON user_resumes USING hnsw (resume_embedding halfvec_cosine_ops) "
-            "WITH (m = 16, ef_construction = 64)"
-        )
-        # DROP COLUMN dropped this partial index with the old column; the embed
-        # stage's candidate query still relies on it.
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_needs_embedding "
-            "ON jobs (id) WHERE is_active AND description_embedding IS NULL "
-            "AND embedding_skip_reason IS NULL"
-        )
+        try:
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_embedding_hnsw "
+                "ON jobs USING hnsw (description_embedding halfvec_cosine_ops) "
+                "WITH (m = 16, ef_construction = 64)"
+            )
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_resumes_embedding_hnsw "
+                "ON user_resumes USING hnsw (resume_embedding halfvec_cosine_ops) "
+                "WITH (m = 16, ef_construction = 64)"
+            )
+            # DROP COLUMN dropped this partial index with the old column; the embed
+            # stage's candidate query still relies on it.
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_needs_embedding "
+                "ON jobs (id) WHERE is_active AND description_embedding IS NULL "
+                "AND embedding_skip_reason IS NULL"
+            )
+        finally:
+            op.execute("RESET maintenance_work_mem")
+            op.execute("RESET max_parallel_maintenance_workers")
 
 
 def downgrade() -> None:
@@ -190,20 +194,24 @@ def downgrade() -> None:
     with ctx.autocommit_block():
         op.execute("SET max_parallel_maintenance_workers = 0")
         op.execute("SET maintenance_work_mem = '512MB'")
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_embedding_hnsw "
-            "ON jobs USING hnsw "
-            "((description_embedding::halfvec(2560)) halfvec_cosine_ops) "
-            "WITH (m = 16, ef_construction = 200)"
-        )
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_resumes_embedding_hnsw "
-            "ON user_resumes USING hnsw "
-            "((resume_embedding::halfvec(2560)) halfvec_cosine_ops) "
-            "WITH (m = 16, ef_construction = 200)"
-        )
-        op.execute(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_needs_embedding "
-            "ON jobs (id) WHERE is_active AND description_embedding IS NULL "
-            "AND embedding_skip_reason IS NULL"
-        )
+        try:
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_embedding_hnsw "
+                "ON jobs USING hnsw "
+                "((description_embedding::halfvec(2560)) halfvec_cosine_ops) "
+                "WITH (m = 16, ef_construction = 200)"
+            )
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_resumes_embedding_hnsw "
+                "ON user_resumes USING hnsw "
+                "((resume_embedding::halfvec(2560)) halfvec_cosine_ops) "
+                "WITH (m = 16, ef_construction = 200)"
+            )
+            op.execute(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_needs_embedding "
+                "ON jobs (id) WHERE is_active AND description_embedding IS NULL "
+                "AND embedding_skip_reason IS NULL"
+            )
+        finally:
+            op.execute("RESET maintenance_work_mem")
+            op.execute("RESET max_parallel_maintenance_workers")

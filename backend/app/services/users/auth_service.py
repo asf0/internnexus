@@ -191,9 +191,17 @@ class AuthService:
                             provider_account_id=provider_account_id,
                         )
                 except IntegrityError:
-                    # A concurrent sign-in (e.g. a double-submitted callback)
-                    # linked the same provider account first; reload `user`,
-                    # which the savepoint rollback expired.
+                    # A concurrent sign-in may have linked the same provider
+                    # account first; verify it actually belongs to `user`
+                    # before issuing a session.
+                    linked = await self.account_repo.get_by_provider(
+                        user.id, provider, provider_account_id
+                    )
+                    if linked is None:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail={"message": "Could not complete sign-in. Please try again."},
+                        )
                     await self.session.refresh(user)
         elif user.email.lower() != email.lower():
             # The provider reports a new primary email for a known account.

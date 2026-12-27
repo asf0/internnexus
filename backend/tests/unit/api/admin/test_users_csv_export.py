@@ -36,9 +36,13 @@ class TestSanitizeCsvCell:
 
     def test_formula_tab_neutralized(self) -> None:
         assert _sanitize_csv_cell("\t=cmd") == "'\t=cmd"
+        assert _sanitize_csv_cell("\tfoo") == "'\tfoo"
+        assert _sanitize_csv_cell("\t") == "'\t"
 
     def test_formula_cr_neutralized(self) -> None:
         assert _sanitize_csv_cell("\r=cmd") == "'\r=cmd"
+        assert _sanitize_csv_cell("\rbar") == "'\rbar"
+        assert _sanitize_csv_cell("\r") == "'\r"
 
     def test_leading_whitespace_then_formula_neutralized(self) -> None:
         assert _sanitize_csv_cell("  =cmd") == "'  =cmd"

@@ -12,6 +12,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from internnexus_core.identity import fingerprint_for
+from internnexus_core.text import (
+    clean_job_description,
+    embedding_input_hash,
+    job_embedding_text,
+    strip_control_chars,
+)
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -326,6 +332,19 @@ async def update_job(
 
     # Update only provided fields
     update_fields = update_data.model_dump(exclude_unset=True)
+    for text_field in ("title", "company", "location", "job_category"):
+        if text_field in update_fields and isinstance(update_fields[text_field], str):
+            cleaned = strip_control_chars(update_fields[text_field]) or ""
+            if text_field in ("title", "company") and not cleaned:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{text_field} must not be empty after removing control characters",
+                )
+            update_fields[text_field] = cleaned
+
+    old_title = job.title
+    old_location = job.location
+
     for field, value in update_fields.items():
         if field != "is_active":
             setattr(job, field, value)
@@ -333,6 +352,23 @@ async def update_job(
             # Only an actual change: saving a form that echoes "inactive" for a
             # job the pipeline retired is not an admin take-down.
             _set_active(job, value)
+
+    if job.location != old_location:
+        job.city = None
+        job.state = None
+        job.country = None
+
+    if job.title != old_title:
+        new_hash = embedding_input_hash(job_embedding_text(job.title, job.description_text))
+        if job.embedding_input_hash != new_hash:
+            job.description_embedding = None
+            job.embedding_input_hash = new_hash
+            if job.embedding_skip_reason == "embedding_permanent_error":
+                job.embedding_skip_reason = None
+                job.embedding_skipped_at = None
+        if "job_category" not in update_fields:
+            job.job_category = None
+            job.classification_failures = 0
 
     await _add_admin_audit_log(
         db,
@@ -418,8 +454,28 @@ async def create_job(
     Raises:
         HTTPException: 400 if fingerprint already exists (duplicate job)
     """
+    title = strip_control_chars(data.title) or ""
+    company = strip_control_chars(data.company) or ""
+    location = strip_control_chars(data.location) or ""
+    apply_url = strip_control_chars(data.apply_url) or ""
+    description_text = clean_job_description(data.description_text) or ""
+    job_category = strip_control_chars(data.job_category)
+
+    for field_name, cleaned_value in (
+        ("title", title),
+        ("company", company),
+        ("location", location),
+        ("apply_url", apply_url),
+        ("description_text", description_text),
+    ):
+        if not cleaned_value:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field_name} must not be empty after removing control characters",
+            )
+
     # Generate fingerprint using shared scheme (same as pipeline)
-    fingerprint = fingerprint_for(data.apply_url)
+    fingerprint = fingerprint_for(apply_url)
 
     # Check for duplicate fingerprint
     existing_result = await db.execute(select(Job).where(Job.fingerprint == fingerprint))
@@ -453,12 +509,13 @@ async def create_job(
     new_job = Job(
         fingerprint=fingerprint,
         source=JobSource.manual,
-        title=data.title,
-        company=data.company,
-        location=data.location,
-        apply_url=data.apply_url,
-        description_text=data.description_text,
-        job_category=data.job_category,
+        title=title,
+        company=company,
+        location=location,
+        apply_url=apply_url,
+        description_text=description_text,
+        embedding_input_hash=embedding_input_hash(job_embedding_text(title, description_text)),
+        job_category=job_category,
         job_type=job_type,
         work_mode=work_mode,
         posted_at=data.posted_at or datetime.now(timezone.utc),

@@ -166,15 +166,17 @@ async def get_click_stats(
     top_mediums = await _top_dimension(db, JobClick.utm_medium)
     top_campaigns = await _top_dimension(db, JobClick.utm_campaign)
 
-    # Hourly clicks for today (0-23)
+    # Hourly clicks for today (0-23, UTC)
+    utc_clicked_at = func.timezone("UTC", JobClick.clicked_at)
+    hour_expr = extract("hour", utc_clicked_at)
     hourly_today_result = await db.execute(
         select(
-            extract("hour", JobClick.clicked_at).label("hour"),
+            hour_expr.label("hour"),
             func.count(JobClick.id).label("clicks"),
         )
         .where(JobClick.clicked_at >= today_start)
-        .group_by(extract("hour", JobClick.clicked_at))
-        .order_by(extract("hour", JobClick.clicked_at))
+        .group_by(hour_expr)
+        .order_by(hour_expr)
     )
     hourly_today_rows = hourly_today_result.all()
     hourly_today_map = {int(row.hour): row.clicks for row in hourly_today_rows}
@@ -182,16 +184,17 @@ async def get_click_stats(
         HourlyClicks(hour=hour, clicks=hourly_today_map.get(hour, 0)) for hour in range(24)
     ]
 
-    # 14-day breakdown with daily clicks and unique users
+    # 14-day breakdown with daily clicks and unique users (UTC)
+    day_expr = func.date(utc_clicked_at)
     day_breakdown_result = await db.execute(
         select(
-            func.date(JobClick.clicked_at).label("date"),
+            day_expr.label("date"),
             func.count(JobClick.id).label("clicks"),
             func.count(func.distinct(JobClick.user_id)).label("unique_users"),
         )
         .where(JobClick.clicked_at >= (now - timedelta(days=14)))
-        .group_by(func.date(JobClick.clicked_at))
-        .order_by(func.date(JobClick.clicked_at))
+        .group_by(day_expr)
+        .order_by(day_expr)
     )
     day_rows = day_breakdown_result.all()
     daily_breakdown_14d = _fill_daily_series(
@@ -309,17 +312,18 @@ async def get_clicks_by_day(
     now = datetime.now(timezone.utc)
     start_date = now - timedelta(days=days)
 
-    # Query clicks grouped by date
+    # Query clicks grouped by UTC date
+    day_expr = func.date(func.timezone("UTC", JobClick.clicked_at))
     result = await db.execute(
         select(
-            func.date(JobClick.clicked_at).label("date"),
+            day_expr.label("date"),
             func.count(JobClick.id).label("clicks"),
             func.count(func.distinct(JobClick.user_id)).label("unique_users"),
             func.count(func.distinct(JobClick.job_id)).label("unique_jobs"),
         )
         .where(JobClick.clicked_at >= start_date)
-        .group_by(func.date(JobClick.clicked_at))
-        .order_by(func.date(JobClick.clicked_at))
+        .group_by(day_expr)
+        .order_by(day_expr)
     )
     rows = result.all()
 
@@ -412,17 +416,18 @@ async def get_clicks_by_date(
     )
     anonymous_clicks = anonymous_clicks_result.scalar() or 0
 
-    # Calculate clicks_by_hour (group by hour, return hours 0-23 with counts)
+    # Calculate clicks_by_hour (group by UTC hour, return hours 0-23 with counts)
+    hour_expr = extract("hour", func.timezone("UTC", JobClick.clicked_at))
     hourly_result = await db.execute(
         select(
-            extract("hour", JobClick.clicked_at).label("hour"),
+            hour_expr.label("hour"),
             func.count(JobClick.id).label("clicks"),
         )
         .where(
             JobClick.clicked_at >= start_datetime,
             JobClick.clicked_at <= end_datetime,
         )
-        .group_by(extract("hour", JobClick.clicked_at))
+        .group_by(hour_expr)
     )
     hourly_rows = hourly_result.all()
 

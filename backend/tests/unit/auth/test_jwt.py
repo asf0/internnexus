@@ -54,6 +54,24 @@ class TestAccessToken:
         assert decoded["sub"] == "user-123"
         assert "exp" in decoded
 
+    def test_create_access_token_with_zero_expiration_delta(self, mock_settings):
+        """Passing timedelta(0) must expire immediately rather than defaulting to 24h."""
+        import jwt as pyjwt
+
+        now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+        token = create_access_token(
+            {"sub": "user-123"},
+            expires_delta=timedelta(0),
+            issued_at=now,
+        )
+        payload = pyjwt.decode(
+            token,
+            mock_settings.return_value.auth_secret,
+            algorithms=["HS256"],
+            options={"verify_exp": False},
+        )
+        assert payload["exp"] == payload["iat"]
+
     def test_create_access_token_uses_configured_default_expiration(self, mock_settings):
         mock_settings.return_value.jwt_expiration_hours = 2
         before = datetime.now(timezone.utc)
