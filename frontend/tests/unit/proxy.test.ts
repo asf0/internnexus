@@ -24,12 +24,19 @@ import { buildCsp, config, middleware } from '@/proxy';
 
 type Handler = (req: unknown) => Promise<Response>;
 
-function request(pathname: string, loggedIn = false, cookies: Record<string, string> = {}) {
+function request(
+  pathname: string,
+  loggedIn = false,
+  cookies: Record<string, string> = {},
+  headersInit?: HeadersInit,
+  method = 'GET'
+) {
   const url = new URL(pathname, 'https://internnexus.test');
   return {
+    method,
     nextUrl: url,
     url: url.toString(),
-    headers: new Headers(),
+    headers: new Headers(headersInit),
     auth: loggedIn ? { user: { id: 'u1' } } : null,
     cookies: {
       get: (name: string) => (name in cookies ? { name, value: cookies[name] } : undefined),
@@ -38,8 +45,13 @@ function request(pathname: string, loggedIn = false, cookies: Record<string, str
   } as unknown as NextRequest;
 }
 
-const run = (pathname: string, loggedIn = false, cookies: Record<string, string> = {}) =>
-  (middleware as unknown as Handler)(request(pathname, loggedIn, cookies));
+const run = (
+  pathname: string,
+  loggedIn = false,
+  cookies: Record<string, string> = {},
+  headersInit?: HeadersInit,
+  method = 'GET'
+) => (middleware as unknown as Handler)(request(pathname, loggedIn, cookies, headersInit, method));
 
 beforeEach(() => {
   vi.stubEnv('AUTH_SECRET', 'test-auth-secret-that-is-at-least-32-chars');
@@ -291,5 +303,57 @@ describe('proxy edge cases', () => {
     const response = await run('/jobs', true);
     expect(response.status).toBe(503);
     expect(readBackendToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('proxy markdown content negotiation', () => {
+  beforeEach(() => {
+    getMaintenanceStatus.mockReset();
+    getMaintenanceStatus.mockResolvedValue({ enabled: false, message: null });
+  });
+
+  it('rewrites negotiable public paths to /md when Accept requests text/markdown', async () => {
+    const home = await run('/', false, {}, { Accept: 'text/markdown' });
+    expect(home.headers.get('x-middleware-rewrite')).toBe('https://internnexus.test/md');
+    expect(home.headers.get('Vary')).toContain('Accept');
+
+    const job = await run(
+      '/jobs/592cd08b-1902-4518-8473-66f58d386052?ref=agent',
+      false,
+      {},
+      { Accept: 'text/markdown, text/html;q=0.9' }
+    );
+    expect(job.headers.get('x-middleware-rewrite')).toBe(
+      'https://internnexus.test/md/jobs/592cd08b-1902-4518-8473-66f58d386052?ref=agent'
+    );
+    expect(job.headers.get('Vary')).toContain('Accept');
+  });
+
+  it('serves HTML by default and emits Vary: Accept on negotiable routes', async () => {
+    const response = await run(
+      '/',
+      false,
+      {},
+      { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+    );
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+    expect(response.headers.get('Vary')).toContain('Accept');
+  });
+
+  it('does not rewrite RSC requests, POST requests, or non-negotiable paths', async () => {
+    const rsc = await run('/', false, {}, { Accept: 'text/markdown', rsc: '1' });
+    expect(rsc.headers.get('x-middleware-rewrite')).toBeNull();
+
+    const post = await run('/', false, {}, { Accept: 'text/markdown' }, 'POST');
+    expect(post.headers.get('x-middleware-rewrite')).toBeNull();
+
+    const robots = await run('/robots.txt', false, {}, { Accept: 'text/markdown' });
+    expect(robots.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+
+  it('still gates with 503 during maintenance even when Accept: text/markdown is sent', async () => {
+    getMaintenanceStatus.mockResolvedValue({ enabled: true, message: 'Migrating' });
+    const response = await run('/', false, {}, { Accept: 'text/markdown' });
+    expect(response.status).toBe(503);
   });
 });
