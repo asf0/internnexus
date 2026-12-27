@@ -602,7 +602,7 @@ async def get_user_clicks(
 
     # Build base query with join to get user info
     base_query = (
-        select(JobClick, Job.title, Job.company, User.email, User.name)
+        select(JobClick, Job.title, Job.company, Job.apply_url, User.email, User.name)
         .join(Job, JobClick.job_id == Job.id)
         .outerjoin(User, JobClick.user_id == User.id)
         .where(JobClick.user_id == user_id)

@@ -249,7 +249,7 @@ export const UserClickSchema = z.object({
   job_id: z.string(),
   job_title: z.string(),
   company: z.string(),
-  apply_url: z.string(),
+  apply_url: z.string().nullable(),
   clicked_at: z.string(),
   utm_source: z.string(),
   utm_medium: z.string().nullable(),

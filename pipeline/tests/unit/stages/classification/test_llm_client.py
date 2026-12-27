@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from pipeline.stages.classification.llm_client import ClassificationClient
+from pipeline.stages.classification.llm_client import ClassificationAuthError, ClassificationClient
 
 
 def _settings() -> SimpleNamespace:
@@ -306,3 +306,29 @@ async def test_api_key_survives_client_recreation_after_close() -> None:
         assert client._get_client().headers["Authorization"] == "Bearer s3cret"
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "sk-supersecret\nline2",
+        "sk-supersecret\rline2",
+        "sk-supersecret\tline2",
+        "sk-supersecret\x00line2",
+        "sk-s\u00e9cret",
+    ],
+)
+def test_malformed_api_key_rejected_at_construction_without_leaking_secret(
+    bad_key: str,
+) -> None:
+    settings = _settings()
+    settings.classification_api_key = SecretStr(bad_key)
+
+    with pytest.raises(ClassificationAuthError) as exc_info:
+        ClassificationClient(settings=settings)
+
+    message = str(exc_info.value)
+    assert "CLASSIFICATION_API_KEY" in message
+    assert "sk-supersecret" not in message
+    assert "sk-s" not in message
+    assert bad_key not in message

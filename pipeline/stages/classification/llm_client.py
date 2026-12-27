@@ -120,6 +120,27 @@ _CLASSIFICATION_RETRY_POLICY = RetryPolicy(
 )
 
 
+def _classification_auth_headers(secret: Any) -> dict[str, str]:
+    """``Authorization`` header for the classification endpoint; ``{}`` when no key.
+
+    Surrounding whitespace is stripped (a trailing newline from a secrets file
+    is common) and blank means no key, which is what an empty
+    ``${CLASSIFICATION_API_KEY:-}`` passthrough yields. Anything else that
+    cannot go in a header is rejected here, once: httpx would otherwise fail
+    every request with ``Illegal header value b'Bearer <the whole key>'`` and
+    that text would be logged on each retry. The error never includes the value.
+    """
+    api_key = secret.get_secret_value().strip() if secret else ""
+    if not api_key:
+        return {}
+    if not (api_key.isascii() and api_key.isprintable()):
+        raise ClassificationAuthError(
+            "CLASSIFICATION_API_KEY contains characters that cannot be sent in an HTTP header "
+            "(line breaks, control or non-ASCII characters); fix the configured value"
+        )
+    return {"Authorization": f"Bearer {api_key}"}
+
+
 class ClassificationClient:
     """Low-level async client for OpenAI-compatible classification APIs."""
 
@@ -148,12 +169,7 @@ class ClassificationClient:
         self._openai_batch_tokens_per_job = int(settings.classification_openai_batch_tokens_per_job)
         self._parse_retry_attempts = int(settings.classification_parse_retry_attempts)
         self._disable_thinking = bool(settings.classification_disable_thinking)
-        secret = settings.classification_api_key
-        # Strip: a trailing newline makes h11 reject the header, and httpx's error
-        # (logged on every retry) would contain the key. A blank value, such as
-        # an empty ``${X:-}`` compose passthrough, means no key.
-        api_key = secret.get_secret_value().strip() if secret else ""
-        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._headers = _classification_auth_headers(settings.classification_api_key)
         self._client: httpx.AsyncClient | None = None
         self._consecutive_failures = 0
         self._down_since = 0.0

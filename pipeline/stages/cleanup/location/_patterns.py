@@ -102,4 +102,4 @@ _STATE_ABBR_PATTERN = re.compile(r"\b([A-Z]{2})\b")
 # Cape Town, Mexico City), so only administrative suffixes are stripped.
 _CITY_SUFFIX_PATTERN = re.compile(r"\s+(Municipality)$", re.IGNORECASE)
 _ZIP_PATTERN = re.compile(r"\s+\d{5}(-\d{4})?$")
-_TRAILING_STATE_PATTERN = re.compile(r",?\s*[A-Z]{2}\s*$")
+_TRAILING_STATE_PATTERN = re.compile(r"(?:^|,\s*|\s+)[A-Z]{2}\s*$")

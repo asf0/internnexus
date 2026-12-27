@@ -165,4 +165,11 @@ describe('UserDetailClient', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Click History/ }));
     expect(await screen.findByText(/Failed to load/)).toBeInTheDocument();
   });
+
+  it('surfaces error responses returned when loading click history', async () => {
+    actions.getUserClicks.mockResolvedValue({ error: 'Failed to fetch user clicks' });
+    show();
+    fireEvent.click(screen.getByRole('tab', { name: /Click History/ }));
+    expect(await screen.findByText('Failed to fetch user clicks')).toBeInTheDocument();
+  });
 });

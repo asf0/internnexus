@@ -79,7 +79,7 @@ export interface UserClick {
   job_id: string;
   job_title: string;
   company: string;
-  apply_url: string;
+  apply_url: string | null;
   clicked_at: string;
   utm_source: string;
   utm_medium: string | null;

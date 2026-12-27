@@ -119,10 +119,49 @@ def test_strip_zip_code(text: str, expected: str) -> None:
         ("Greater Boston", None),
         ("Greater Chicago", None),
         ("Greater Noida Metro", None),
+        # All-caps city names must not lose their final two letters (B-0156).
+        ("BOSTON", "BOSTON"),
+        ("AUSTIN", "AUSTIN"),
+        ("CHICAGO", "CHICAGO"),
+        ("LONDON", "LONDON"),
+        ("SEATTLE", "SEATTLE"),
+        ("NEW YORK", "NEW YORK"),
+        # Standalone 2-letter uppercase codes remain invalid city names.
+        ("GB", None),
+        ("FR", None),
+        ("AE", None),
+        # Trailing state codes separated by comma or whitespace are still stripped.
+        ("Austin TX", "Austin"),
+        ("Austin,TX", "Austin"),
+        ("AUSTIN, TX", "AUSTIN"),
+        ("AUSTIN TX", "AUSTIN"),
+        ("CHICAGO, IL", "CHICAGO"),
+        ("NEW YORK, NY", "NEW YORK"),
     ],
 )
 def test_clean_city_name(city: str, expected: str | None) -> None:
     assert clean_city_name(city) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_location", "expected_city"),
+    [
+        ("BOSTON, MA", "BOSTON"),
+        ("AUSTIN, TX", "AUSTIN"),
+        ("CHICAGO, IL", "CHICAGO"),
+        ("LONDON, UK", "LONDON"),
+        ("NEW YORK, NY", "NEW YORK"),
+        ("NEW YORK", "NEW YORK"),
+        ("SEATTLE", "SEATTLE"),
+    ],
+)
+def test_normalize_location_preserves_all_caps_city_names(
+    raw_location: str, expected_city: str
+) -> None:
+    from pipeline.stages.cleanup.location.normalize import normalize_location
+
+    result = normalize_location(raw_location)
+    assert result["city"] == expected_city
 
 
 @pytest.mark.parametrize(
