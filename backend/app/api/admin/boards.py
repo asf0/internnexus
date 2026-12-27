@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,7 @@ from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.models import Job, JobBoardSnapshot, JobSource
 from app.schemas.admin import AdminListResponse, BoardResponse, BoardSourceStats, BoardStatsResponse
 
-from .shared import BOARD_OVERDUE_DAYS, paginate
+from .shared import BOARD_OVERDUE_DAYS, BOARD_STALE_DAYS, paginate, parse_enum, validate_sort
 
 router = APIRouter(prefix="/boards")
 
@@ -27,16 +27,6 @@ _SORT_COLUMNS = {
 }
 
 
-def _parse_source(value: str) -> JobSource:
-    try:
-        return JobSource(value)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid source. Must be one of: {[s.value for s in JobSource]}",
-        )
-
-
 @router.get("/stats")
 @limiter.limit(RATE_LIMITS["admin_read"])
 async def get_board_stats(
@@ -46,7 +36,7 @@ async def get_board_stats(
 ) -> BoardStatsResponse:
     now = datetime.now(timezone.utc)
     overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
-    d14 = now - timedelta(days=14)
+    d14 = now - timedelta(days=BOARD_STALE_DAYS)
 
     board_rows = (
         await db.execute(
@@ -111,11 +101,8 @@ async def list_boards(
     sort_order: Literal["asc", "desc"] = "asc",
 ) -> AdminListResponse[BoardResponse]:
     now = datetime.now(timezone.utc)
-    sort_column = _SORT_COLUMNS.get(sort_by)
-    if sort_column is None:
-        raise HTTPException(
-            status_code=400, detail=f"Invalid sort_by. Must be one of: {sorted(_SORT_COLUMNS)}"
-        )
+    validate_sort(sort_by, sort_order, _SORT_COLUMNS)
+    sort_column = _SORT_COLUMNS[sort_by]
 
     query = select(
         JobBoardSnapshot.source,
@@ -124,8 +111,9 @@ async def list_boards(
         JobBoardSnapshot.last_verified_at,
         JobBoardSnapshot.changed_at,
     )
-    if source:
-        query = query.where(JobBoardSnapshot.source == _parse_source(source))
+    source_enum = parse_enum(JobSource, source, "source")
+    if source_enum is not None:
+        query = query.where(JobBoardSnapshot.source == source_enum)
     if search:
         query = query.where(JobBoardSnapshot.company_slug.ilike(f"%{search}%"))
     if min_days_unverified is not None:

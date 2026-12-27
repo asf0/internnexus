@@ -13,8 +13,7 @@ POSTED_WITHIN_VALUES = tuple(POSTED_WITHIN_WINDOWS)
 
 
 def posted_within_cutoff(value: str, now: datetime) -> datetime | None:
-    if value == "all":
-        return None
+    """Return the UTC cutoff timestamp for a relative window, or None for 'all'/unknown."""
     window = POSTED_WITHIN_WINDOWS.get(value)
     if window is None:
         return None

@@ -189,3 +189,22 @@ async def test_update_job_keeps_explicit_category_when_title_also_changes(
     assert job.description_embedding is None
     # Unchanged location preserves parsed city/state/country.
     assert (job.city, job.state, job.country) == ("San Francisco", "California", "United States")
+
+
+@pytest.mark.asyncio
+async def test_list_jobs_short_circuits_when_offset_reaches_total() -> None:
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=MagicMock(scalar_one=lambda: 0))
+
+    endpoint = inspect.unwrap(admin_jobs.list_jobs)
+    response = await endpoint(
+        request=cast(Request, object()),
+        admin=cast(Admin, SimpleNamespace(user_id=uuid4())),
+        db=cast(AsyncSession, db),
+        page=1,
+        page_size=20,
+    )
+
+    assert response.items == []
+    assert response.total == 0
+    assert db.execute.await_count == 1

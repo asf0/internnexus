@@ -40,6 +40,16 @@ class JobRepository(BaseRepository[Job]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_related_source_by_id(self, job_id: UUID) -> Job | None:
+        """Fetch only the four columns needed to resolve related jobs."""
+        stmt = (
+            select(Job)
+            .where(Job.id == job_id)
+            .options(load_only(Job.id, Job.is_active, Job.company, Job.job_category))
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     @staticmethod
     def _sitemap_filter() -> ColumnElement[bool]:
         """Rows the public job listing will actually serve.
@@ -121,21 +131,16 @@ class JobRepository(BaseRepository[Job]):
         if len(rows) >= limit or category is None:
             return rows
 
-        seen = {job.id for job in rows}
+        remaining = limit - len(rows)
+        stmt = base.where(Job.job_category == category, Job.company != company)
+        if rows:
+            stmt = stmt.where(Job.id.notin_([job.id for job in rows]))
         category_rows = (
             await self.session.execute(
-                base.where(Job.job_category == category, Job.company != company)
-                .order_by(Job.posted_at.desc(), Job.id)
-                .limit(limit)
+                stmt.order_by(Job.posted_at.desc(), Job.id).limit(remaining)
             )
         ).scalars().all()
-        for job in category_rows:
-            if job.id in seen:
-                continue
-            rows.append(job)
-            seen.add(job.id)
-            if len(rows) >= limit:
-                break
+        rows.extend(category_rows)
         return rows
 
     async def find_known_places(self, names: list[str], *, min_state_count: int, min_city_count: int) -> set[str]:

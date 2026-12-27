@@ -17,6 +17,7 @@ from internnexus_core.jobs import WorkMode
 
 from app.infra.config import get_settings
 from app.services.jobs.filter_values import parse_work_mode
+from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS
 
 _TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+#\.\-]{1,}")
 _STOPWORDS = {
@@ -135,13 +136,12 @@ def work_mode_score(work_mode: str | None, signals: ResumeSignals) -> float:
         if mode is WorkMode.remote:
             return 0.7
         return 0.4
-    if signals.prefers_onsite:
-        if mode is WorkMode.on_site:
-            return 1.0
-        if mode is WorkMode.hybrid:
-            return 0.7
-        return 0.3
-    return 0.5
+    # Remaining explicit preference: signals.prefers_onsite
+    if mode is WorkMode.on_site:
+        return 1.0
+    if mode is WorkMode.hybrid:
+        return 0.7
+    return 0.3
 
 
 def recency_score(posted_at: datetime | None) -> float:
@@ -150,8 +150,8 @@ def recency_score(posted_at: datetime | None) -> float:
     now = datetime.now(timezone.utc)
     posted_utc = posted_at if posted_at.tzinfo is not None else posted_at.replace(tzinfo=timezone.utc)
     age_days = max(0.0, (now - posted_utc).total_seconds() / 86400.0)
-    # Linear decay to 0 at 120 days.
-    return clamp_01(1.0 - (age_days / 120.0))
+    # Linear decay to 0 over the matchable window.
+    return clamp_01(1.0 - (age_days / float(DEFAULT_JOB_POSTED_WITHIN_DAYS)))
 
 
 def hybrid_match_score(

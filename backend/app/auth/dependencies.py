@@ -107,11 +107,9 @@ async def get_authenticated_session(
 
 
 async def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    db: AsyncSession = Depends(get_db),
+    authenticated: Annotated[AuthenticatedSession, Depends(get_authenticated_session)],
 ) -> User:
     """Return the user only when both JWT and database session are active."""
-    authenticated = await get_authenticated_session(credentials, db)
     return authenticated.user
 
 
@@ -144,7 +142,7 @@ async def get_optional_user(
 
 
 async def get_current_admin(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+    user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> Admin:
     """Dependency to get the current authenticated admin from JWT token.
@@ -152,7 +150,7 @@ async def get_current_admin(
     First authenticates the user, then verifies they have admin access.
 
     Args:
-        credentials: The Authorization header with Bearer token
+        user: Authenticated user resolved by get_current_user
         db: Database session
 
     Returns:
@@ -161,8 +159,6 @@ async def get_current_admin(
     Raises:
         HTTPException: If authentication fails or user is not an admin
     """
-    user = await get_current_user(credentials, db)
-
     result = await db.execute(select(Admin).filter(Admin.user_id == user.id))
     admin = result.scalar_one_or_none()
 
@@ -176,16 +172,14 @@ async def get_current_admin(
 
 
 async def get_current_super_admin(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    db: AsyncSession = Depends(get_db),
+    admin: Annotated[Admin, Depends(get_current_admin)],
 ) -> Admin:
     """Dependency to get the current authenticated super admin from JWT token.
 
     First authenticates the user, then verifies they have super admin access.
 
     Args:
-        credentials: The Authorization header with Bearer token
-        db: Database session
+        admin: Authenticated admin resolved by get_current_admin
 
     Returns:
         The Admin object for the authenticated super admin
@@ -193,8 +187,6 @@ async def get_current_super_admin(
     Raises:
         HTTPException: If authentication fails or user is not a super admin
     """
-    admin = await get_current_admin(credentials, db)
-
     if admin.role != AdminRole.super_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

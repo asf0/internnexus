@@ -81,8 +81,8 @@ def _extract_with_pdfminer(file_obj: BinaryIO, errors: list[str]) -> str | None:
         from pdfminer.high_level import extract_text as pdfminer_extract
 
         file_obj.seek(0)
-        pdf_bytes = file_obj.read()
-        text = (pdfminer_extract(io.BytesIO(pdf_bytes), maxpages=MAX_PDF_PAGES) or "").strip()
+        stream = file_obj if isinstance(file_obj, io.IOBase) else io.BytesIO(file_obj.read())
+        text = (pdfminer_extract(stream, maxpages=MAX_PDF_PAGES) or "").strip()
         if text:
             return checked_extracted_text(text)
     except ResumeProcessingError:
@@ -95,31 +95,10 @@ def _extract_with_pdfminer(file_obj: BinaryIO, errors: list[str]) -> str | None:
     return None
 
 
-def _extract_with_text_fallback(file_obj: BinaryIO, errors: list[str]) -> str | None:
-    try:
-        file_obj.seek(0)
-        content = file_obj.read()
-        if isinstance(content, bytes) and content.lstrip().startswith(b"%PDF"):
-            # Decoding raw PDF bytes yields object syntax, not resume text.
-            errors.append("no extractable text")
-            return None
-        if isinstance(content, bytes):
-            decoded = decode_text_bytes(content)
-            printable = "".join(c for c in decoded if c.isprintable() or c in "\n\r\t ")
-            if len(printable.strip()) > 100:
-                return checked_extracted_text(printable.strip())
-    except ResumeProcessingError:
-        raise
-    except Exception as exc:  # noqa: BLE001  # any text fallback failure is recorded for the final error
-        logger.debug("text fallback failed to extract resume text", exc_info=exc)
-        errors.append("text fallback failed")
-    return None
-
-
 def extract_text_from_pdf(file_obj: BinaryIO) -> str:
     errors: list[str] = []
 
-    for extractor in (_extract_with_pypdf, _extract_with_pdfminer, _extract_with_text_fallback):
+    for extractor in (_extract_with_pypdf, _extract_with_pdfminer):
         text = extractor(file_obj, errors)
         if text:
             return text

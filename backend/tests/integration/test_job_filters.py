@@ -276,9 +276,6 @@ async def test_slow_queries_holding_every_slot_do_not_block_indexed_listings(cli
 
     for indexed in ("/jobs", "/jobs?company=Nobody", "/jobs?category=none", "/jobs/filters/locations"):
         assert await status(indexed) == 200, indexed
-    by_id = f"/jobs?job_type=internship&match_ids={uuid4()}"
-    for indexed in (by_id, by_id.replace("/jobs?", "/jobs/filters/locations?")):
-        assert await status(indexed) == 200, indexed
     for slow in ("search=x", "location=x", "job_type=internship", "work_mode=remote"):
         assert await status(f"/jobs?{slow}") == 503, slow
     for slow in ("search=x", "category=none", "job_type=internship", "work_mode=remote"):

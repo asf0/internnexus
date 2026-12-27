@@ -163,46 +163,27 @@ class MatchCacheService:
             A tuple of (paginated_items, total_count) if found, None otherwise.
             Returns empty list if page is beyond available data.
         """
-        redis = self._get_cache()
-        key = self._make_key(user_id, session_id)
-
-        try:
-            data = await redis.get(key)
-            if data is None:
-                logger.debug(f"No cached matches found for user {user_id} session {session_id}")
-                return None
-
-            # Data should be a list of dicts
-            if not isinstance(data, list):
-                logger.warning(f"Invalid cache data format for user {user_id} session {session_id}")
-                return None
-
-            matches: list[dict[str, Any]] = data
-            total_count = len(matches)
-
-            # Handle pagination
-            if page < 1:
-                page = 1
-            if page_size < 1:
-                page_size = 20
-
-            start_idx = (page - 1) * page_size
-            end_idx = start_idx + page_size
-
-            # Return empty list if page is beyond data
-            if start_idx >= total_count:
-                return ([], total_count)
-
-            paginated = matches[start_idx:end_idx]
-            logger.debug(
-                f"Retrieved page {page} ({len(paginated)} items) "
-                f"from {total_count} total matches for user {user_id} session {session_id}"
-            )
-            return (paginated, total_count)
-
-        except (RuntimeError, TypeError, ValueError) as e:
-            logger.warning(f"Failed to retrieve matches for user {user_id} session {session_id}: {e}")
+        matches = await self.get_all_matches(user_id, session_id)
+        if matches is None:
             return None
+
+        total_count = len(matches)
+        if page < 1:
+            page = 1
+        if page_size < 1:
+            page_size = 20
+
+        start_idx = (page - 1) * page_size
+        end_idx = start_idx + page_size
+        if start_idx >= total_count:
+            return ([], total_count)
+
+        paginated = matches[start_idx:end_idx]
+        logger.debug(
+            f"Retrieved page {page} ({len(paginated)} items) "
+            f"from {total_count} total matches for user {user_id} session {session_id}"
+        )
+        return (paginated, total_count)
 
     async def get_all_matches(
         self,
@@ -248,23 +229,8 @@ class MatchCacheService:
         Returns:
             Total count of matches if found, None otherwise.
         """
-        redis = self._get_cache()
-        key = self._make_key(user_id, session_id)
-
-        try:
-            data = await redis.get(key)
-            if data is None:
-                return None
-
-            if not isinstance(data, list):
-                logger.warning(f"Invalid cache data format for user {user_id} session {session_id}")
-                return None
-
-            return len(data)
-
-        except (RuntimeError, TypeError, ValueError) as e:
-            logger.warning(f"Failed to get match count for user {user_id} session {session_id}: {e}")
-            return None
+        matches = await self.get_all_matches(user_id, session_id)
+        return None if matches is None else len(matches)
 
     async def validate_match_session(self, user_id: UUID, session_id: str) -> bool:
         """Validate that a session exists for the given user."""

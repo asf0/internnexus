@@ -61,12 +61,13 @@ def _job(
 def _detail_repo(job) -> AsyncMock:
     repo = AsyncMock()
     repo.get_detail_by_id.return_value = job
+    repo.get_related_source_by_id.return_value = job
     return repo
 
 
 def _related_repo(job, candidates: list) -> AsyncMock:
     repo = AsyncMock()
-    repo.get_detail_by_id.return_value = job
+    repo.get_related_source_by_id.return_value = job
     repo.get_related_candidates.return_value = candidates
     return repo
 

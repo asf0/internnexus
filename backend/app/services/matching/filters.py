@@ -11,17 +11,6 @@ from app.services.jobs.location_filter import filter_matches_by_location
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
 from app.services.jobs.query_parser import split_pipe_values
 
-def parse_filter_values(filter_value: str | None) -> list[str]:
-    """Parse pipe-separated filter values into a list.
-
-    Args:
-        filter_value: Raw filter value from query parameter (may contain | delimiters)
-
-    Returns:
-        List of individual filter values, empty list if no valid values
-    """
-    return split_pipe_values(filter_value, drop_empty=True)
-
 
 def filter_matches(
     matches: list[MatchResult],
@@ -59,7 +48,7 @@ def filter_matches(
 
     # Company filter with multiple values (OR logic)
     if company:
-        company_values = parse_filter_values(company)
+        company_values = split_pipe_values(company, drop_empty=True)
         if company_values:
             company_values_lower = [v.lower() for v in company_values]
             filtered = [m for m in filtered if any(v in m.company.lower() for v in company_values_lower)]
@@ -70,7 +59,7 @@ def filter_matches(
 
     # Category filter with multiple values (OR logic)
     if category:
-        category_values = parse_filter_values(category)
+        category_values = split_pipe_values(category, drop_empty=True)
         if category_values:
             category_values_lower = [v.lower() for v in category_values]
             filtered = [

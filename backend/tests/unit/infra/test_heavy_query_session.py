@@ -78,3 +78,16 @@ def test_one_client_cannot_hold_every_slot_and_is_forgotten_afterwards() -> None
     assert "client-a" in db._client_turns
     del turns
     assert "client-a" not in db._client_turns
+
+
+async def test_text_search_batches_planning_set_config_into_one_query(slots) -> None:
+    session = AsyncMock()
+
+    @asynccontextmanager
+    async def factory():
+        yield session
+
+    async with db.heavy_query_session(factory, text_search=True):
+        pass
+
+    assert session.execute.await_count == 2

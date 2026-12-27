@@ -244,3 +244,26 @@ class TestInMemoryCacheBounds:
             await close_cache_service()
         assert module.get_search_cache_store() is not searches
         await close_cache_service()
+
+    @pytest.mark.asyncio
+    async def test_redis_delete_pattern_batches_deletes(self) -> None:
+        from app.infra.cache.cache_service import RedisService
+
+        delete_calls: list[tuple[str, ...]] = []
+
+        class _FakeRedisClient:
+            async def scan_iter(self, match: str):
+                for idx in range(450):
+                    yield f"match:{idx}"
+
+            async def delete(self, *keys: str) -> int:
+                delete_calls.append(keys)
+                return len(keys)
+
+        service = RedisService("redis://unused")
+        service._client = _FakeRedisClient()  # type: ignore[assignment]
+
+        deleted = await service.delete_pattern("match:*")
+
+        assert deleted == 450
+        assert [len(batch) for batch in delete_calls] == [200, 200, 50]

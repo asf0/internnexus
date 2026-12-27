@@ -179,14 +179,6 @@ def test_pdfminer_fallback_is_limited_to_max_pages(monkeypatch: pytest.MonkeyPat
     assert captured_kwargs["maxpages"] == 50
 
 
-def test_text_fallback_rejects_oversized_printable_pdf_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_pdf_parsers(monkeypatch)
-
-    huge_printable_text = b"x" * 2_000_000
-    with pytest.raises(ResumeProcessingError, match="too long"):
-        extract_text_from_pdf(io.BytesIO(huge_printable_text))
-
-
 def test_text_fallback_does_not_accept_pdf_object_syntax(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_pdf_parsers(monkeypatch)
 

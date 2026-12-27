@@ -6,12 +6,9 @@ from app.services.jobs.query_parser import (
     TokenType,
     SearchTerm,
     BooleanExpr,
-    ParsedSearch,
     SearchLexer,
     SearchParser,
     parse_search_query,
-    extract_search_terms,
-    has_field_restriction,
 )
 
 
@@ -174,45 +171,6 @@ class TestParseSearchQuery:
             assert result.is_boolean is True
             assert result.expression is not None
             assert result.expression.operator == expected_operator
-
-
-class TestExtractSearchTerms:
-    def test_extract_from_simple_terms(self):
-        parsed = ParsedSearch(
-            is_boolean=False,
-            original_query="python developer",
-            simple_terms=["python", "developer"],
-        )
-        assert extract_search_terms(parsed) == ["python", "developer"]
-
-    def test_extract_from_boolean_expr(self):
-        terms = extract_search_terms(parse_search_query("python OR java NOT cpp"))
-        assert "python" in terms
-        assert "java" in terms
-        assert "cpp" in terms
-
-    def test_extract_excludes_exact_phrases(self):
-        terms = extract_search_terms(parse_search_query('python "exact phrase" developer'))
-        assert "python" in terms
-        assert "developer" in terms
-        assert "exact phrase" not in terms
-
-
-class TestHasFieldRestriction:
-    def test_has_field_restriction_true(self):
-        assert has_field_restriction(parse_search_query("title:python"), "title") is True
-
-    def test_has_field_restriction_false(self):
-        assert has_field_restriction(parse_search_query("python developer"), "title") is False
-
-    def test_has_field_restriction_different_field(self):
-        assert has_field_restriction(parse_search_query("company:google"), "title") is False
-
-    def test_has_field_in_nested_expr(self):
-        assert (
-            has_field_restriction(parse_search_query("(title:python OR company:google)"), "title")
-            is True
-        )
 
 
 def test_split_pipe_values_caps_count_and_length() -> None:

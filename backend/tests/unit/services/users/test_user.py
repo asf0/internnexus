@@ -18,21 +18,14 @@ class TestUserService:
     def mock_session(self):
         session = AsyncMock()
         session.commit = AsyncMock()
+        session.refresh = AsyncMock()
         # execute() results are read synchronously (.scalars().all()).
         session.execute = AsyncMock(return_value=MagicMock())
         return session
 
     @pytest.fixture
-    def mock_user_repo(self):
-        repo = AsyncMock()
-        repo.refresh = AsyncMock(side_effect=lambda user: user)
-        return repo
-
-    @pytest.fixture
-    def user_service(self, mock_session, mock_user_repo):
-        service = UserService(mock_session)
-        service.user_repo = mock_user_repo
-        return service
+    def user_service(self, mock_session):
+        return UserService(mock_session)
 
     @pytest.fixture
     def mock_user(self):
@@ -74,7 +67,7 @@ class TestUserService:
         assert profile["preferred_locations"] == ["New York", "San Francisco"]
 
     @pytest.mark.asyncio
-    async def test_update_profile_multiple_fields(self, user_service, mock_user_repo, mock_user):
+    async def test_update_profile_multiple_fields(self, user_service, mock_session, mock_user):
         data = {
             "name": "New Name",
             "bio": "New bio",
@@ -88,8 +81,8 @@ class TestUserService:
         assert result.bio == "New bio"
         assert result.location == "New York"
         assert result.job_title == "Software Engineer"
-        user_service.session.commit.assert_awaited_once()
-        mock_user_repo.refresh.assert_awaited_once_with(mock_user)
+        mock_session.commit.assert_awaited_once()
+        mock_session.refresh.assert_awaited_once_with(mock_user)
 
     @pytest.mark.asyncio
     async def test_update_profile_skills(self, user_service, mock_user):

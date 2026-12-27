@@ -186,10 +186,18 @@ class RedisService:
         client = self._get_client()
         redis = _import_redis()
         count = 0
+        batch: list[Any] = []
+        batch_size = 200
         try:
             async for key in client.scan_iter(match=pattern):
-                await client.delete(key)
-                count += 1
+                batch.append(key)
+                if len(batch) >= batch_size:
+                    await client.delete(*batch)
+                    count += len(batch)
+                    batch.clear()
+            if batch:
+                await client.delete(*batch)
+                count += len(batch)
             return count
         except redis.RedisError as e:
             logger.warning(f"Cache delete_pattern error for pattern {pattern}: {e}")
@@ -244,7 +252,6 @@ class InMemoryCacheService:
     async def get(self, key: str) -> Any | None:
         """Get a value from the in-memory cache."""
         async with self._lock:
-            self._prune_expired()
             entry = self._cache.get(key)
             if entry is None:
                 logger.debug(f"[CACHE] miss: {key[:50]}...")

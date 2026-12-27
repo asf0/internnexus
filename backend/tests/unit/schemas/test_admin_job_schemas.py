@@ -63,3 +63,16 @@ class TestAdminJobUpdateRequestValidation:
             "work_mode": WorkMode.on_site,
             "job_category": None,
         }
+
+
+def test_admin_job_create_and_bulk_reject_invalid_enums() -> None:
+    from uuid import uuid4
+
+    from app.schemas.admin import AdminJobBulkRequest
+
+    with pytest.raises(ValidationError):
+        AdminJobCreateRequest(**_payload("https://example.com/a"), job_type="contractor")
+    with pytest.raises(ValidationError):
+        AdminJobCreateRequest(**_payload("https://example.com/a"), work_mode="office")
+    with pytest.raises(ValidationError):
+        AdminJobBulkRequest(job_ids=[uuid4()], action="purge")

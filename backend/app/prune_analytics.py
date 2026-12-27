@@ -55,7 +55,7 @@ def prune_mcp_invocations(
             expired_ids = session.scalars(
                 select(MCPInvocation.id)
                 .where(MCPInvocation.invoked_at < cutoff)
-                .order_by(MCPInvocation.id)
+                .order_by(MCPInvocation.invoked_at)
                 .limit(batch_size)
             ).all()
             if not expired_ids:

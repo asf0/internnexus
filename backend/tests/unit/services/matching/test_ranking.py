@@ -32,7 +32,6 @@ def _cached_match(index: int) -> dict[str, object]:
 async def test_cached_first_page_preserves_page_and_full_total() -> None:
     cache = AsyncMock()
     cache.get_cached_session_info_for_resume.return_value = ("session-1", False)
-    cache.validate_match_session.return_value = True
     cache.get_paginated_matches.return_value = ([_cached_match(index) for index in range(20)], 45)
 
     response = await return_cached_first_page(

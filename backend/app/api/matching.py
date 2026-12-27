@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
 from collections.abc import Collection
@@ -11,6 +10,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +18,7 @@ from app.schemas.matching import MatchFacetsResponse, MatchResponse
 from app.infra.config import get_settings
 from app.auth.dependencies import get_current_user
 from app.infra.db import get_db
-from app.models import SavedJob, User, UserResume
+from app.models import User, UserResume
 from app.infra.rate_limiter import limiter, RATE_LIMITS
 from app.services.jobs.location_filter import find_known_places
 from app.services.jobs.search import MAX_PAGINATION_OFFSET
@@ -34,14 +34,12 @@ from app.services.matching.ranking import (
 from app.services.users.query_embedding import QueryEmbeddingService, resume_embedding_signature
 from app.infra.commit import commit_or_500
 from app.services.users.resume import (
-    decrypt_resume_text,
     ResumeProcessingError,
-    extract_resume_text,
-    normalize_resume_text,
-    read_resume_upload,
-    resume_processing_slot,
-    resume_rejection,
+    decrypt_resume_text,
+    embed_resume_text,
+    parse_uploaded_resume,
 )
+from app.services.users.user_job import UserJobService
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -97,11 +95,47 @@ async def _filtered_session_matches(
     return filter_matches(matches, known_places=known_places, **filters)
 
 
+class MatchFilterQuery(BaseModel):
+    """Shared filter query parameters for cached match pages and facets."""
+
+    search: str | None = Field(default=None, description="Search in title, company, description")
+    company: str | None = Field(default=None, description="Filter by company name")
+    location: str | None = Field(default=None, description="Filter by location")
+    category: str | None = Field(default=None, description="Filter by job category")
+    job_type: str | None = Field(default=None, description="Filter by job type")
+    work_mode: str | None = Field(default=None, description="Filter by work mode")
+    posted_within: str | None = Field(default=None, description="Filter by posting date (24h, 7d, 30d)")
+    saved_only: bool = Field(default=False, description="Only the caller's saved jobs")
+
+
 async def _saved_job_id_filter(db: AsyncSession, user_id: UUID, saved_only: bool) -> set[UUID] | None:
     if not saved_only:
         return None
-    result = await db.execute(select(SavedJob.job_id).where(SavedJob.user_id == user_id))
-    return set(result.scalars().all())
+    return set(await UserJobService(db).list_saved_ids(user_id))
+
+
+async def _load_filtered_session_matches(
+    session_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    cache_service: Annotated[MatchCacheService, Depends(get_match_cache_service)],
+    filters: Annotated[MatchFilterQuery, Query()],
+) -> list:
+    user_id = current_user.id
+    return await _filtered_session_matches(
+        cache_service,
+        user_id,
+        session_id,
+        saved_job_ids=await _saved_job_id_filter(db, user_id, filters.saved_only),
+        known_places=await find_known_places(db, filters.location),
+        search=filters.search,
+        company=filters.company,
+        location=filters.location,
+        category=filters.category,
+        job_type=filters.job_type,
+        work_mode=filters.work_mode,
+        posted_within=filters.posted_within,
+    )
 
 
 @router.post(
@@ -127,22 +161,15 @@ async def match_resume(
         raise HTTPException(status_code=400, detail="No file provided")
 
     user_id = await _release_connection(db, current_user)
-
-    try:
-        with resume_processing_slot(user_id):
-            file_content = await read_resume_upload(file)
-            extracted_text = await extract_resume_text(file.filename, file_content)
-    except ResumeProcessingError as exc:
-        logger.info("Resume match upload rejected for user %s: %s", user_id, exc)
-        raise resume_rejection(exc) from exc
-
-    resume_text = normalize_resume_text(extracted_text)
-    if not resume_text:
-        raise HTTPException(status_code=400, detail="Resume text is empty after normalization")
+    resume_text, file_hash = await parse_uploaded_resume(
+        user_id,
+        file,
+        file.filename,
+        empty_detail="Resume text is empty after normalization",
+    )
 
     min_score, page_size = _clamp_match_params(min_score, page_size)
 
-    file_hash = hashlib.sha256(file_content).hexdigest()
     cached_response = await return_cached_first_page(
         cache_service=cache_service,
         user_id=user_id,
@@ -153,15 +180,7 @@ async def match_resume(
     if cached_response:
         return cached_response
 
-    try:
-        embedder = QueryEmbeddingService()
-        resume_embedding = await embedder.embed(resume_text)
-    except Exception as exc:  # noqa: BLE001  # embedding provider failures are surfaced as 503 to the client
-        logger.exception("Failed to generate embedding for uploaded resume")
-        raise HTTPException(
-            status_code=503,
-            detail="Embedding service unavailable. Please try again later.",
-        ) from exc
+    resume_embedding = await embed_resume_text(resume_text)
 
     return await build_match_response(
         db=db,
@@ -175,7 +194,7 @@ async def match_resume(
     )
 
 
-async def _load_profile_resume(db: AsyncSession, user_id: UUID) -> UserResume:
+async def _load_profile_resume(db: AsyncSession, user_id: UUID) -> tuple[UserResume, str]:
     resume_result = await db.execute(select(UserResume).where(UserResume.user_id == user_id))
     user_resume = resume_result.scalar_one_or_none()
     if user_resume is None:
@@ -183,7 +202,7 @@ async def _load_profile_resume(db: AsyncSession, user_id: UUID) -> UserResume:
 
     if not user_resume.content_hash:
         raise HTTPException(status_code=400, detail="Stored resume is incomplete. Please upload again.")
-    return user_resume
+    return user_resume, user_resume.content_hash
 
 
 def _profile_resume_needs_reembed(user_resume: UserResume) -> bool:
@@ -295,10 +314,7 @@ async def match_profile_resume(
     min_score, page_size = _clamp_match_params(min_score, page_size)
 
     user_id = current_user.id  # read before the re-embed commit expires the instance
-    user_resume = await _load_profile_resume(db, user_id)
-    cache_hash = user_resume.content_hash
-    if not cache_hash:
-        raise HTTPException(status_code=400, detail="Stored resume is incomplete. Please upload again.")
+    user_resume, cache_hash = await _load_profile_resume(db, user_id)
 
     cached_response = await return_cached_first_page(
         cache_service=cache_service,
@@ -341,62 +357,14 @@ async def match_profile_resume(
 async def get_match_page(
     request: Request,
     session_id: str,
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    cache_service: Annotated[MatchCacheService, Depends(get_match_cache_service)],
-    page: Annotated[int, Query(ge=1, description='Page number')] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100, description='Items per page')] = 20,
-    search: Annotated[str | None, Query(description='Search in title, company, description')] = None,
-    company: Annotated[str | None, Query(description='Filter by company name')] = None,
-    location: Annotated[str | None, Query(description='Filter by location')] = None,
-    category: Annotated[str | None, Query(description='Filter by job category')] = None,
-    job_type: Annotated[str | None, Query(description='Filter by job type')] = None,
-    work_mode: Annotated[str | None, Query(description='Filter by work mode')] = None,
-    posted_within: Annotated[str | None, Query(description='Filter by posting date (24h, 7d, 30d)')] = None,
-    saved_only: Annotated[bool, Query(description="Only the caller's saved jobs")] = False,
+    filtered_matches: Annotated[list, Depends(_load_filtered_session_matches)],
+    page: Annotated[int, Query(ge=1, description="Page number")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description="Items per page")] = 20,
 ) -> MatchResponse:
-    """Retrieve a specific page of cached match results with optional filters.
-
-    Args:
-        session_id: The match session ID from POST /match
-        page: Page number (1-indexed)
-        page_size: Number of items per page (max 100)
-        search: Optional search text to filter matches
-        company: Optional company name filter
-        location: Optional location filter
-        category: Optional job category filter
-        job_type: Optional job type filter
-        work_mode: Optional work mode filter
-        posted_within: Optional date filter (24h, 7d, 30d)
-        saved_only: Restrict to the caller's saved jobs before paginating
-
-    Returns:
-        MatchResponse with filtered and paginated matches
-
-    Raises:
-        HTTPException 404: If session not found or expired
-        HTTPException 400: If pagination params invalid
-    """
+    """Retrieve a specific page of cached match results with optional filters."""
     if (page - 1) * page_size > MAX_PAGINATION_OFFSET:
         raise HTTPException(status_code=422, detail=f"pagination offset must not exceed {MAX_PAGINATION_OFFSET}")
 
-    user_id = current_user.id
-    filtered_matches = await _filtered_session_matches(
-        cache_service,
-        user_id,
-        session_id,
-        saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
-        known_places=await find_known_places(db, location),
-        search=search,
-        company=company,
-        location=location,
-        category=category,
-        job_type=job_type,
-        work_mode=work_mode,
-        posted_within=posted_within,
-    )
-
-    # Calculate pagination on filtered results
     total_count = len(filtered_matches)
     total_pages = (total_count + page_size - 1) // page_size if total_count > 0 else 1
 
@@ -404,7 +372,6 @@ async def get_match_page(
     end_idx = start_idx + page_size
     paginated_matches = filtered_matches[start_idx:end_idx]
 
-    # Return MatchResponse with filtered results
     return MatchResponse(
         matches=match_summaries(paginated_matches),
         total=total_count,
@@ -421,54 +388,7 @@ async def get_match_page(
 async def get_match_facets(
     request: Request,
     session_id: str,
-    current_user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    cache_service: Annotated[MatchCacheService, Depends(get_match_cache_service)],
-    search: Annotated[str | None, Query(description='Search in title, company, description')] = None,
-    company: Annotated[str | None, Query(description='Filter by company name')] = None,
-    location: Annotated[str | None, Query(description='Filter by location')] = None,
-    category: Annotated[str | None, Query(description='Filter by job category')] = None,
-    job_type: Annotated[str | None, Query(description='Filter by job type')] = None,
-    work_mode: Annotated[str | None, Query(description='Filter by work mode')] = None,
-    posted_within: Annotated[str | None, Query(description='Filter by posting date (24h, 7d, 30d)')] = None,
-    saved_only: Annotated[bool, Query(description="Only the caller's saved jobs")] = False,
+    filtered_matches: Annotated[list, Depends(_load_filtered_session_matches)],
 ) -> MatchFacetsResponse:
-    """Get dynamic facets (filter options with counts) for cached match results.
-
-    Calculates facets based on the current filter state. For example, if location
-    is set to "United States", only companies with jobs in the US will be returned.
-
-    Args:
-        session_id: The match session ID from POST /match
-        search: Optional search text to filter matches
-        company: Optional company name filter
-        location: Optional location filter
-        category: Optional job category filter
-        job_type: Optional job type filter
-        work_mode: Optional work mode filter
-        posted_within: Optional date filter (24h, 7d, 30d)
-
-    Returns:
-        MatchFacetsResponse with companies, categories, job_types, work_modes, and locations
-
-    Raises:
-        HTTPException 404: If session not found or expired
-    """
-    user_id = current_user.id
-    filtered_matches = await _filtered_session_matches(
-        cache_service,
-        user_id,
-        session_id,
-        saved_job_ids=await _saved_job_id_filter(db, user_id, saved_only),
-        known_places=await find_known_places(db, location),
-        search=search,
-        company=company,
-        location=location,
-        category=category,
-        job_type=job_type,
-        work_mode=work_mode,
-        posted_within=posted_within,
-    )
-
-    # Calculate facets from filtered matches
+    """Get dynamic facets (filter options with counts) for cached match results."""
     return calculate_facets(filtered_matches)

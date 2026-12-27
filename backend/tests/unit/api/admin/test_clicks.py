@@ -436,6 +436,9 @@ async def test_admin_click_analytics_group_by_utc_timezone() -> None:
                     unique_users_total=0,
                     unique_jobs_total=0,
                     clicks_last_24h=0,
+                    unique_jobs=0,
+                    unique_users=0,
+                    anonymous_clicks=0,
                 ),
                 all=lambda: [],
                 scalar=lambda: 0,
@@ -457,3 +460,10 @@ async def test_admin_click_analytics_group_by_utc_timezone() -> None:
     assert len(date_queries) == 2
     for sql in [*hour_queries, *date_queries]:
         assert "timezone(" in sql and "job_clicks.clicked_at)" in sql
+
+    # get_clicks_by_date executes only 3 queries total (1 batched aggregate + 1 hourly + 1 top_jobs).
+    captured_sql.clear()
+    await inspect.unwrap(admin_clicks.get_clicks_by_date)(
+        request=req, date="2026-10-15", _admin=admin, db=db
+    )
+    assert len(captured_sql) == 3

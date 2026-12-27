@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.users.dependencies import current_user_dependency
+from app.auth.dependencies import get_current_user
 from app.infra.db import get_db
 from app.models import User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
@@ -19,31 +19,11 @@ from app.services.users.user_job import JobNotFoundError, UserJobService
 router = APIRouter()
 
 
-@router.get("/me/saved-jobs/ids", response_model=list[UUID])
-@limiter.limit(RATE_LIMITS["user_me"])
-async def list_saved_job_ids(
-    request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
-    db: AsyncSession = Depends(get_db),
-) -> list[UUID]:
-    return await UserJobService(db).list_saved_ids(current_user.id)
-
-
-@router.get("/me/applied-jobs/ids", response_model=list[UUID])
-@limiter.limit(RATE_LIMITS["user_me"])
-async def list_applied_job_ids(
-    request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
-    db: AsyncSession = Depends(get_db),
-) -> list[UUID]:
-    return await UserJobService(db).list_applied_ids(current_user.id)
-
-
 @router.get("/me/saved-jobs", response_model=list[SavedJobResponse])
 @limiter.limit(RATE_LIMITS["user_me"])
 async def list_saved_jobs(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> list[SavedJobResponse]:
     rows = await UserJobService(db).list_saved(current_user.id)
@@ -61,7 +41,7 @@ async def list_saved_jobs(
 async def save_job(
     request: Request,
     job_id: UUID,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     try:
@@ -76,7 +56,7 @@ async def save_job(
 async def unsave_job(
     request: Request,
     job_id: UUID,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     removed = await UserJobService(db).unsave(current_user.id, job_id)
@@ -88,7 +68,7 @@ async def unsave_job(
 async def mark_job_applied(
     request: Request,
     job_id: UUID,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     try:
@@ -103,7 +83,7 @@ async def mark_job_applied(
 async def unmark_job_applied(
     request: Request,
     job_id: UUID,
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     removed = await UserJobService(db).unmark_applied(current_user.id, job_id)

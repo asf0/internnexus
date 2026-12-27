@@ -34,6 +34,7 @@ from app.services.jobs.keyword_filter import (
     title_matches,
     tsquery_word,
 )
+from app.services.jobs.location import LocationService
 from app.services.jobs.location_filter import find_known_places, location_condition
 from app.services.jobs.posted_within import (
     DEFAULT_JOB_POSTED_WITHIN_DAYS,
@@ -59,12 +60,9 @@ _FREE_TEXT_FIELDS = (
     "job_type",
     "work_mode",
     "posted_within",
-    "match_ids",
 )
 
 _PIPE_FILTER_FIELDS = ("company", "location", "category", "job_type", "work_mode", "posted_within")
-MAX_MATCH_IDS = 2000
-MAX_MATCH_IDS_LENGTH = MAX_MATCH_IDS * 37  # 36-char UUID plus separator
 
 # Searches with more matches list title matches first, then the newest, instead of
 # ranking every match. The rank needs each one's search vector, stored outside
@@ -94,21 +92,6 @@ _REMOTE_TEXT_REGEX = r"remote(?![[:space:]]+(sensing|control)([^[:alnum:]_]|$))"
 _VALID_POSTED_WITHIN = frozenset((*POSTED_WITHIN_VALUES, "all"))
 
 
-def parse_match_ids(match_ids: str | None) -> list[UUID]:
-    """Parse match_ids parameter into list of UUIDs."""
-    if not match_ids:
-        return []
-    valid_ids = []
-    for raw_id in match_ids.split("|", MAX_MATCH_IDS)[:MAX_MATCH_IDS]:
-        raw_id = raw_id.strip()
-        if raw_id:
-            try:
-                valid_ids.append(UUID(raw_id))
-            except ValueError:
-                continue
-    return valid_ids
-
-
 @dataclass
 class JobSearchParams:
     """Parameters for job search."""
@@ -122,7 +105,6 @@ class JobSearchParams:
     job_type: str | None = None
     work_mode: str | None = None
     posted_within: str | None = None
-    match_ids: str | None = None
     saved_only: bool = False
     saved_job_ids: list[UUID] | None = None
     active_only: bool = False
@@ -144,8 +126,6 @@ class JobSearchParams:
             value = getattr(self, name)
             if value and len(value) > MAX_FILTER_LENGTH:
                 setattr(self, name, value[:MAX_FILTER_LENGTH])
-        if self.match_ids and len(self.match_ids) > MAX_MATCH_IDS_LENGTH:
-            self.match_ids = self.match_ids[:MAX_MATCH_IDS_LENGTH]
         # One spelling per filter, so "full-time" and "full_time" share cache entries.
         self.job_type = canonical_filter(job_types_in(self.job_type))
         self.work_mode = canonical_filter(work_modes_in(self.work_mode))
@@ -155,7 +135,7 @@ class JobSearchParams:
 
     @property
     def _selects_by_id(self) -> bool:
-        return self.saved_only or bool(parse_match_ids(self.match_ids))
+        return self.saved_only
 
     @property
     def may_scan(self) -> bool:
@@ -219,7 +199,6 @@ class JobSearchService:
             f"type:{params.job_type or ''}",
             f"mode:{params.work_mode or ''}",
             f"posted:{params.posted_within or ''}",
-            f"match:{params.match_ids or ''}",
             f"saved:{'1' if params.saved_only else '0'}",
             f"active:{'1' if params.active_only else '0'}",
             f"match_mode:{params.match_mode}",
@@ -353,19 +332,12 @@ class JobSearchService:
         """
         base_stmt: JobSelect = select(Job)
 
-        valid_ids = parse_match_ids(params.match_ids)
-        saved_job_ids = params.saved_job_ids or []
-
+        valid_ids: list[UUID] = []
         if params.saved_only:
+            saved_job_ids = params.saved_job_ids or []
             if not saved_job_ids:
                 return base_stmt.where(false()), []
-            if valid_ids:
-                saved_set = set(saved_job_ids)
-                valid_ids = [job_id for job_id in valid_ids if job_id in saved_set]
-                if not valid_ids:
-                    return base_stmt.where(false()), []
-            else:
-                valid_ids = saved_job_ids
+            valid_ids = saved_job_ids
 
         keywords = self._keyword_search(params) if params.search else None
         if keywords is not None:
@@ -623,3 +595,48 @@ class JobSearchService:
         async with self._read_session(params) as session:
             result = await session.execute(stmt)
             return list(result.scalars().all())
+
+    async def get_location_hierarchy(
+        self,
+        params: JobSearchParams,
+        *,
+        client: str | None = None,
+        user_id: str = "",
+    ) -> list[dict]:
+        """Return cached location hierarchy counts for the given non-location filters."""
+        session_factory = self._session_factory or get_session_factory()
+        filtered_stmt, _ = self.build_filtered_stmt(params, include_location=False)
+
+        async def compute() -> list[dict]:
+            heavy = heavy_query_session(session_factory, text_search=bool(params.search))
+            async with heavy if params.facet_may_scan else session_factory() as session:
+                return await LocationService(session).get_location_hierarchy_from_filtered_jobs(filtered_stmt)
+
+        if self.cache is None:
+            return await compute()
+
+        version = await get_catalog_version(session_factory)
+        facet_cache_payload = {
+            "version": version.key,
+            "search": params.search or "",
+            "company": params.company or "",
+            "category": params.category or "",
+            "job_type": params.job_type or "",
+            "work_mode": params.work_mode or "",
+            "posted_within": params.posted_within or "",
+            "saved_only": params.saved_only,
+            "user_id": user_id,
+            # The saved set itself, not just whose it is: keyed on the user alone,
+            # saved-only counts stayed stale for the 15-minute TTL after a save.
+            "saved_ids": hashlib.sha256(
+                "|".join(sorted(str(job_id) for job_id in (params.saved_job_ids or []))).encode()
+            ).hexdigest()
+            if params.saved_only
+            else "",
+        }
+        cache_key = (
+            "filters:v2:locations_hierarchy:"
+            + hashlib.sha256(json.dumps(facet_cache_payload, sort_keys=True).encode()).hexdigest()
+        )
+        turns = heavy_request_turns(client) if client and params.facet_may_scan else None
+        return await get_or_compute(self.cache, cache_key, compute, ttl=params.facet_ttl(version), turns=turns)

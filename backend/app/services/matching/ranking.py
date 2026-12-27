@@ -218,8 +218,6 @@ async def return_cached_first_page(
     if not cached_session:
         return None
     cached_session_id, used_fallback = cached_session
-    if not await cache_service.validate_match_session(user_id, cached_session_id):
-        return None
     cached_page = await cache_service.get_paginated_matches(
         user_id,
         cached_session_id,

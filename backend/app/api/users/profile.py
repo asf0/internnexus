@@ -8,22 +8,19 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
-from app.api.users.dependencies import (
-    current_user_dependency,
-    user_service_dependency,
-)
+from app.auth.dependencies import get_current_user
 from app.models import User
 from app.infra.rate_limiter import RATE_LIMITS, limiter
 from app.schemas.users import UpdateUserRequest, UserProfileResponse
 from app.services.users.admin_roles import LastSuperAdminError
-from app.services.users.user import UpdateProfileData, UserService
+from app.services.users.user import UpdateProfileData, UserService, get_user_service
 
 router = APIRouter()
 
 
 async def _profile_update(
     body: Annotated[dict[str, Any], Body()],
-    current_user: Annotated[User, Depends(current_user_dependency)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> UpdateUserRequest:
     """Validate the update, leaving out length-limited values that did not change.
 
@@ -42,10 +39,10 @@ async def _profile_update(
 
 @router.get("/me", response_model=UserProfileResponse)
 @limiter.limit(RATE_LIMITS["user_me"])
-def get_current_user_profile(
+async def get_current_user_profile(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
-    user_service: UserService = Depends(user_service_dependency),
+    current_user: Annotated[User, Depends(get_current_user)],
+    user_service: UserService = Depends(get_user_service),
 ) -> UserProfileResponse:
     return UserProfileResponse(**user_service.parse_user_profile(current_user))
 
@@ -55,8 +52,8 @@ def get_current_user_profile(
 async def update_user_profile(
     request: Request,
     data: Annotated[UpdateUserRequest, Depends(_profile_update)],
-    current_user: Annotated[User, Depends(current_user_dependency)],
-    user_service: UserService = Depends(user_service_dependency),
+    current_user: Annotated[User, Depends(get_current_user)],
+    user_service: UserService = Depends(get_user_service),
 ) -> UserProfileResponse:
     profile_update = cast(UpdateProfileData, data.model_dump(exclude_unset=True))
     user = await user_service.update_profile(current_user, profile_update)
@@ -67,8 +64,8 @@ async def update_user_profile(
 @limiter.limit(RATE_LIMITS["user_delete"])
 async def delete_account(
     request: Request,
-    current_user: Annotated[User, Depends(current_user_dependency)],
-    user_service: UserService = Depends(user_service_dependency),
+    current_user: Annotated[User, Depends(get_current_user)],
+    user_service: UserService = Depends(get_user_service),
 ) -> dict:
     try:
         await user_service.delete_account(current_user)

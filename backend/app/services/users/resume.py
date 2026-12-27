@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastapi import HTTPException, UploadFile
 
 from app.infra.config import get_settings
+from app.services.users.query_embedding import QueryEmbeddingService
 from app.services.users.pdf_extract import (
     EXTRACTED_TEXT_TOO_LONG as _EXTRACTED_TEXT_TOO_LONG,
     MAX_PDF_PAGES as _MAX_PDF_PAGES,
@@ -61,7 +62,6 @@ _SAFE_RESUME_PROCESSING_MESSAGES = {
     _PDF_PARSER_BUSY,
     "File too large (max 10MB)",
 }
-_TEXT_DECODE_ERROR = "Failed to decode text file"
 
 
 async def read_resume_upload(file: UploadFile) -> bytes:
@@ -119,8 +119,6 @@ def resume_processing_client_message(error: ResumeProcessingError) -> str:
         return message
     if message.startswith("Could not extract text from PDF."):
         return _PDF_EXTRACTION_ERROR
-    if message.startswith(_TEXT_DECODE_ERROR):
-        return _TEXT_DECODE_ERROR
     return "Could not process resume. Please upload a valid PDF or TXT file."
 
 
@@ -283,11 +281,7 @@ async def _stop_pdf_worker(starting: asyncio.Task[None], process, result_queue) 
 async def extract_resume_text(file_name: str, file_content: bytes) -> str:
     lower = file_name.lower()
     if lower.endswith(".txt"):
-        try:
-            text = _decode_text_bytes(file_content)
-        except Exception as exc:  # noqa: BLE001  # decode failure wrapped as ResumeProcessingError
-            logger.debug("Failed to decode text resume", exc_info=exc)
-            raise ResumeProcessingError(_TEXT_DECODE_ERROR) from exc
+        text = _decode_text_bytes(file_content)
         if not text:
             raise ResumeProcessingError(_RESUME_TEXT_IS_EMPTY)
         return _checked_extracted_text(text)
@@ -301,3 +295,44 @@ async def extract_resume_text(file_name: str, file_content: bytes) -> str:
         return text
 
     raise ResumeProcessingError("Only PDF and TXT files are accepted")
+
+
+async def parse_uploaded_resume(
+    user_id: UUID,
+    file: UploadFile,
+    filename: str,
+    *,
+    empty_detail: str = "Resume text is empty",
+) -> tuple[str, str]:
+    """Read, extract, hash, and normalize an uploaded resume within the user's processing slot."""
+    try:
+        with resume_processing_slot(user_id):
+            file_content = await read_resume_upload(file)
+            extracted_text = await extract_resume_text(filename, file_content)
+    except ResumeProcessingError as exc:
+        logger.info("Resume upload rejected for user %s: %s", user_id, exc)
+        raise resume_rejection(exc) from exc
+
+    normalized_text = normalize_resume_text(extracted_text)
+    if not normalized_text:
+        raise HTTPException(status_code=400, detail=empty_detail)
+    return normalized_text, hashlib.sha256(file_content).hexdigest()
+
+
+async def embed_resume_text(text: str) -> list[float]:
+    """Generate a query embedding for resume text, mapping provider and empty-vector errors to 503."""
+    try:
+        embedder = QueryEmbeddingService()
+        embedding = await embedder.embed(text)
+    except Exception as exc:  # noqa: BLE001  # embedding provider failures are surfaced as 503 to the client
+        logger.exception("Failed to generate embedding for uploaded resume")
+        raise HTTPException(
+            status_code=503,
+            detail="Embedding service unavailable. Please try again later.",
+        ) from exc
+    if not embedding:
+        raise HTTPException(
+            status_code=503,
+            detail="Embedding service returned an empty vector",
+        )
+    return embedding

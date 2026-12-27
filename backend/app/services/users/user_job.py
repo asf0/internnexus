@@ -46,12 +46,6 @@ class UserJobService:
         )
         return list(result.scalars().all())
 
-    async def list_applied_ids(self, user_id: UUID) -> list[UUID]:
-        result = await self.session.execute(
-            select(AppliedJob.job_id).where(AppliedJob.user_id == user_id).order_by(AppliedJob.applied_at.desc())
-        )
-        return list(result.scalars().all())
-
     async def list_saved(self, user_id: UUID, limit: int = 50) -> list[tuple[SavedJob, Job]]:
         result = await self.session.execute(
             select(SavedJob, Job)
@@ -77,22 +71,18 @@ class UserJobService:
         )
         return [(row.AppliedJob, row.Job) for row in result.all()]
 
-    async def save(self, user_id: UUID, job_id: UUID) -> bool:
+    async def _add_link(self, model: type[SavedJob] | type[AppliedJob], user_id: UUID, job_id: UUID) -> bool:
         await self._lock_user_job(user_id, job_id)
         await self._active_job(job_id)
-        result = await self.session.execute(
-            select(SavedJob).where(SavedJob.user_id == user_id, SavedJob.job_id == job_id)
-        )
+        result = await self.session.execute(select(model).where(model.user_id == user_id, model.job_id == job_id))
         if result.scalar_one_or_none() is not None:
             return False
-        self.session.add(SavedJob(user_id=user_id, job_id=job_id))
+        self.session.add(model(user_id=user_id, job_id=job_id))
         await self.session.commit()
         return True
 
-    async def unsave(self, user_id: UUID, job_id: UUID) -> bool:
-        result = await self.session.execute(
-            select(SavedJob).where(SavedJob.user_id == user_id, SavedJob.job_id == job_id)
-        )
+    async def _remove_link(self, model: type[SavedJob] | type[AppliedJob], user_id: UUID, job_id: UUID) -> bool:
+        result = await self.session.execute(select(model).where(model.user_id == user_id, model.job_id == job_id))
         row = result.scalar_one_or_none()
         if row is None:
             return False
@@ -100,17 +90,14 @@ class UserJobService:
         await self.session.commit()
         return True
 
+    async def save(self, user_id: UUID, job_id: UUID) -> bool:
+        return await self._add_link(SavedJob, user_id, job_id)
+
+    async def unsave(self, user_id: UUID, job_id: UUID) -> bool:
+        return await self._remove_link(SavedJob, user_id, job_id)
+
     async def mark_applied(self, user_id: UUID, job_id: UUID) -> bool:
-        await self._lock_user_job(user_id, job_id)
-        await self._active_job(job_id)
-        result = await self.session.execute(
-            select(AppliedJob).where(AppliedJob.user_id == user_id, AppliedJob.job_id == job_id)
-        )
-        if result.scalar_one_or_none() is not None:
-            return False
-        self.session.add(AppliedJob(user_id=user_id, job_id=job_id))
-        await self.session.commit()
-        return True
+        return await self._add_link(AppliedJob, user_id, job_id)
 
     async def apply_from_mcp(self, user_id: UUID, job_id: UUID) -> tuple[str, bool]:
         await self._lock_user_job(user_id, job_id)
@@ -146,15 +133,7 @@ class UserJobService:
         )
 
     async def unmark_applied(self, user_id: UUID, job_id: UUID) -> bool:
-        result = await self.session.execute(
-            select(AppliedJob).where(AppliedJob.user_id == user_id, AppliedJob.job_id == job_id)
-        )
-        row = result.scalar_one_or_none()
-        if row is None:
-            return False
-        await self.session.delete(row)
-        await self.session.commit()
-        return True
+        return await self._remove_link(AppliedJob, user_id, job_id)
 
     @staticmethod
     def mcp_apply_url(job: Job) -> str:

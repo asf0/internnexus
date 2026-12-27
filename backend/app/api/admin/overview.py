@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -36,7 +36,7 @@ from app.schemas.admin import (
 from app.services.jobs.catalog_counts import get_catalog_counts
 from app.services.maintenance import load_status
 
-from .shared import BOARD_OVERDUE_DAYS
+from .shared import BOARD_OVERDUE_DAYS, BOARD_STALE_DAYS, dense_daily_dates, utc_day_expr, utc_day_window
 
 router = APIRouter(prefix="/overview")
 
@@ -57,7 +57,7 @@ async def get_overview(
     now = datetime.now(timezone.utc)
     overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
     d7 = now - timedelta(days=7)
-    d14 = now - timedelta(days=14)
+    d14 = now - timedelta(days=BOARD_STALE_DAYS)
 
     maintenance = await load_status(db)
 
@@ -179,7 +179,7 @@ async def get_overview(
 
 
 async def _daily_counts(db: AsyncSession, column, since: datetime, until: datetime) -> dict[str, int]:
-    day = func.date(func.timezone("UTC", column))
+    day = utc_day_expr(column)
     rows = (
         await db.execute(
             select(day.label("day"), func.count().label("n"))
@@ -198,24 +198,18 @@ async def get_overview_daily(
     db: Annotated[AsyncSession, Depends(get_db)],
     days: Annotated[int, Query(ge=1, le=90)] = 30,
 ) -> list[OverviewDailyPoint]:
-    today = datetime.now(timezone.utc).date()
-    first = today - timedelta(days=days - 1)
-    since = datetime.combine(first, time.min, tzinfo=timezone.utc)
-    until = datetime.combine(today + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    first, since, until = utc_day_window(days)
 
     clicks = await _daily_counts(db, JobClick.clicked_at, since, until)
     signups = await _daily_counts(db, User.created_at, since, until)
     calls = await _daily_counts(db, MCPInvocation.invoked_at, since, until)
 
-    points = []
-    for offset in range(days):
-        key = (first + timedelta(days=offset)).isoformat()
-        points.append(
-            OverviewDailyPoint(
-                date=key,
-                clicks=clicks.get(key, 0),
-                signups=signups.get(key, 0),
-                mcp_calls=calls.get(key, 0),
-            )
+    return [
+        OverviewDailyPoint(
+            date=key,
+            clicks=clicks.get(key, 0),
+            signups=signups.get(key, 0),
+            mcp_calls=calls.get(key, 0),
         )
-    return points
+        for key in dense_daily_dates(first, days)
+    ]
