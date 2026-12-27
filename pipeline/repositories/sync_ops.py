@@ -16,7 +16,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.repositories.db_retry import with_db_retry
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +72,6 @@ async def batched_mark_stale_jobs_inactive(
     """
     total = 0
     while True:
-        changed_ids: list[UUID] = []
-
         async def _batch() -> int:
             result = await session.execute(
                 text(_MARK_STALE_SQL),
@@ -83,7 +80,6 @@ async def batched_mark_stale_jobs_inactive(
             rows = result.fetchall()
             if commit:
                 await session.commit()
-            changed_ids.extend(job_id for row in rows if isinstance((job_id := getattr(row, "id", None)), UUID))
             return len(rows)
 
         n = await with_db_retry(
@@ -93,8 +89,6 @@ async def batched_mark_stale_jobs_inactive(
             max_delay=max_delay,
             rollback=session.rollback,
         )
-        if changed_ids and commit:
-            await invalidate_job_detail_cache(changed_ids)
         total += n
         # FOR UPDATE SKIP LOCKED can return fewer than batch_size rows while
         # more remain, so only an empty batch ends the loop. A batch that

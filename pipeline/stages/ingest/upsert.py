@@ -16,7 +16,6 @@ from pipeline.domain import JobSchema
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert, count_change_reasons
 from pipeline.stages.ingest.deduplication import deduplicate_jobs
 from pipeline.infra.models import PipelineJobSighting
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.infra.pipeline_config import get_config
 
 logger = logging.getLogger(__name__)
@@ -75,15 +74,12 @@ async def upsert_jobs(
             await db.execute(sightings_stmt)
             result = await db.execute(changed_only_job_upsert(rows))
             returned = result.fetchall()
-            changed_ids = [row[0] for row in returned]
             change_reasons = count_change_reasons(returned)
-            changed = len(changed_ids)
+            changed = len(returned)
             await db.commit()
         except Exception:
             await db.rollback()
             raise
-
-        await invalidate_job_detail_cache(changed_ids)
 
         db.expunge_all()
         await asyncio.sleep(0)

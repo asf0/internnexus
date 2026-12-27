@@ -60,6 +60,7 @@ x-pooled-db-env: &pooled-db-env
   POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}}
   POSTGRES_HOST: pgbouncer
   POSTGRES_PORT: "6432"
+  DB_STATEMENT_CACHE_SIZE: ${DB_STATEMENT_CACHE_SIZE:-}
 
 services:
   db:
@@ -250,9 +251,7 @@ services:
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
       REDIS_URL: ${REDIS_URL:-}
       FRONTEND_INTERNAL_URL: http://frontend:3000
-      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
-      BENCHMARK_COUNTERS_ENABLED: ${BENCHMARK_COUNTERS_ENABLED:-false}
-      BENCHMARK_COUNTERS_SECRET: ${BENCHMARK_COUNTERS_SECRET:-}
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -341,7 +340,7 @@ services:
       GH_CLIENT_SECRET: ${GH_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:-}
     depends_on:
       backend:
         condition: service_healthy
@@ -382,14 +381,12 @@ services:
       GREENHOUSE_API_URL: ${GREENHOUSE_API_URL:-}
       LEVER_API_URL: ${LEVER_API_URL:-}
       ASHBY_API_URL: ${ASHBY_API_URL:-}
-      SIMPLIFY_JOBS_INTERN_URL: ${SIMPLIFY_JOBS_INTERN_URL:-}
-      SIMPLIFY_JOBS_NEW_GRAD_URL: ${SIMPLIFY_JOBS_NEW_GRAD_URL:-}
       # Persistent run state, incl. the curated ATS slug roster
       # (discovery/discovered_companies.json). Must be writable by uid 1000.
       DATA_DIR: /app/data
       DISCOVERY_OUTPUT_DIR: /app/data/discovery
       FRONTEND_INTERNAL_URL: http://frontend:3000
-      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:?JOB_CACHE_REVALIDATION_SECRET is required}
+      JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET:-}
     volumes:
       - ./data/pipeline:/app/data
     depends_on:

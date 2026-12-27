@@ -405,6 +405,18 @@ def test_snapshot_upsert_only_refreshes_verification_when_verified() -> None:
     assert "last_verified_at" in unverified.split("ON CONFLICT")[0]
 
 
+def test_snapshot_upsert_does_not_write_manifest() -> None:
+    """F-0307 Phase 1: job_board_snapshots.manifest is no longer dual-written."""
+    snapshot = build_board_snapshot([_job("https://example.com/jobs/1")])
+    compiled = board_snapshots._snapshot_upsert(
+        board_snapshots.JobSource.greenhouse, "x", snapshot
+    ).compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+
+    assert "manifest" not in sql
+    assert "manifest" not in compiled.params
+
+
 @pytest.mark.asyncio
 async def test_membership_writes_touch_only_rows_that_differ() -> None:
     session = _Session()

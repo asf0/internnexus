@@ -295,11 +295,13 @@ async def test_bootstrap_rerun_then_reconcile_diffs_against_existing_members(ses
     snapshot = build_board_snapshot([c])
     await reconcile_board(session, "greenhouse", "boot", snapshot)
     assert await _members(session, "boot") == {fingerprint_for(b): True, fingerprint_for(c): False}
-    # The rollback-compatibility manifest always matches the membership rows.
-    assert await _stored_manifest(session, "boot") == {
-        fingerprint_for(b): "pending:" + build_board_snapshot([b]).manifest[fingerprint_for(b)],
-        fingerprint_for(c): snapshot.manifest[fingerprint_for(c)],
-    }
+    # Membership lives exclusively in job_board_memberships; manifest stays at its empty default.
+    assert await _stored_manifest(session, "boot") == {}
+    stored_hash = await session.scalar(
+        text("SELECT board_hash FROM job_board_snapshots WHERE company_slug = 'boot'")
+    )
+    assert stored_hash is not None
+    assert stored_hash != snapshot.board_hash
 
 
 @pytest.mark.asyncio

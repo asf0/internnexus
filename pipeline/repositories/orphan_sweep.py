@@ -42,7 +42,6 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pipeline.infra.job_cache import invalidate_job_detail_cache
 from pipeline.repositories.db_retry import with_db_retry
 
 logger = logging.getLogger(__name__)
@@ -252,14 +251,12 @@ async def sweep_orphaned_jobs(
     deactivated = 0
     for start in range(0, len(orphan_ids), batch_size):
         chunk = orphan_ids[start : start + batch_size]
-        batch_ids: list = []
 
         async def _batch() -> int:
-            batch_ids.clear()
             result = await session.execute(text(_DEACTIVATE_IDS_SQL), {"ids": chunk})
-            batch_ids.extend(row[0] for row in result.fetchall())
+            count = len(result.fetchall())
             await session.commit()
-            return len(batch_ids)
+            return count
 
         n = await with_db_retry(
             _batch,
@@ -268,8 +265,6 @@ async def sweep_orphaned_jobs(
             max_delay=max_delay,
             rollback=session.rollback,
         )
-        if batch_ids:
-            await invalidate_job_detail_cache(batch_ids)
         deactivated += n
         if start + batch_size < len(orphan_ids):
             logger.info("Orphan sweep: deactivated %d job(s) so far", deactivated)
