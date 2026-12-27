@@ -104,11 +104,29 @@ describe('hub routes in the sitemap', () => {
   });
 
   it('keeps static pages ahead of hubs so a cap only drops hubs', () => {
-    const routes = buildStaticRoutes('https://example.com', {
-      companies: ['a'],
-      categories: ['b'],
-    });
-    const base = buildStaticRoutes('https://example.com');
+    const now = new Date('2026-12-27T00:00:00.000Z');
+    const routes = buildStaticRoutes(
+      'https://example.com',
+      {
+        companies: ['a'],
+        categories: ['b'],
+      },
+      now
+    );
+    const base = buildStaticRoutes('https://example.com', undefined, now);
     expect(routes.slice(0, base.length)).toEqual(base);
+  });
+
+  it('stamps dynamic static routes with a single shared timestamp', () => {
+    const now = new Date('2026-12-27T00:00:00.000Z');
+    const routes = buildStaticRoutes('https://example.com', undefined, now);
+    const byUrl = new Map(routes.map((route) => [route.url, route.lastModified]));
+
+    expect(byUrl.get('https://example.com')).toEqual(now);
+    expect(byUrl.get('https://example.com/companies')).toEqual(now);
+    expect(byUrl.get('https://example.com/categories')).toEqual(now);
+    expect(byUrl.get('https://example.com/about')).toEqual(new Date('2026-07-03'));
+    expect(byUrl.get('https://example.com/privacy')).toEqual(new Date('2026-07-03'));
+    expect(byUrl.get('https://example.com/terms')).toEqual(new Date('2026-07-03'));
   });
 });
