@@ -767,7 +767,6 @@ async def test_location_cleanup_updates_job_and_search_vector_once(
                 city="Denver",
                 state="Colorado",
                 country="United States",
-                is_remote=False,
             )
         ]
     )

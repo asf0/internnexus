@@ -152,12 +152,7 @@ def get_ashby_slugs() -> list[str]:
     Generic company names produce many false 404s on Ashby because Ashby board
     slugs are usually discovered-specific and do not match public company names.
     """
+    from pipeline.stages.ingest.sources.ashby import ASHBY_KNOWN_SLUGS
+
     discovered = load_roster().get("ashby", [])
-    try:
-        from pipeline.stages.ingest.sources.ashby import ASHBY_KNOWN_SLUGS
-    except ImportError as exc:
-        logger.warning("Could not load known Ashby slugs: %s", exc)
-        known = []
-    else:
-        known = ASHBY_KNOWN_SLUGS
-    return sorted(set(discovered + known))
+    return sorted(set(discovered + ASHBY_KNOWN_SLUGS))

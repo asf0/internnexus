@@ -28,7 +28,7 @@ def test_extract_batch_categories_accepts_json_array_in_input_order():
         ]
     )
 
-    assert classifier_mod._extract_batch_categories(raw, 2) == [
+    assert classifier_mod_response_parser._extract_batch_categories(raw, 2) == [
         ("software_engineering", "ok", raw),
         ("finance", "ok", raw),
     ]
@@ -37,14 +37,14 @@ def test_extract_batch_categories_accepts_json_array_in_input_order():
 def test_extract_batch_categories_accepts_wrapped_results_and_rejects_missing():
     raw = json.dumps({"results": [{"id": "0", "category": "sales"}]})
 
-    assert classifier_mod._extract_batch_categories(raw, 2) == [
+    assert classifier_mod_response_parser._extract_batch_categories(raw, 2) == [
         ("sales", "ok", raw),
         (None, "missing_batch_result", raw),
     ]
 
 
 def test_extract_batch_categories_rejects_invalid_json():
-    assert classifier_mod._extract_batch_categories("not json", 2) == [
+    assert classifier_mod_response_parser._extract_batch_categories("not json", 2) == [
         (None, "invalid_json", "not json"),
         (None, "invalid_json", "not json"),
     ]
@@ -337,7 +337,7 @@ async def test_fallback_does_not_deadlock_with_a_single_request_slot(monkeypatch
 def test_batch_reply_with_duplicate_or_foreign_ids_is_an_invalid_shape(reply):
     raw = json.dumps(reply)
 
-    assert classifier_mod._extract_batch_categories(raw, 2) == [(None, "invalid_json_shape", raw)] * 2
+    assert classifier_mod_response_parser._extract_batch_categories(raw, 2) == [(None, "invalid_json_shape", raw)] * 2
 
 
 @pytest.mark.asyncio

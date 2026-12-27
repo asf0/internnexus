@@ -14,18 +14,10 @@ from pipeline.stages.classification.llm_client import (
     ClassificationTimeoutError,
     RequestRejectedError,
 )
-from pipeline.stages.classification.response_parser import (  # noqa: F401  # re-exported for existing tests
-    _extract_batch_categories,
-    _extract_canonical_category,
-    _map_category_strict,
-    _normalize_slug_token,
-)
 from pipeline.stages.classification.rejections import (
     MAX_REJECTION_SAMPLES_PER_BATCH,
     _append_rejection_events,
     _extract_rejection_slug_candidates,
-    _get_rejection_log_path,  # noqa: F401  # re-exported for existing tests
-    _rotate_rejection_logs,  # noqa: F401  # re-exported for existing tests
     _write_unmapped_categories,
 )
 from pipeline.infra.singletons import SingletonManager

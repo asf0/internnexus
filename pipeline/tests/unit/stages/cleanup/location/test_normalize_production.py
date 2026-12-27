@@ -10,11 +10,10 @@ from __future__ import annotations
 import pytest
 
 from pipeline.stages.cleanup.location_parser import _parse_location_only
-from pipeline.stages.cleanup.metadata import _merge_location_results
 
 
 def _parse(location: str) -> tuple[str | None, str | None, str | None]:
-    final, _ = _merge_location_results(location, dict(_parse_location_only(location)))
+    final = _parse_location_only(location)
     return final["city"], final["state"], final["country"]
 
 
@@ -155,6 +154,14 @@ def _parse(location: str) -> tuple[str | None, str | None, str | None]:
         ("Greater Noida, India", ("Greater Noida", None, "India")),
         ("Greater Noida, Uttar Pradesh, India", ("Greater Noida", "Uttar Pradesh", "India")),
         ("Anyang, South Korea", ("Anyang", None, "South Korea")),
+        # Country-only aliases (B-0184) must normalize to country with city=None.
+        ("Türkiye", (None, None, "Turkey")),
+        ("Turkiye", (None, None, "Turkey")),
+        ("The Netherlands", (None, None, "Netherlands")),
+        ("Russian Federation", (None, None, "Russia")),
+        ("Republic of Korea", (None, None, "South Korea")),
+        ("Deutschland", (None, None, "Germany")),
+        ("gb", (None, None, "United Kingdom")),
     ],
 )
 def test_production_location(location: str, expected) -> None:

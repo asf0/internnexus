@@ -22,7 +22,6 @@ from pipeline.stages.cleanup import batch_updater as bp
 from pipeline.stages.cleanup import exporter as ex_mod
 from pipeline.stages.cleanup import normalizer as norm_mod
 from pipeline.stages.cleanup.location_parser import _parse_location_only
-from pipeline.stages.cleanup.location.cache import ParsedLocation
 from pipeline.stages.cleanup.location.constants import (
     CITY_STATE_NAMES,
     MAJOR_CITY_STATE_NAMES,
@@ -79,11 +78,11 @@ def test_parser_golden(case, fake_location_cache):
         for loc, fields in case["preload"].items():
             fake_location_cache.preload(
                 loc,
-                ParsedLocation(
-                    city=fields.get("city"),
-                    state=fields.get("state"),
-                    country=fields.get("country"),
-                ),
+                {
+                    "city": fields.get("city"),
+                    "state": fields.get("state"),
+                    "country": fields.get("country"),
+                },
             )
     result = _parse_location_only(case["input"])
     expected = case["expected"]
@@ -118,7 +117,6 @@ async def test_production_golden(case, monkeypatch, fake_location_cache, make_fa
         since=None,
         process_all=True,
         limit=limit,
-        parse_concurrency=2,
         chunk_size=chunk_size,
         location_cache_max_size=location_cache_max_size,
     )
@@ -223,14 +221,19 @@ async def test_normalizer_sql_invariants() -> None:
         assert f"SET {col}=trim(jobs.{col})" in sql
         assert f"jobs.{col} IS DISTINCT FROM trim(jobs.{col})" in sql
 
-    # 2. No identity state remaps (old == new) are emitted
-    single_state_remaps = [
-        params
-        for sql, params in session.executed
-        if "SET state=%(state)s::VARCHAR WHERE jobs.state = %(state_1)s::VARCHAR" in sql and "country=" not in sql
-    ]
-    assert single_state_remaps
-    assert all(p["state"] != p["state_1"] for p in single_state_remaps)
+    # 2. Countries-as-states and non-identity state remaps are batched into CASE updates
+    case_updates = [(sql, params) for sql, params in session.executed if "CASE jobs.state" in sql]
+    assert len(case_updates) == 2
+    assert "SET state=%(state)s::VARCHAR, country=CASE jobs.state" in case_updates[0][0]
+    assert "SET state=CASE jobs.state" in case_updates[1][0]
+    # Verify no identity WHEN x THEN x pairs exist in the state remap CASE statement
+    state_case_sql, state_case_params = case_updates[1]
+    assert "jobs.state IN" in state_case_sql
+    # Even-indexed CASE params are WHEN keys, odd-indexed are THEN values
+    case_items = [v for k, v in state_case_params.items() if k.startswith("param_")]
+    assert case_items and len(case_items) % 2 == 0
+    for old_val, new_val in zip(case_items[::2], case_items[1::2]):
+        assert old_val != new_val
 
     # 3. Region-named city clearing guards real cities and exempts city-states & major city-states
     city_in_calls = [(sql, params) for sql, params in session.executed if "lower(jobs.city) IN" in sql]

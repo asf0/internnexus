@@ -172,15 +172,11 @@ async def load_snapshot(
     session: AsyncSession,
     source: JobSource | str,
     company_slug: str,
-    *,
-    for_update: bool = False,
 ) -> JobBoardSnapshot | None:
     statement = select(JobBoardSnapshot).where(
         JobBoardSnapshot.source == JobSource(source),
         JobBoardSnapshot.company_slug == company_slug,
     )
-    if for_update:
-        statement = statement.with_for_update()
     result = await session.execute(statement)
     return result.scalar_one_or_none()
 
@@ -204,6 +200,22 @@ async def load_manifest(session: AsyncSession, source: JobSource | str, company_
     }
 
 
+def _is_carried_hash():
+    """SQL predicate matching carried membership hashes (``c<N>:<hash>``)."""
+    return JobBoardMembership.content_hash.like("c%:%")
+
+
+def _unsettled_board_exists():
+    """EXISTS predicate matching boards with any pending or carried membership."""
+    return exists(
+        select(JobBoardMembership.fingerprint).where(
+            JobBoardMembership.source == JobBoardSnapshot.source,
+            JobBoardMembership.company_slug == JobBoardSnapshot.company_slug,
+            (JobBoardMembership.pending.is_(True)) | _is_carried_hash(),
+        )
+    )
+
+
 def _settled_members(source: JobSource):
     """Members listed by their board's last fetch: neither pending nor carried.
 
@@ -214,7 +226,7 @@ def _settled_members(source: JobSource):
     return (
         (JobBoardMembership.source == source)
         & JobBoardMembership.pending.is_(False)
-        & ~JobBoardMembership.content_hash.regexp_match("^" + _CARRY_RE.pattern)
+        & ~_is_carried_hash()
     )
 
 
@@ -249,17 +261,10 @@ async def load_settled_board_hashes(
     normalized_sources = [JobSource(s) for s in sources]
     if not normalized_sources:
         return {}
-    unsettled = exists(
-        select(JobBoardMembership.fingerprint).where(
-            JobBoardMembership.source == JobBoardSnapshot.source,
-            JobBoardMembership.company_slug == JobBoardSnapshot.company_slug,
-            (JobBoardMembership.pending.is_(True)) | (JobBoardMembership.content_hash.like("c%:%")),
-        )
-    )
     result = await session.execute(
         select(JobBoardSnapshot.source, JobBoardSnapshot.company_slug, JobBoardSnapshot.board_hash).where(
             JobBoardSnapshot.source.in_(normalized_sources),
-            ~unsettled,
+            ~_unsettled_board_exists(),
         )
     )
     return {
@@ -316,17 +321,10 @@ async def load_settled_dormant_boards(
     normalized_sources = [JobSource(s) for s in sources]
     if not normalized_sources:
         return {}
-    unsettled = exists(
-        select(JobBoardMembership.fingerprint).where(
-            JobBoardMembership.source == JobBoardSnapshot.source,
-            JobBoardMembership.company_slug == JobBoardSnapshot.company_slug,
-            (JobBoardMembership.pending.is_(True)) | (JobBoardMembership.content_hash.like("c%:%")),
-        )
-    )
     filters = [
         JobBoardSnapshot.source.in_(normalized_sources),
         JobBoardSnapshot.job_count > 0,
-        ~unsettled,
+        ~_unsettled_board_exists(),
     ]
     if active_window_days > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(days=active_window_days)
@@ -512,12 +510,13 @@ async def _reconcile_board_once(
 ) -> BoardReconcileStats:
     """Atomically reconcile one successfully fetched board without sightings.
 
-    An unchanged hash returns after the locking read, creating no writes and no
-    commit. Changed boards batch statements for bounded parameter sizes while
-    retaining a single transaction and commit. A fingerprint missing from this
-    fetch is deactivated only once it's been missing for two consecutive
-    reconciles (see `_PENDING_PREFIX`), so a single scrape gap doesn't read as
-    a closure.
+    An unchanged hash returns after a non-locking snapshot read, issuing a
+    single-column ``last_verified_at`` refresh only when verification is due
+    (and creating no writes or commits otherwise). Changed boards batch
+    statements for bounded parameter sizes while retaining a single transaction
+    and commit. A fingerprint missing from this fetch is deactivated only once
+    it's been missing for two consecutive reconciles (see `_PENDING_PREFIX`),
+    so a single scrape gap doesn't read as a closure.
 
     ``preserve_missing`` keeps a fetch from deactivating anything: new and
     changed postings are still upserted and every missing fingerprint is carried

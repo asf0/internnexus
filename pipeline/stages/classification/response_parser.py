@@ -53,21 +53,6 @@ def _find_json_object(raw_output: str) -> dict | None:
     return first
 
 
-def _extract_json_category(raw_output: str) -> str | None:
-    """Extract category value from JSON output if present."""
-    if not raw_output:
-        return None
-
-    payload = _find_json_object(raw_output)
-    if payload is None:
-        return None
-
-    category_value = payload.get("category")
-    if not isinstance(category_value, str):
-        return None
-    return _normalize_slug_token(category_value)
-
-
 def _normalize_slug_token(raw_token: str) -> str | None:
     """Normalize one token candidate into a category-like slug."""
     if not raw_token:

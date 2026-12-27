@@ -133,20 +133,29 @@ async def check_job_apis() -> HealthCheckResult:
     # An unset URL (the optional Simplify lists) has nothing to check.
     endpoints = {name: endpoint for name, endpoint in endpoints.items() if endpoint[0]}
 
-    details: dict[str, Any] = {}
+    async def _probe(
+        client: httpx.AsyncClient,
+        name: str,
+        url: str,
+        params: dict[str, str] | None,
+        accepted: set[int],
+    ) -> tuple[str, dict[str, Any]]:
+        try:
+            response = await client.get(url, params=params)
+            return name, {
+                "healthy": response.status_code in accepted,
+                "status_code": response.status_code,
+                "url": url,
+            }
+        except Exception as exc:  # noqa: BLE001  # health report preserves each service failure
+            logger.debug("%s health check failed: %s", name, exc)
+            return name, {"healthy": False, "url": url, "error": str(exc)}
+
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for name, (url, params, accepted) in endpoints.items():
-            try:
-                response = await client.get(url, params=params)
-                healthy = response.status_code in accepted
-                details[name] = {
-                    "healthy": healthy,
-                    "status_code": response.status_code,
-                    "url": url,
-                }
-            except Exception as exc:  # noqa: BLE001  # health report preserves each service failure
-                details[name] = {"healthy": False, "url": url, "error": str(exc)}
-                logger.debug("%s health check failed: %s", name, exc)
+        probed = await asyncio.gather(
+            *(_probe(client, name, url, params, accepted) for name, (url, params, accepted) in endpoints.items())
+        )
+    details: dict[str, Any] = dict(probed)
 
     failed = [name for name, detail in details.items() if not detail["healthy"]]
     return HealthCheckResult(

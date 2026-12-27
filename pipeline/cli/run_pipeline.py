@@ -2,12 +2,12 @@
 """
 Complete job pipeline: fetch jobs, cleanup, classify, and embed.
 
-This script runs the full pipeline:
-1. Ingest - Record sightings and upsert changed jobs
-2. Delete inactive - Remove jobs absent from completed sightings
-3. Cleanup locations - Normalize city/state/country fields
-4. Classify jobs - LLM-based category classification
-5. Generate embeddings - Create vector embeddings for job matching
+This script runs the full pipeline in canonical ``PIPELINE_STEPS`` order:
+1. Ingest - Fetch postings, record sightings, and upsert changed jobs
+2. Delete inactive - Deactivate (never delete) orphaned jobs via snapshot reconciliation and guarded sweep
+3. Cleanup locations - Normalize city/state/country fields and fill job_type/work_mode
+4. Generate embeddings - Create vector embeddings for job matching and local classification
+5. Classify jobs - Local embedding+title classifier with LLM fallback
 
 Run modes:
   - Full pipeline:    internnexus-pipeline

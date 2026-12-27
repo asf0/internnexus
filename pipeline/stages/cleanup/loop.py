@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from pipeline.stages.cleanup.metadata import _merge_location_results
 from pipeline.stages.cleanup.location_parser import _parse_location_only
 from pipeline.stages.cleanup.location.source_fields import SOURCES_WITH_STRUCTURED_LOCATION
 from pipeline.stages.cleanup.location.state_parser import normalize_state_name
@@ -55,7 +54,6 @@ async def run_cleanup_loop(
     chunk_size: int,
     location_cache: LRUDict[str, dict],
     emit: Callable[[list[CleanupRecord]], Awaitable[int]],
-    prepare_unknown: Callable[[list[str]], Awaitable[None]],
     after_batch: Callable[[], None] | None = None,
     limit: int | None = None,
 ) -> CleanupLoopStats:
@@ -67,20 +65,21 @@ async def run_cleanup_loop(
 
     last_id = None
     while True:
-        if limit and total_processed >= limit:
+        if limit is not None and total_processed >= limit:
             break
 
+        fetch_limit = min(chunk_size, limit - total_processed) if limit is not None else chunk_size
         jobs = await repo.fetch_jobs_batch_keyset(
             since=since,
             process_all=process_all,
             last_id=last_id,
-            limit=chunk_size,
+            limit=fetch_limit,
         )
         if not jobs:
             break
 
         last_id = jobs[-1].id
-        batch_records, processed = await _prepare_batch_records(jobs, location_cache, prepare_unknown, limit, total_processed)
+        batch_records, processed = _prepare_batch_records(jobs, location_cache, limit, total_processed)
         total_processed += processed
 
         if batch_records:
@@ -90,7 +89,8 @@ async def run_cleanup_loop(
             after_batch()
 
         if total_processed % 5000 == 0:
-            logger.info(f"Processed {total_processed}/{min(total_count, limit or total_count)} jobs...")
+            target = min(total_count, limit) if limit is not None else total_count
+            logger.info(f"Processed {total_processed}/{target} jobs...")
 
     return CleanupLoopStats(
         processed=total_processed,
@@ -99,14 +99,11 @@ async def run_cleanup_loop(
     )
 
 
-async def _prepare_batch_records(jobs, location_cache, prepare_unknown, limit, processed_so_far: int) -> tuple[list[CleanupRecord], int]:
-    unknown = sorted({job.location for job in jobs if job.location and job.location not in location_cache})
-    if unknown:
-        await prepare_unknown(unknown)
+def _prepare_batch_records(jobs, location_cache, limit, processed_so_far: int) -> tuple[list[CleanupRecord], int]:
     records: list[CleanupRecord] = []
     processed = 0
     for job in jobs:
-        if limit and processed_so_far + processed >= limit:
+        if limit is not None and processed_so_far + processed >= limit:
             break
         processed += 1
         record = _cleanup_record(job, location_cache)
@@ -130,8 +127,18 @@ def _cleanup_record(job, location_cache) -> CleanupRecord | None:
     parsed = location_cache.get(location)
     if parsed is None:
         parsed = _parse_location_only(location)
+        if parsed.get("state"):
+            parsed["state"] = normalize_state_name(parsed["state"])
         location_cache[location] = parsed
-    if parsed.get("state"):
-        parsed["state"] = normalize_state_name(parsed["state"])
-    final, source = _merge_location_results(location, parsed)
-    return CleanupRecord(job.id, str(job.source), location, final["city"], final["state"], final["country"], job.city, job.state, job.country, source)
+    return CleanupRecord(
+        job.id,
+        str(job.source),
+        location,
+        parsed["city"],
+        parsed["state"],
+        parsed["country"],
+        job.city,
+        job.state,
+        job.country,
+        "location_string",
+    )

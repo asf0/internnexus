@@ -25,7 +25,6 @@ from pathlib import Path
 __all__ = [
     "PACKAGE_ROOT",
     "REPO_ROOT",
-    "WORKSPACE_ROOT",
     "PACKAGE_DATA_DIR",
     "OUTPUT_DIR",
     "CONFIG_PATH",
@@ -42,9 +41,6 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
 #: Repository checkout containing ``pipeline/``, ``backend/``, ``frontend/``.
 REPO_ROOT = PACKAGE_ROOT.parent
-
-#: Directory *above* the repository.
-WORKSPACE_ROOT = REPO_ROOT.parent
 
 #: Read-only lookup data bundled into the wheel.
 PACKAGE_DATA_DIR = PACKAGE_ROOT / "data"

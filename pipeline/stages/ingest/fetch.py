@@ -45,14 +45,7 @@ async def fetch_and_ingest(
 
     sync_id = sync_id or uuid4()
 
-    logger.info("=" * 60)
-    logger.info("STEP 2: Fetching and ingesting jobs...")
-    logger.info("Synchronization ID: %s", sync_id)
-    logger.info("=" * 60)
-
-    logger.info(
-        "Fetching from API sources (Greenhouse, Lever, Ashby, Recruitee, Workable, Rippling, SmartRecruiters)..."
-    )
+    logger.info("Starting job ingestion (sync_id=%s)", sync_id)
 
     # Own the session only when we created it; a supplied session stays open.
     session_ctx = AsyncSessionLocal() if session is None else nullcontext(session)
@@ -66,5 +59,4 @@ async def fetch_and_ingest(
             sync_id=sync_id,
         )
 
-    logger.info("Ingestion complete: %d jobs processed", result.total_fetched)
     return result

@@ -427,20 +427,21 @@ async def run_classify_step(
         logger.debug("No jobs to classify")
         return ClassifyStepResult(success_count=0, error_count=0, processed_count=0)
 
-    parked = (
-        await db.execute(
-            select(func.count())
-            .select_from(Job)
-            .where(Job.job_category.is_(None), Job.classification_failures >= max_attempts)
-        )
-    ).scalar()
-    if isinstance(parked, int) and parked and not quiet_when_empty:
-        logger.warning(
-            "Skipping %d uncategorized job(s) the LLM rejected %d times; they retry when their "
-            "title or description changes, or after a reset (see pipeline/README.md)",
-            parked,
-            max_attempts,
-        )
+    if not quiet_when_empty:
+        parked = (
+            await db.execute(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.job_category.is_(None), Job.classification_failures >= max_attempts)
+            )
+        ).scalar()
+        if isinstance(parked, int) and parked:
+            logger.warning(
+                "Skipping %d uncategorized job(s) the LLM rejected %d times; they retry when their "
+                "title or description changes, or after a reset (see pipeline/README.md)",
+                parked,
+                max_attempts,
+            )
 
     if total_jobs == 0:
         logger.info("No jobs to classify")
@@ -542,6 +543,9 @@ async def run_classify_step(
         while current is not None:
             rows, classification = current
             upcoming = await start_next_group()
+            # Release the read-only transaction opened by start_next_group() so
+            # no PostgreSQL transaction sits idle across LLM/embedding HTTP waits.
+            await db.rollback()
             categories_with_reason, batch_ephemeral, batch_unanswered = await classification
             if batch_ephemeral:
                 unanswered_embeddings = 0

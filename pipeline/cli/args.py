@@ -25,6 +25,9 @@ class PipelineArgumentParser(argparse.ArgumentParser):
             "--test": args.test,
             "--dry-run": args.dry_run,
             "--delete-inactive": args.delete_inactive,
+            "--allow-large-sweep": args.allow_large_sweep,
+            "--limit": args.limit is not None,
+            "--skip-check": args.skip_check,
         }
         if args.check:
             conflicts = [flag for flag, enabled in execution_flags.items() if enabled]
@@ -42,8 +45,14 @@ class PipelineArgumentParser(argparse.ArgumentParser):
             self.error("--interval requires --continuous")
 
     def _validate_step_options(self, args: argparse.Namespace) -> None:
+        if args.step and args.fresh:
+            self.error("--fresh cannot be combined with --step")
+        if args.step and args.resume:
+            self.error("--resume cannot be combined with --step")
         if args.delete_inactive and args.step != "ingest":
             self.error("--delete-inactive requires --step ingest")
+        if args.allow_large_sweep and args.step is not None and not (args.step == "ingest" and args.delete_inactive):
+            self.error("--allow-large-sweep with --step requires --step ingest --delete-inactive")
         if args.all and args.step != "cleanup":
             self.error("--all requires --step cleanup")
         if args.test and args.step != "cleanup":
@@ -121,5 +130,10 @@ Examples:
         action="store_true",
         help="Test mode for cleanup: write results to CSV without DB changes",
     )
-    parser.add_argument("--limit", type=int, default=None, help="Limit number of jobs to process (for --test mode)")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Limit number of jobs to process (cleanup, classify, or full run)",
+    )
     return parser

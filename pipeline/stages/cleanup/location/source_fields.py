@@ -17,9 +17,8 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_STATES,
     INVALID_CITY_PATTERNS,
     INVALID_STATES,
-    STATE_CODE_PATTERN,
 )
-from pipeline.stages.cleanup.location.country_parser import canonical_country
+from pipeline.stages.cleanup.location.country_parser import canonical_country, is_state_named_city
 from pipeline.stages.cleanup.location.state_parser import expand_state_abbreviation, normalize_state_name
 
 
@@ -93,10 +92,7 @@ def _drop_city(city: str, state: str | None, country: str) -> bool:
         is_fake_city(city)
         or (canonical_country(city, allow_iso2=False) == country and city.lower() not in CITY_STATE_NAMES)
         # "Ontario" alone is the province; "Ontario, California" is a city.
-        or (
-            is_country_or_state_name(city)
-            and (state is None or state.lower() == city.lower() or re.match(STATE_CODE_PATTERN, state) is not None)
-        )
+        or (is_country_or_state_name(city) and not is_state_named_city(city, state, country))
         or any(pattern.search(city) for pattern in INVALID_CITY_PATTERNS)
     )
 

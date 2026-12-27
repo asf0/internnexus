@@ -42,7 +42,6 @@ async def fetch_one(
     semaphore: asyncio.Semaphore,
     source_name: str,
     source_404_cache: dict[str, float],
-    cache_lock: asyncio.Lock,
     cooldown_hours: int,
     run_id: str | None,
     executor: Executor | None = None,
@@ -73,16 +72,14 @@ async def fetch_one(
                     return context.run(fetch_func, slug)
 
                 jobs = await asyncio.get_running_loop().run_in_executor(executor, run_fetch)
-            async with cache_lock:
-                source_404_cache.pop(slug, None)
+            source_404_cache.pop(slug, None)
             return jobs, None
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code if exc.response is not None else 0
             if status_code == 404:
                 cooldown_until = time.time() + (max(1, cooldown_hours) * 3600)
-                async with cache_lock:
-                    confirmed = slug in source_404_cache
-                    source_404_cache[slug] = -cooldown_until if confirmed else cooldown_until
+                confirmed = slug in source_404_cache
+                source_404_cache[slug] = -cooldown_until if confirmed else cooldown_until
                 logger.info(
                     "%s slug '%s' returned %s 404; skipping for %dh",
                     source_name,

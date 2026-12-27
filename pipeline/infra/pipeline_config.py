@@ -22,10 +22,8 @@ class PipelineConfig(BaseModel):
 
 
 class CleanupConfig(BaseModel):
-    parse_concurrency: int = 12
     chunk_size: int = 5000
     location_cache_max_size: int = 10_000
-    warm_batch: int = Field(default=500, ge=1)
 
 
 class IngestConfig(BaseModel):

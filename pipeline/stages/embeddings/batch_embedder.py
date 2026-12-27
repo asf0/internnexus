@@ -99,31 +99,20 @@ def _log_failed_job(
     _failed_logger.log(entry)
 
 
-def _classify_error(error: BaseException) -> tuple[str, bool]:
-    """Classify error as (error_type, is_retryable)."""
-    return classify_error(error)
-
-
 async def _fetch_job_ids_batch(
     db: AsyncSession,
     batch_size: int,
     after_id: UUID | None = None,
-    excluded_ids: set[UUID] | None = None,
 ) -> list[UUID]:
     """Fetch a batch of job IDs without embeddings or permanent skip markers."""
     cleaned_text = embedding_candidate_text_sql()
     stmt = (
         select(Job.id)
-        .where(Job.is_active.is_(True))
-        .where(Job.description_embedding.is_(None))
-        .where(Job.embedding_skip_reason.is_(None))
-        .where(_embedding_recency_filter())
+        .where(*_pending_embedding_filters())
         .where(func.length(cleaned_text) >= MIN_EMBEDDABLE_TEXT_LENGTH)
         .order_by(Job.id)
         .limit(batch_size)
     )
-    if excluded_ids:
-        stmt = stmt.where(Job.id.notin_(excluded_ids))
     if after_id is not None:
         stmt = stmt.where(Job.id > after_id)
 
@@ -242,31 +231,16 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
         text = clean_text_for_embedding(desc_str)
         text_length = len(text)
 
-        if not text:
-            skipped_jobs.append((job.id, "empty_text"))
+        skip_reason = "empty_text" if not text else ("too_short" if text_length < MIN_EMBEDDABLE_TEXT_LENGTH else None)
+        if skip_reason is not None:
+            skipped_jobs.append((job.id, skip_reason))
             skipped_entries.append(
                 {
                     "timestamp": timestamp,
                     "job_id": str(job.id),
                     "company": job.company,
                     "title": job.title,
-                    "reason": "empty_text",
-                    "text_length": text_length,
-                }
-            )
-            if len(skipped_entries) >= LOG_FLUSH_BATCH_SIZE:
-                _skipped_logger.log_many(skipped_entries)
-                skipped_entries.clear()
-            continue
-        if text_length < MIN_EMBEDDABLE_TEXT_LENGTH:
-            skipped_jobs.append((job.id, "too_short"))
-            skipped_entries.append(
-                {
-                    "timestamp": timestamp,
-                    "job_id": str(job.id),
-                    "company": job.company,
-                    "title": job.title,
-                    "reason": "too_short",
+                    "reason": skip_reason,
                     "text_length": text_length,
                 }
             )
@@ -395,7 +369,7 @@ async def _embed_sub_batch(
     except (asyncio.CancelledError, EmbeddingAuthError):
         raise
     except Exception as e:  # noqa: BLE001  # any embedding failure is classified and recorded per job
-        _, is_retryable = _classify_error(e)
+        _, is_retryable = classify_error(e)
         if is_retryable or len(batch_jobs) == 1:
             return [], [(job, e) for job in batch_jobs]
         logger.warning(
@@ -450,8 +424,7 @@ async def _embed_and_save(
         permanent_jobs: list[Job] = []
         for error in {id(err): err for _, err in failures}.values():
             group = [job for job, err in failures if err is error]
-            batch_success, batch_errors, batch_failed = _handle_batch_error(group, error, batch_num, retry_attempt)
-            success += batch_success
+            batch_errors, batch_failed = _handle_batch_error(group, error, batch_num, retry_attempt)
             errors += batch_errors
             failed.extend(batch_failed)
             if batch_errors:
@@ -495,16 +468,16 @@ def _handle_batch_error(
     error: BaseException,
     batch_num: int,
     retry_attempt: int,
-) -> tuple[int, int, list[tuple[UUID, BaseException]]]:
+) -> tuple[int, list[tuple[UUID, BaseException]]]:
     """Handle an error during batch embedding."""
-    error_type, is_retryable = _classify_error(error)
+    error_type, is_retryable = classify_error(error)
     failed: list[tuple[UUID, BaseException]] = []
 
     if is_retryable:
         for job in batch_jobs:
             failed.append((job.id, error))
         logger.warning(f"  Batch {batch_num} sub-batch error (retryable): {error_type} - {error}")
-        return 0, 0, failed
+        return 0, failed
 
     for job in batch_jobs:
         _log_failed_job(
@@ -517,7 +490,7 @@ def _handle_batch_error(
             title=job.title,
         )
     logger.warning(f"  Batch {batch_num} sub-batch error (permanent): {error_type} - {error}")
-    return 0, len(batch_jobs), failed
+    return len(batch_jobs), failed
 
 
 async def _process_with_semaphore(

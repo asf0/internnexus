@@ -155,6 +155,9 @@ class _FakeSession:
     async def commit(self):
         self.commit_calls += 1
 
+    async def rollback(self):
+        pass
+
     def expunge_all(self):
         pass
 
@@ -567,9 +570,9 @@ async def test_runner_threads_sync_batch_and_retry_config(monkeypatch):
         return 11
 
     monkeypatch.setattr(runner_module, "AsyncSessionLocal", _SessionContext)
-    monkeypatch.setattr(runner_module, "mark_stale_jobs_inactive", _mark_stale)
+    monkeypatch.setattr(runner_module, "batched_mark_stale_jobs_inactive", _mark_stale)
 
-    assert await runner.step_mark_stale_jobs(None, expected_sync_id) == 11
+    assert await runner.step_mark_stale_jobs(expected_sync_id) == 11
     expected = {
         "batch_size": 100,
         "max_attempts": 5,
@@ -787,7 +790,7 @@ async def test_explicit_ai_step_fails_when_endpoint_unreachable(monkeypatch, ste
     """`--step classify|embed` and admin step commands must not report success after a skip."""
     from pipeline.runtime import services
 
-    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+    monkeypatch.setattr(services, "trim_process_memory", lambda: None)
 
     class _Runner:
         results: dict = {"ai_steps_skipped": []}
@@ -808,7 +811,7 @@ async def test_explicit_ai_step_succeeds_after_an_earlier_skip(monkeypatch):
     """A stale skip from an earlier command in the same process must not fail a later success."""
     from pipeline.runtime import services
 
-    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+    monkeypatch.setattr(services, "trim_process_memory", lambda: None)
 
     class _Runner:
         def __init__(self):
@@ -1210,7 +1213,7 @@ async def test_rejected_jobs_are_remembered_only_while_the_same_run_is_resumed(n
 async def test_an_explicit_classify_step_tries_jobs_an_earlier_run_rejected(monkeypatch):
     from pipeline.runtime import services
 
-    monkeypatch.setattr(services, "cleanup_step_resources", lambda _step: _noop())
+    monkeypatch.setattr(services, "trim_process_memory", lambda: None)
     runner = PipelineRunner()
     runner._classify_rejected_ids.add("rejected-job")
     runner._rejected_ids_run_id = "run-1"

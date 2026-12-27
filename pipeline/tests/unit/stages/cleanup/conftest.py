@@ -8,23 +8,22 @@ import pytest
 
 from pipeline.repositories import LocationUpdate
 from pipeline.stages.cleanup import location_parser as parser_mod
-from pipeline.stages.cleanup.location.cache import ParsedLocation
 
 
 class FakeLocationCache:
-    """In-memory cache storing real ParsedLocation objects."""
+    """In-memory dict-like cache storing parsed location dicts."""
 
     def __init__(self) -> None:
-        self._store: dict[str, ParsedLocation] = {}
+        self._store: dict[str, dict[str, str | None]] = {}
 
-    def get(self, location: str) -> ParsedLocation | None:
+    def get(self, location: str) -> dict[str, str | None] | None:
         return self._store.get(location)
 
-    def set(self, location: str, result: ParsedLocation) -> None:
-        self._store[location] = result
+    def __setitem__(self, location: str, result: dict[str, str | None]) -> None:
+        self._store[location] = dict(result)
 
-    def preload(self, location: str, result: ParsedLocation) -> None:
-        self._store[location] = result
+    def preload(self, location: str, result: dict[str, str | None]) -> None:
+        self._store[location] = dict(result)
 
 
 class FakeCleanupJobRepo:

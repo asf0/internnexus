@@ -45,7 +45,6 @@ async def test_fetch_one_happy_path_returns_jobs_no_error() -> None:
         semaphore=asyncio.Semaphore(2),
         source_name="Greenhouse",
         source_404_cache={},
-        cache_lock=asyncio.Lock(),
         cooldown_hours=24,
         run_id="run-1",
     )
@@ -67,7 +66,6 @@ async def test_fetch_one_404_records_cooldown_and_error() -> None:
         semaphore=asyncio.Semaphore(1),
         source_name="Greenhouse",
         source_404_cache=cache,
-        cache_lock=asyncio.Lock(),
         cooldown_hours=2,
         run_id="run-404",
     )
@@ -97,7 +95,6 @@ async def test_fetch_one_second_404_confirms_retired_slug() -> None:
         semaphore=asyncio.Semaphore(1),
         source_name="Greenhouse",
         source_404_cache=cache,
-        cache_lock=asyncio.Lock(),
         cooldown_hours=2,
         run_id="run-confirm",
     )
@@ -118,7 +115,6 @@ async def test_fetch_one_success_clears_prior_404_marker() -> None:
         semaphore=asyncio.Semaphore(1),
         source_name="Greenhouse",
         source_404_cache=cache,
-        cache_lock=asyncio.Lock(),
         cooldown_hours=2,
         run_id="run-restored",
     )
@@ -142,7 +138,6 @@ async def test_fetch_one_non_404_http_error_records_error_no_cache_mutation() ->
         semaphore=asyncio.Semaphore(1),
         source_name="Lever",
         source_404_cache=cache,
-        cache_lock=asyncio.Lock(),
         cooldown_hours=24,
         run_id="run-500",
     )
@@ -169,7 +164,6 @@ async def test_fetch_one_generic_exception_records_error_no_cache_mutation() -> 
         semaphore=asyncio.Semaphore(1),
         source_name="Ashby",
         source_404_cache=cache,
-        cache_lock=asyncio.Lock(),
         cooldown_hours=24,
         run_id="run-boom",
     )
@@ -205,7 +199,6 @@ async def test_fetch_one_semaphore_serializes_concurrent_calls() -> None:
             semaphore=semaphore,
             source_name="Greenhouse",
             source_404_cache={},
-            cache_lock=asyncio.Lock(),
             cooldown_hours=24,
             run_id=None,
         )
@@ -225,7 +218,6 @@ async def test_fetch_one_semaphore_serializes_concurrent_calls() -> None:
                 semaphore=semaphore,
                 source_name="Greenhouse",
                 source_404_cache={},
-                cache_lock=asyncio.Lock(),
                 cooldown_hours=24,
                 run_id=None,
             )
@@ -258,7 +250,6 @@ async def test_detail_adapter_failure_is_a_fatal_http_error_without_cooldown(fak
             semaphore=asyncio.Semaphore(1),
             source_name="Rippling",
             source_404_cache=cache,
-            cache_lock=asyncio.Lock(),
             cooldown_hours=24,
             run_id="run-1",
         )

@@ -46,7 +46,7 @@ class RunnerProtocol(Protocol):
     _classify_rejected_ids: set[UUID]
     _rejected_ids_run_id: UUID | None
 
-    async def step_mark_stale_jobs(self, state: Any, sync_id: UUID) -> int:
+    async def step_mark_stale_jobs(self, sync_id: UUID) -> int:
         """Defined by :class:`~.steps.StepsMixin`."""
         ...
 

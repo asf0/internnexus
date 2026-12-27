@@ -231,7 +231,7 @@ async def test_generate_embeddings_honors_injected_session(monkeypatch):
 
     monkeypatch.setattr(embeddings_pipeline, "_initialize_embedder", lambda: fake_embedder)
 
-    async def _fake_run_pipeline(db, embedder, batch_size, parallel_batches):
+    async def _fake_run_pipeline(db, embedder, batch_size, parallel_batches, **_kwargs):
         captured["db"] = db
         captured["embedder"] = embedder
         captured["batch_size"] = batch_size
@@ -264,8 +264,15 @@ async def test_generate_embeddings_honors_injected_session(monkeypatch):
         ["--step", "delete_inactive"],
         ["--check", "--resume"],
         ["--check", "--continuous"],
+        ["--check", "--allow-large-sweep"],
+        ["--check", "--limit", "5"],
+        ["--check", "--skip-check"],
         ["--resume", "--fresh"],
         ["--dry-run", "--fresh"],
+        ["--step", "ingest", "--fresh"],
+        ["--step", "ingest", "--resume"],
+        ["--step", "cleanup", "--allow-large-sweep"],
+        ["--step", "ingest", "--allow-large-sweep"],
         ["--delete-inactive"],
     ],
 )
@@ -276,6 +283,14 @@ def test_cli_parser_rejects_incompatible_modes(argv) -> None:
         parser.parse_args(argv)
 
     assert exc_info.value.code == 2
+
+
+def test_cli_parser_allows_allow_large_sweep_with_ingest_delete_inactive() -> None:
+    parser = run_pipeline.build_parser(_fake_config())
+    args = parser.parse_args(["--step", "ingest", "--delete-inactive", "--allow-large-sweep"])
+    assert args.step == "ingest"
+    assert args.delete_inactive is True
+    assert args.allow_large_sweep is True
 
 
 @pytest.mark.asyncio

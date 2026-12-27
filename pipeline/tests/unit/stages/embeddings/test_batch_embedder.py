@@ -486,7 +486,9 @@ async def test_fetch_jobs_projects_only_embedding_and_retry_fields():
     ],
 )
 def test_classify_error_maps_types_and_retryability(error: BaseException, expected: tuple[str, bool]) -> None:
-    assert batch_embedder._classify_error(error) == expected
+    from pipeline.stages.embeddings.batch_records import classify_error
+
+    assert classify_error(error) == expected
 
 
 def test_empty_and_short_jobs_are_skipped_and_logged(tmp_path, monkeypatch) -> None:
@@ -558,7 +560,7 @@ def test_permanent_embedding_error_is_counted_and_logged(tmp_path, monkeypatch) 
         retry_attempt=0,
     )
 
-    assert result == (0, 1, [])
+    assert result == (1, [])
     record = json.loads(batch_embedder._get_failed_jobs_log_path().read_text().strip())
     assert record["error_type"] == "embedding_error"
     assert record["will_retry"] is False

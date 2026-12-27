@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from functools import lru_cache
 from typing import Any, Final
 from pipeline.infra.paths import PACKAGE_DATA_DIR, runtime_data_dir
@@ -96,7 +97,6 @@ def _category_without_job_suffix(category: str) -> str | None:
         "_administrator",
         "_manager",
         "_executive",
-        "_consulting",
         "_advisory",
         "_specialist",
         "_coordinator",
@@ -115,20 +115,36 @@ def _category_without_job_suffix(category: str) -> str | None:
     return None
 
 
-def _log_unmapped_category(category: str) -> None:
-    """Log unmapped categories to JSON for manual review."""
+def persist_unmapped_categories(candidates: Iterable[str]) -> int:
+    """Merge unmapped category candidates into unmapped_categories.json.
+
+    Returns the number of newly added entries.
+    """
+    incoming = set(candidates)
+    if not incoming:
+        return 0
+
     log_path = runtime_data_dir() / "unmapped_categories.json"
-    unmapped = set()
+    existing: set[str] = set()
     if log_path.exists():
         try:
-            unmapped = set(json.loads(log_path.read_text()))
+            existing = set(json.loads(log_path.read_text()))
         except json.JSONDecodeError:
-            unmapped = set()
+            existing = set()
 
-    if category not in unmapped:
-        unmapped.add(category)
+    before = len(existing)
+    existing.update(incoming)
+    added = len(existing) - before
+    if added:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            log_path.write_text(json.dumps(sorted(unmapped), indent=2))
+            log_path.write_text(json.dumps(sorted(existing), indent=2) + "\n")
         except OSError as exc:
-            logger.warning("Failed to write unmapped category to %s: %s", log_path, exc)
+            logger.warning("Failed to write unmapped categories to %s: %s", log_path, exc)
+            return 0
+    return added
+
+
+def _log_unmapped_category(category: str) -> None:
+    """Log one unmapped category to JSON for manual review."""
+    persist_unmapped_categories((category,))

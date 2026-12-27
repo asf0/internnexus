@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from internnexus_core.embedding import EmbeddingAuthError
@@ -69,19 +68,27 @@ async def generate_embeddings(
     if not quiet_when_empty and hasattr(embedder, "_model"):
         logger.info("Using OpenAI-compatible embedding API, model: %s", embedder._model)
 
-    extra: dict[str, Any] = {}
-    if not log_exact_remaining:
-        extra["log_exact_remaining"] = False
-    if quiet_when_empty:
-        extra["quiet_when_empty"] = True
-    if stop_event is not None:
-        extra["stop_event"] = stop_event
-
     if session is not None:
-        return await _run_embedding_pipeline(session, embedder, batch_size, parallel_batches, **extra)
+        return await _run_embedding_pipeline(
+            session,
+            embedder,
+            batch_size,
+            parallel_batches,
+            log_exact_remaining=log_exact_remaining,
+            quiet_when_empty=quiet_when_empty,
+            stop_event=stop_event,
+        )
 
     async with AsyncSessionLocal() as db:
-        return await _run_embedding_pipeline(db, embedder, batch_size, parallel_batches, **extra)
+        return await _run_embedding_pipeline(
+            db,
+            embedder,
+            batch_size,
+            parallel_batches,
+            log_exact_remaining=log_exact_remaining,
+            quiet_when_empty=quiet_when_empty,
+            stop_event=stop_event,
+        )
 
 
 def _initialize_embedder() -> EmbeddingService | None:
@@ -131,14 +138,6 @@ async def _run_embedding_pipeline(
 
     completed = False
     try:
-        # Forwarded only when given, so callers and test doubles that predate it keep working.
-        batch_extra: dict[str, Any] = {}
-        if stop_event is not None:
-            batch_extra["stop_event"] = stop_event
-        if quiet_when_empty:
-            batch_extra["quiet_when_empty"] = True
-        if "counters" in inspect.signature(_process_batches).parameters:
-            batch_extra["counters"] = counters
         result = await _process_batches(
             db,
             semaphore,
@@ -146,7 +145,9 @@ async def _run_embedding_pipeline(
             batch_size,
             effective_parallel_batches,
             pending_estimate=initial_count,
-            **batch_extra,
+            stop_event=stop_event,
+            quiet_when_empty=quiet_when_empty,
+            counters=counters,
         )
         counters.success, counters.errors, counters.skipped, retry_queue, cancelled = result
 
@@ -163,7 +164,6 @@ async def _run_embedding_pipeline(
                 db,
                 semaphore,
                 batch_size,
-                effective_parallel_batches,
                 counters.success,
                 counters.errors,
                 counters.skipped,
@@ -220,7 +220,6 @@ async def _handle_retries(
     db: AsyncSession,
     semaphore: asyncio.Semaphore,
     batch_size: int,
-    parallel_batches: int,
     total_success: int,
     total_errors: int,
     total_skipped: int,
@@ -229,10 +228,8 @@ async def _handle_retries(
     retry_result = await _process_retry_queue(
         retry_queue,
         embedder,
-        db,
         semaphore,
         batch_size,
-        parallel_batches=parallel_batches,
     )
     retry_success, retry_errors, retry_skipped, retry_queue = retry_result
     total_success += retry_success
@@ -304,7 +301,7 @@ async def _process_batches(
 
             done, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
             results = [_task_outcome(task) for task in done]
-            if _process_results(results, retry_queue, batch_size):
+            if _process_results(results):
                 # Let the batches already running finish; start no new ones.
                 cancelled = True
                 stopping = True
@@ -346,11 +343,7 @@ def _task_outcome(task: asyncio.Task[BatchResult]) -> BatchResult | BaseExceptio
     return task.exception() or task.result()
 
 
-def _process_results(
-    results: list,
-    retry_queue: list[tuple[UUID, str, str, int]],
-    batch_size: int,
-) -> bool:
+def _process_results(results: list) -> bool:
     """Process batch results and return if cancelled.
 
     Raises ``EmbeddingAuthError`` if any batch hit one: a rejected API key fails
@@ -359,7 +352,6 @@ def _process_results(
     batch's uncommitted writes, and those of batches still running (which are
     cancelled), are redone on the next run.
     """
-    del retry_queue, batch_size
     for result in results:
         if isinstance(result, EmbeddingAuthError):
             raise result

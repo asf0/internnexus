@@ -1,6 +1,6 @@
 """Geographic constants for location parsing and cleanup.
 
-Static lookup data lives in ``pipeline/location/data/location_constants.json`` so
+Static lookup data lives in ``pipeline/stages/cleanup/location/data/location_constants.json`` so
 it can be reviewed and extended without editing parser code. This module keeps
 backward-compatible constant names for existing pipeline imports.
 """
@@ -15,18 +15,11 @@ from typing import Any, Final, Pattern
 
 COUNTRY_UNITED_STATES: Final[str] = "United States"
 COUNTRY_UNITED_KINGDOM: Final[str] = "United Kingdom"
-COUNTRY_SOUTH_KOREA: Final[str] = "South Korea"
-COUNTRY_TURKEY: Final[str] = "Turkey"
-COUNTRY_CZECHIA: Final[str] = "Czechia"
 COUNTRY_INDIA: Final[str] = "India"
 COUNTRY_GERMANY: Final[str] = "Germany"
 COUNTRY_FRANCE: Final[str] = "France"
-COUNTRY_CHINA: Final[str] = "China"
-COUNTRY_JAPAN: Final[str] = "Japan"
 COUNTRY_CANADA: Final[str] = "Canada"
 COUNTRY_AUSTRALIA: Final[str] = "Australia"
-COUNTRY_NETHERLANDS: Final[str] = "Netherlands"
-COUNTRY_UAE: Final[str] = "United Arab Emirates"
 
 _DATA_PATH = Path(__file__).with_name("data") / "location_constants.json"
 
@@ -53,13 +46,21 @@ def _dict(name: str) -> dict[str, Any]:
 
 
 COUNTRIES: Final[frozenset[str]] = _frozenset("countries")
-COUNTRY_ALIASES: Final[dict[str, str]] = _dict("country_aliases")
-COUNTRIES_AS_CITIES: Final[frozenset[str]] = _frozenset("countries_as_cities")
-US_STATE_ABBREVIATIONS: Final[frozenset[str]] = _frozenset("us_state_abbreviations")
-STATES_AS_CITIES: Final[frozenset[str]] = _frozenset("states_as_cities")
+#: ISO 3166-1 alpha-2 code (upper case) -> canonical country name.
+ISO2_COUNTRIES: Final[dict[str, str]] = _dict("iso2_countries")
+#: Territories and countries missing from ``countries`` that ATS data uses.
+EXTRA_COUNTRIES: Final[frozenset[str]] = frozenset(ISO2_COUNTRIES.values()) - COUNTRIES
+#: Lower-case local-language names and variants -> canonical country name.
+COUNTRY_NAME_ALIASES: Final[dict[str, str]] = _dict("country_name_aliases")
+COUNTRIES_AS_CITIES: Final[frozenset[str]] = (
+    frozenset(c.lower() for c in COUNTRIES) | _frozenset("countries_as_cities") | frozenset(COUNTRY_NAME_ALIASES)
+)
 US_STATE_TO_ABBR: Final[dict[str, str]] = _dict("us_state_to_abbr")
-CANADIAN_PROVINCES: Final[frozenset[str]] = _frozenset("canadian_provinces")
+US_STATE_ABBREVIATIONS: Final[frozenset[str]] = frozenset(US_STATE_TO_ABBR.values())
+US_STATES_FULL: Final[frozenset[str]] = frozenset(k.lower() for k in US_STATE_TO_ABBR)
+STATES_AS_CITIES: Final[frozenset[str]] = _frozenset("states_as_cities")
 CANADIAN_PROVINCE_ABBREVIATIONS: Final[dict[str, str]] = _dict("canadian_province_abbreviations")
+CANADIAN_PROVINCES: Final[frozenset[str]] = frozenset(v.lower() for v in CANADIAN_PROVINCE_ABBREVIATIONS.values())
 INDIAN_STATES: Final[frozenset[str]] = _frozenset("indian_states")
 INDIAN_STATE_ABBR: Final[dict[str, str]] = _dict("indian_state_abbr")
 AUSTRALIAN_STATES: Final[frozenset[str]] = _frozenset("australian_states")
@@ -74,23 +75,18 @@ INVALID_CITY_PATTERNS: Final[list[Pattern[str]]] = [
 #: Used by Python and PostgreSQL.
 STATE_CODE_PATTERN: Final[str] = "^(?!Goa$)([A-Za-z]{2}-)?[A-Za-z0-9]{1,3}$"
 INVALID_STATES: Final[frozenset[str]] = _frozenset("invalid_states")
-CITIES_AS_STATES: Final[dict[str, str]] = _dict("cities_as_states")
+CITIES_AS_STATES: Final[frozenset[str]] = _frozenset("cities_as_states")
 COUNTRIES_AS_STATES: Final[dict[str, str]] = _dict("countries_as_states")
 STATE_MAPPINGS: Final[dict[str, str | None]] = _dict("state_mappings")
-COUNTRY_ABBREV_FULL_MATCH: Final[dict[str, str]] = _dict("country_abbrev_full_match")
-#: Territories and countries missing from ``countries`` that ATS data uses.
-EXTRA_COUNTRIES: Final[frozenset[str]] = _frozenset("extra_countries")
-#: ISO 3166-1 alpha-2 code (upper case) -> canonical country name.
-ISO2_COUNTRIES: Final[dict[str, str]] = _dict("iso2_countries")
-#: Lower-case local-language names and variants -> canonical country name.
-COUNTRY_NAME_ALIASES: Final[dict[str, str]] = _dict("country_name_aliases")
-US_STATES_FULL: Final[frozenset[str]] = _frozenset("us_states_full")
+COUNTRY_ABBREV_FULL_MATCH: Final[dict[str, str]] = {
+    code: ISO2_COUNTRIES.get(code.upper()) or COUNTRY_NAME_ALIASES[code]
+    for code in _required("country_abbrev_full_match")
+}
 FRENCH_REGIONS: Final[frozenset[str]] = _frozenset("french_regions")
 ITALIAN_REGIONS: Final[frozenset[str]] = _frozenset("italian_regions")
 SPANISH_REGIONS: Final[frozenset[str]] = _frozenset("spanish_regions")
 MEXICAN_STATES: Final[frozenset[str]] = _frozenset("mexican_states")
 BRAZILIAN_STATES: Final[frozenset[str]] = _frozenset("brazilian_states")
-COUNTRY_NAMES_AS_STATES: Final[frozenset[str]] = _frozenset("country_names_as_states")
 SINGLE_PART_COUNTRY_NAMES: Final[frozenset[str]] = _frozenset("single_part_country_names")
 MAJOR_CITY_STATE_NAMES: Final[frozenset[str]] = _frozenset("major_city_state_names")
 #: Country names that are just as much the city, so they are kept as one.

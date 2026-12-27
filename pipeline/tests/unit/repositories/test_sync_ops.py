@@ -12,7 +12,6 @@ from pipeline.repositories import sync_ops
 from pipeline.repositories.sync_ops import (
     JOB_SYNC_LOCK_KEY,
     SYNC_BATCH_SIZE,
-    _batched_sync_op,
     batched_mark_stale_jobs_inactive,
 )
 
@@ -64,11 +63,11 @@ def _make_dbapi_error(pgcode: str = "40P01") -> DBAPIError:
     return _mk(pgcode)
 
 
-class TestBatchedSyncOp:
+class TestBatchedMarkStaleInactive:
     @pytest.mark.asyncio
     async def test_single_batch_when_under_limit(self):
         session = _FakeSession([100])
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=5000)
+        total = await batched_mark_stale_jobs_inactive(session, uuid4(), batch_size=5000)
         assert total == 100
         # A short batch does not end the loop (SKIP LOCKED); the empty one does.
         assert len(session.executed_sql) == 2
@@ -77,7 +76,7 @@ class TestBatchedSyncOp:
     @pytest.mark.asyncio
     async def test_multi_batch_when_exceeding_limit(self):
         session = _FakeSession([5000, 5000, 100])
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=5000)
+        total = await batched_mark_stale_jobs_inactive(session, uuid4(), batch_size=5000)
         assert total == 10100
         assert len(session.executed_sql) == 4
         assert session.commits == 4
@@ -86,58 +85,48 @@ class TestBatchedSyncOp:
     async def test_short_batch_does_not_stop_loop_early(self):
         # SKIP LOCKED can return < batch_size while unlocked rows remain.
         session = _FakeSession([30, 50, 20])
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
+        total = await batched_mark_stale_jobs_inactive(session, uuid4(), batch_size=100)
         assert total == 100
         assert len(session.executed_sql) == 4
 
     @pytest.mark.asyncio
     async def test_no_progress_batch_terminates(self):
         session = _FakeSession([5, 0, 7])
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
+        total = await batched_mark_stale_jobs_inactive(session, uuid4(), batch_size=100)
         assert total == 5
         assert len(session.executed_sql) == 2
 
     @pytest.mark.asyncio
     async def test_no_commit_when_commit_false(self):
         session = _FakeSession([10])
-        await _batched_sync_op(session, "SELECT 1", commit=False)
+        await batched_mark_stale_jobs_inactive(session, uuid4(), commit=False)
         assert session.commits == 0
 
     @pytest.mark.asyncio
     async def test_retry_on_deadlock_then_completes(self):
         deadlock_exc = _make_dbapi_error("40P01")
         session = _FakeSession([5000, 100], fail_first_with=deadlock_exc)
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=5000)
+        total = await batched_mark_stale_jobs_inactive(session, uuid4(), batch_size=5000)
         assert session.rollbacks == 1
         assert total == 100
 
     @pytest.mark.asyncio
     async def test_empty_table_returns_zero(self):
         session = _FakeSession([0])
-        total = await _batched_sync_op(session, "SELECT 1")
+        total = await batched_mark_stale_jobs_inactive(session, uuid4())
         assert total == 0
         assert len(session.executed_sql) == 1
 
     @pytest.mark.asyncio
-    async def test_batch_size_param_passed(self):
+    async def test_batch_size_and_sync_id_params_passed(self):
         session = _FakeSession([100, 40])
-        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
+        sync_id = uuid4()
+        total = await batched_mark_stale_jobs_inactive(session, sync_id, batch_size=100)
         assert total == 140
-        assert session.executed_params == [{"n": 100}] * 3
+        assert session.executed_params == [{"n": 100, "sync_id": sync_id}] * 3
 
     @pytest.mark.asyncio
-    async def test_extra_params_passed_through(self):
-        from datetime import datetime, timezone
-
-        session = _FakeSession([10])
-        batch_start = datetime.now(timezone.utc)
-        await _batched_sync_op(session, "SELECT 1", params={"batch_start_time": batch_start})
-        assert session.executed_params[0] == {"n": 5000, "batch_start_time": batch_start}
-
-
-class TestBatchedMarkStaleInactive:
-    @pytest.mark.asyncio
-    async def test_delegates_with_correct_sql(self):
+    async def test_executes_correct_sql(self):
         session = _FakeSession([10])
         sync_id = uuid4()
         total = await batched_mark_stale_jobs_inactive(session, sync_id)

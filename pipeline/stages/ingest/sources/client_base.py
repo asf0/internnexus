@@ -7,10 +7,13 @@ and per-job normalization.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
-import logging
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
+from datetime import date
+import logging
 from typing import Any, ClassVar, TypeVar
+from urllib.parse import quote
+import zlib
 
 import httpx
 from internnexus_core.ats import BaseATSClient
@@ -134,6 +137,8 @@ class PipelineATSClient(BaseATSClient):
 
     #: Name of the settings attribute holding this provider's API base URL.
     settings_attr: ClassVar[str]
+    #: Canonical lowercase source name used in warning logs (safe on ``object.__new__``).
+    source_name: ClassVar[str] = ""
 
     def __init__(self, timeout_seconds: float = 20.0) -> None:
         super().__init__(timeout_seconds)
@@ -212,14 +217,9 @@ class PipelineATSClient(BaseATSClient):
             for index, future in self._detail_futures(pool, items, url_for, bounded=bounded):
                 try:
                     detail = future.result()
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code in _GONE_STATUSES:
+                except Exception as exc:  # noqa: BLE001  # HTTP errors and transport errors count alike
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in _GONE_STATUSES:
                         continue
-                    results.failed += 1
-                    results.failed_items.append(items[index])
-                    last_error = exc
-                    logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
-                except Exception as exc:  # noqa: BLE001  # counted like an HTTP error
                     results.failed += 1
                     results.failed_items.append(items[index])
                     last_error = exc
@@ -278,17 +278,23 @@ class PipelineATSClient(BaseATSClient):
 
     def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
         """Fetch and normalize all jobs for one company slug."""
-        unchanged, payload, etag, body_sha256 = self._fetch_board_payload(
+        unchanged, payload, etag, body_sha256 = self._fetch_payload(company_slug)
+        if unchanged is not None:
+            return unchanged
+        normalized = self._normalize_payload(company_slug, payload)
+        if body_sha256 is not None:
+            return FetchedJobs(normalized, etag=etag, body_sha256=body_sha256)
+        return normalized
+
+    def _fetch_payload(self, company_slug: str) -> tuple[UnchangedBoard | None, Any, str | None, str | None]:
+        return self._fetch_board_payload(
             company_slug,
             self._jobs_url(company_slug),
             params=self._request_params(),
         )
-        if unchanged is not None:
-            return unchanged
-        normalized = self._normalize_jobs(company_slug, self._extract_jobs(payload))
-        if body_sha256 is not None:
-            return FetchedJobs(normalized, etag=etag, body_sha256=body_sha256)
-        return normalized
+
+    def _normalize_payload(self, company_slug: str, payload: Any) -> list[JobSchema]:
+        return self._normalize_jobs(company_slug, self._extract_jobs(payload))
 
     def _jobs_url(self, company_slug: str) -> str:
         raise NotImplementedError
@@ -300,4 +306,113 @@ class PipelineATSClient(BaseATSClient):
         raise NotImplementedError
 
     def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:
+        """Normalize raw postings, skipping (not failing the board on) malformed ones."""
+        adapter_logger = logging.getLogger(type(self).__module__)
+        normalized: list[JobSchema] = []
+        for job in jobs:
+            try:
+                normalized_job = self._normalize_job(company_slug, job)
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                adapter_logger.warning("Skipping malformed %s posting for %s: %s", self.source_name, company_slug, exc)
+                continue
+            if normalized_job is not None:
+                normalized.append(normalized_job)
+        return normalized
+
+    def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema | None:
+        raise NotImplementedError
+
+
+class DetailHydratingATSClient(PipelineATSClient):
+    """Template-method base for ATS adapters that list postings and hydrate per-job details."""
+
+    detail_concurrency: ClassVar[int] = 8
+
+    def __init__(self, timeout_seconds: float = 20.0) -> None:
+        super().__init__(timeout_seconds)
+        self._known: Set[int] = frozenset()
+        self._refresh_days = 0
+        self._today = date.today()
+
+    def set_known_postings(self, signatures: Set[int], *, refresh_days: int, today: date | None = None) -> None:
+        """Skip detail requests for listed postings matching ``signatures``.
+
+        A run still fetches about one in every ``refresh_days`` of them in full.
+        ``refresh_days`` of 1 or less fetches every posting. ``signatures`` is
+        kept without copying (it can hold ~400,000 entries) and is read-only
+        from worker threads.
+        """
+        self._known = signatures if refresh_days > 1 else frozenset()
+        self._refresh_days = refresh_days
+        self._today = today or date.today()
+
+    def clear_known_postings(self) -> None:
+        self._known = frozenset()
+
+    def _due_for_refresh(self, posting_id: str) -> bool:
+        """Pick about 1/``refresh_days`` of postings per run day, a different set each day."""
+        key = zlib.crc32(f"{posting_id}:{self._today.toordinal()}".encode())
+        return key % self._refresh_days == 0
+
+    def _is_unchanged(self, company_slug: str, item: dict[str, Any]) -> bool:
+        if not self._known:
+            return False
+        posting_id = self._posting_id(item)
+        signature = self._posting_signature(company_slug, posting_id, item)
+        return signature in self._known and not self._due_for_refresh(posting_id)
+
+    def fetch_jobs(self, company_slug: str) -> list[JobSchema]:
+        items = self._list_postings(company_slug)
+        to_fetch: list[dict[str, Any]] = []
+        unchanged: set[str] = set()
+        for item in items:
+            if self._is_unchanged(company_slug, item):
+                unchanged.add(self._posting_id(item))
+            else:
+                to_fetch.append(item)
+
+        adapter_logger = logging.getLogger(type(self).__module__)
+
+        def normalize_item(item: dict[str, Any], detail: dict[str, Any]) -> JobSchema | None:
+            try:
+                return self._normalize_detail(company_slug, item, detail)
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                adapter_logger.warning("Skipping malformed %s posting for %s: %s", self.source_name, company_slug, exc)
+                return None
+
+        try:
+            details = self._fetch_details(
+                to_fetch,
+                lambda item: self._detail_url(company_slug, self._posting_id(item)),
+                normalize_item=normalize_item,
+            )
+        except Exception:
+            if not unchanged:
+                raise
+            adapter_logger.warning(
+                "All %d %s detail request(s) failed for %s", len(to_fetch), self.source_name, company_slug
+            )
+            details = DetailResults()
+            details.failed = len(to_fetch)
+            details.failed_items.extend(to_fetch)
+
+        normalized = [job for _, job in details]
+        failed = frozenset(self._posting_id(item) for item in details.failed_items)
+        if not unchanged and not failed:
+            return normalized
+        return ListedJobs(normalized, unchanged_posting_ids=frozenset(unchanged), failed_posting_ids=failed)
+
+    def _detail_url(self, company_slug: str, posting_id: str) -> str:
+        return f"{self._jobs_url(company_slug)}/{quote(posting_id, safe='')}"
+
+    def _list_postings(self, company_slug: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def _posting_id(self, item: dict[str, Any]) -> str:
+        raise NotImplementedError
+
+    def _posting_signature(self, company_slug: str, posting_id: str, item: dict[str, Any]) -> int:
+        raise NotImplementedError
+
+    def _normalize_detail(self, company_slug: str, item: dict[str, Any], detail: dict[str, Any]) -> JobSchema | None:
         raise NotImplementedError

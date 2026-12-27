@@ -6,11 +6,6 @@ from pipeline.stages.classification.mapping import (
     INVALID_CATEGORIES,
     get_canonical_category,
 )
-from pipeline.stages.classification.response_parser import (
-    _extract_canonical_category,
-    _map_category_strict,
-    _normalize_slug_token,
-)
 from pipeline.stages.classification.classifier import (
     JobClassifier,
     get_classifier,
@@ -30,9 +25,6 @@ __all__ = [
     "JobClassifier",
     "LocalJobClassifier",
     "LocalPrediction",
-    "_extract_canonical_category",
-    "_map_category_strict",
-    "_normalize_slug_token",
     "get_canonical_category",
     "get_classifier",
     "get_local_classifier",

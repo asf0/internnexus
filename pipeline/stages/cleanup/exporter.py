@@ -17,20 +17,20 @@ from pipeline.infra.paths import OUTPUT_DIR
 logger = logging.getLogger(__name__)
 
 
+_CSV_FIELDNAMES: tuple[str, ...] = (
+    "id",
+    "source",
+    "original_location",
+    "city",
+    "state",
+    "country",
+    "fix_source",
+)
+
+
 def _write_csv_header(csv_path: Path) -> None:
     with open(csv_path, "w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(
-            fh,
-            fieldnames=[
-                "id",
-                "source",
-                "original_location",
-                "city",
-                "state",
-                "country",
-                "fix_source",
-            ],
-        )
+        writer = csv.DictWriter(fh, fieldnames=_CSV_FIELDNAMES)
         writer.writeheader()
 
 
@@ -38,18 +38,7 @@ def _append_csv_rows(csv_path: Path, rows: list[dict[str, str]]) -> None:
     if not rows:
         return
     with open(csv_path, "a", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(
-            fh,
-            fieldnames=[
-                "id",
-                "source",
-                "original_location",
-                "city",
-                "state",
-                "country",
-                "fix_source",
-            ],
-        )
+        writer = csv.DictWriter(fh, fieldnames=_CSV_FIELDNAMES)
         writer.writerows(rows)
 
 
@@ -90,10 +79,6 @@ async def _process_test_mode_chunked(
             await asyncio.to_thread(_append_csv_rows, csv_path, rows)
         return len(rows)
 
-    async def _prepare_noop(_locations: list[str]) -> None:
-        # This command intentionally bypasses unknown-location preparation.
-        pass
-
     stats = await run_cleanup_loop(
         repo=repo,
         since=since,
@@ -101,7 +86,6 @@ async def _process_test_mode_chunked(
         chunk_size=chunk_size,
         location_cache=location_cache,
         emit=emit,
-        prepare_unknown=_prepare_noop,
         after_batch=None,
         limit=limit,
     )

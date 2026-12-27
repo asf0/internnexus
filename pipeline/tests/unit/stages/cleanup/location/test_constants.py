@@ -25,8 +25,8 @@ from pipeline.stages.cleanup.location.constants import (
     COUNTRIES_AS_CITIES,
     COUNTRIES_AS_STATES,
     COUNTRY_ABBREV_FULL_MATCH,
-    COUNTRY_ALIASES,
-    COUNTRY_NAMES_AS_STATES,
+    COUNTRY_NAME_ALIASES,
+    EXTRA_COUNTRIES,
     FRENCH_REGIONS,
     GERMAN_STATES,
     INDIAN_STATES,
@@ -49,7 +49,8 @@ from pipeline.stages.cleanup.location.constants import (
 # (name, value, expected container type, exact size or None, minimum size or None)
 _CONSTANTS = [
     ("COUNTRIES", COUNTRIES, frozenset, None, 150),
-    ("COUNTRY_ALIASES", COUNTRY_ALIASES, dict, 16, None),
+    ("COUNTRY_NAME_ALIASES", COUNTRY_NAME_ALIASES, dict, None, 90),
+    ("EXTRA_COUNTRIES", EXTRA_COUNTRIES, frozenset, 26, None),
     ("US_STATE_ABBREVIATIONS", US_STATE_ABBREVIATIONS, frozenset, 51, None),
     ("US_STATE_TO_ABBR", US_STATE_TO_ABBR, dict, 51, None),
     ("ABBR_TO_STATE", ABBR_TO_STATE, dict, None, None),
@@ -61,8 +62,8 @@ _CONSTANTS = [
     ("UK_REGIONS", UK_REGIONS, frozenset, None, None),
     ("INVALID_CITY_PATTERNS", INVALID_CITY_PATTERNS, list, None, 1),
     ("INVALID_STATES", INVALID_STATES, frozenset, None, None),
-    ("STATE_MAPPINGS", STATE_MAPPINGS, dict, None, 101),
-    ("CITIES_AS_STATES", CITIES_AS_STATES, dict, None, 101),
+    ("STATE_MAPPINGS", STATE_MAPPINGS, dict, None, 80),
+    ("CITIES_AS_STATES", CITIES_AS_STATES, frozenset, None, 101),
     ("COUNTRIES_AS_CITIES", COUNTRIES_AS_CITIES, frozenset, None, 101),
     ("COUNTRIES_AS_STATES", COUNTRIES_AS_STATES, dict, None, 51),
     ("US_CITIES", US_CITIES, frozenset, 156, None),
@@ -74,13 +75,12 @@ _CONSTANTS = [
     ("SPANISH_REGIONS", SPANISH_REGIONS, frozenset, 27, None),
     ("MEXICAN_STATES", MEXICAN_STATES, frozenset, 40, None),
     ("BRAZILIAN_STATES", BRAZILIAN_STATES, frozenset, 38, None),
-    ("COUNTRY_NAMES_AS_STATES", COUNTRY_NAMES_AS_STATES, frozenset, 30, None),
     ("SINGLE_PART_COUNTRY_NAMES", SINGLE_PART_COUNTRY_NAMES, frozenset, 36, None),
     ("MAJOR_CITY_STATE_NAMES", MAJOR_CITY_STATE_NAMES, frozenset, 10, None),
 ]
 
 _LOWERCASE_KEYED = [
-    ("COUNTRY_ALIASES", COUNTRY_ALIASES),
+    ("COUNTRY_NAME_ALIASES", COUNTRY_NAME_ALIASES),
     ("COUNTRY_ABBREV_FULL_MATCH", COUNTRY_ABBREV_FULL_MATCH),
     ("COUNTRIES_AS_CITIES", COUNTRIES_AS_CITIES),
     ("US_STATES_FULL", US_STATES_FULL),
@@ -129,28 +129,28 @@ class TestCountriesConstant:
 
 
 class TestCountryAliases:
-    'Test suite for COUNTRY_ALIASES constant.'
+    'Test suite for COUNTRY_NAME_ALIASES constant.'
 
     def test_us_aliases_map_correctly(self):
-        assert COUNTRY_ALIASES["us"] == "United States"
-        assert COUNTRY_ALIASES["usa"] == "United States"
-        assert COUNTRY_ALIASES["u.s"] == "United States"
-        assert COUNTRY_ALIASES["u.s."] == "United States"
+        assert COUNTRY_NAME_ALIASES["us"] == "United States"
+        assert COUNTRY_NAME_ALIASES["usa"] == "United States"
+        assert COUNTRY_NAME_ALIASES["u.s"] == "United States"
+        assert COUNTRY_NAME_ALIASES["u.s."] == "United States"
 
     def test_uk_aliases_map_correctly(self):
-        assert COUNTRY_ALIASES["uk"] == "United Kingdom"
-        assert COUNTRY_ALIASES["gb"] == "United Kingdom"
+        assert COUNTRY_NAME_ALIASES["uk"] == "United Kingdom"
+        assert COUNTRY_NAME_ALIASES["gb"] == "United Kingdom"
 
     def test_international_aliases_map_correctly(self):
-        assert COUNTRY_ALIASES["united arab emirates"] == "United Arab Emirates"
-        assert COUNTRY_ALIASES["czech republic"] == "Czechia"
-        assert COUNTRY_ALIASES["turkiye"] == "Turkey"
-        assert COUNTRY_ALIASES["türkiye"] == "Turkey"
-        assert COUNTRY_ALIASES["the netherlands"] == "Netherlands"
+        assert COUNTRY_NAME_ALIASES["czech republic"] == "Czechia"
+        assert COUNTRY_NAME_ALIASES["turkiye"] == "Turkey"
+        assert COUNTRY_NAME_ALIASES["türkiye"] == "Turkey"
+        assert COUNTRY_NAME_ALIASES["the netherlands"] == "Netherlands"
 
     def test_country_aliases_values_are_valid_countries(self):
-        for alias, country in COUNTRY_ALIASES.items():
-            assert country in COUNTRIES or country in {"Turkey", "South Korea", "Czechia"}
+        valid = COUNTRIES | EXTRA_COUNTRIES | {"Turkey", "South Korea", "Czechia", "North Macedonia", "Eswatini"}
+        for _alias, country in COUNTRY_NAME_ALIASES.items():
+            assert country in valid
 
 
 class TestUSStateAbbreviations:
@@ -247,7 +247,15 @@ class TestStateMappings:
         assert STATE_MAPPINGS["District Of Columbia"] == "District of Columbia"
 
     def test_state_mappings_can_return_none(self):
-        assert "Remote" in STATE_MAPPINGS and STATE_MAPPINGS["Remote"] is None
+        assert "Greater London" in STATE_MAPPINGS and STATE_MAPPINGS["Greater London"] is None
+
+    def test_state_mappings_is_acyclic(self):
+        non_identity = {k: v for k, v in STATE_MAPPINGS.items() if v is not None and k != v}
+        null_keys = {k for k, v in STATE_MAPPINGS.items() if v is None}
+        # Targets must not chain into another non-identity key or a null-clearing key
+        # so batched CASE updates in normalizer.py are order-independent.
+        assert set(non_identity.values()).isdisjoint(non_identity)
+        assert set(non_identity.values()).isdisjoint(null_keys)
 
 
 class TestCitiesAsStates:
@@ -358,16 +366,6 @@ class TestBrazilianStates:
         assert "acre" in BRAZILIAN_STATES
 
 
-class TestCountryNamesAsStates:
-    'Test suite for COUNTRY_NAMES_AS_STATES constant.'
-
-    def test_contains_expected(self):
-        assert "United States" in COUNTRY_NAMES_AS_STATES
-        assert "Australia" in COUNTRY_NAMES_AS_STATES
-        assert "India" in COUNTRY_NAMES_AS_STATES
-        assert "Hong Kong" in COUNTRY_NAMES_AS_STATES
-
-
 class TestSinglePartCountryNames:
     'Test suite for SINGLE_PART_COUNTRY_NAMES constant.'
 
@@ -397,12 +395,9 @@ def test_location_constants_json_has_required_sections():
 
     required = {
         "countries",
-        "country_aliases",
         "countries_as_cities",
-        "us_state_abbreviations",
         "states_as_cities",
         "us_state_to_abbr",
-        "canadian_provinces",
         "canadian_province_abbreviations",
         "indian_states",
         "indian_state_abbr",
@@ -414,7 +409,6 @@ def test_location_constants_json_has_required_sections():
         "cities_as_states",
         "countries_as_states",
         "state_mappings",
-        "extra_countries",
         "iso2_countries",
         "country_name_aliases",
     }

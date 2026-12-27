@@ -43,7 +43,7 @@ REMOTE_RE = re.compile(
     rf"{_WORD_START}remote(?:ly)?{_WORD_END}(?!\s+(?:sensing|control){_WORD_END})",
     re.IGNORECASE,
 )
-_ON_SITE_MARKERS = ("on-site", "onsite", "in-office")
+_ON_SITE_MARKERS = ("on-site", "onsite", "in-office", "inoffice")
 
 
 def apply_intern_title(title: str, stored: JobType | None) -> JobType | None:
