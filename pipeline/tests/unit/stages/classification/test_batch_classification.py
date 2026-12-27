@@ -711,3 +711,27 @@ async def test_retry_after_is_honoured_up_to_a_ceiling(endpoint, retry_after, de
     await classifier.classify_batch_with_reasons(_jobs(10))
 
     assert sleeps == [delay, delay]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_retry_after", ["nan", "inf", "-10", "0"])
+async def test_non_finite_or_non_positive_retry_after_falls_back_to_backoff(endpoint, bad_retry_after):
+    classifier, _requests, sleeps = endpoint(lambda *_: httpx.Response(429, headers={"retry-after": bad_retry_after}))
+
+    await classifier.classify_batch_with_reasons(_jobs(10))
+
+    assert sleeps == [1.0, 2.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 422])
+async def test_check_job_400_or_422_trips_non_auth_stop_error_and_halts_requests(endpoint, status):
+    classifier, requests, _sleeps = endpoint(lambda *_: httpx.Response(status, text="bad model"))
+
+    result = await classifier.classify_batch_with_reasons(_jobs(40))
+
+    assert {reason for _category, reason in result} == {"http_or_timeout_error"}
+    assert isinstance(classifier.stop_error, ClassificationUnavailableError)
+    assert not isinstance(classifier.stop_error, ClassificationAuthError)
+    # Stops right after the check job fails rather than sending 2x requests for all 40 jobs.
+    assert len(requests) < 15

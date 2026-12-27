@@ -7,7 +7,7 @@ from datetime import date
 import httpx
 import pytest
 
-from pipeline.stages.ingest.sources.client_base import ListedJobs, PartialJobList, failed_posting_ids, unchanged_posting_ids
+from pipeline.stages.ingest.sources.client_base import ListedJobs, failed_posting_ids, is_partial, unchanged_posting_ids
 from pipeline.stages.ingest.sources.rippling import (
     RipplingClient,
     posting_id_from_apply_url,
@@ -80,7 +80,9 @@ def test_rippling_single_detail_failure_keeps_other_postings_and_marks_board_par
     with RipplingClient() as client:
         jobs = client.fetch_jobs("acme")
     assert [job.title for job in jobs] == ["SWE Intern"]
-    assert isinstance(jobs, PartialJobList)
+    assert isinstance(jobs, ListedJobs)
+    assert is_partial(jobs) is True
+    assert failed_posting_ids(jobs) == frozenset({"u2"})
 
 
 def test_rippling_listing_404_propagates_for_cooldown(fake_http) -> None:

@@ -196,3 +196,45 @@ def test_a_cache_written_before_the_normalization_version_existed_counts_as_vers
 
     monkeypatch.setattr(response_cache, "NORMALIZATION_VERSION", 1)
     assert load_response_cache(path=path) == {"greenhouse": {"stripe": _entry()}}
+
+
+@pytest.mark.asyncio
+async def test_response_cache_mismatch_marks_source_incomplete_and_reverses_jobs_fetched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pipeline.stages.ingest.board_processing as bp
+    from pipeline.domain.sync_result import SourceFetchStats
+
+    monkeypatch.setattr(bp, "reconcile_unchanged_board", AsyncMock(return_value=(False, 0)))
+
+    totals = IngestTotals()
+    cache = {"greenhouse": {"stripe": _entry()}}
+    stats = SourceFetchStats(source="greenhouse", configured_slugs=1, jobs_fetched=42)
+    board = BoardFetchResult(
+        source="greenhouse",
+        slug="stripe",
+        jobs=[],
+        unchanged_board_hash="bh_stripe",
+        unchanged_job_count=42,
+    )
+
+    listed = await process_ingest_board(
+        MagicMock(),
+        board,
+        bootstrap=False,
+        sync_id=uuid4(),
+        upsert_batch_size=100,
+        suspicious_drop_ratio=0.5,
+        suspicious_drop_min_count=20,
+        totals=totals,
+        response_cache=cache,
+        stats=stats,
+    )
+
+    assert listed == 0
+    assert totals.total_fetched == 0
+    assert totals.boards_incomplete == 1
+    assert "stripe" not in cache["greenhouse"]
+    assert stats.jobs_fetched == 0
+    assert stats.complete is False
+    assert stats.fetch_errors == 1

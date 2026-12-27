@@ -624,6 +624,28 @@ async def test_state_resume_failed_run_to_completed_transition() -> None:
 
 
 @pytest.mark.asyncio
+async def test_state_mark_completed_merges_persisted_step_metadata() -> None:
+    run = _persisted_run(
+        status=PipelineRunStatus.failed,
+        step_completed="delete_inactive",
+        results=json.dumps({"bootstrap_completed": True, "sync_skipped_reasons": ["guard"]}),
+    )
+    session = _TransitionSession([run])
+    manager = PipelineStateManager(run.id)
+    manager._session = session
+
+    await manager.start_run()
+    await manager.mark_completed({"jobs_classified": 5})
+
+    assert run.status == PipelineRunStatus.completed
+    assert json.loads(run.results) == {
+        "bootstrap_completed": True,
+        "sync_skipped_reasons": ["guard"],
+        "jobs_classified": 5,
+    }
+
+
+@pytest.mark.asyncio
 async def test_state_resume_failed_run_can_fail_at_different_step() -> None:
     run = _persisted_run(
         status=PipelineRunStatus.failed,

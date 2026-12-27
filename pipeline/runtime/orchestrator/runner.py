@@ -155,6 +155,9 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
                     resume_metadata = json.loads(getattr(incomplete_run, "results", None) or "{}")
                 except TypeError, json.JSONDecodeError:
                     resume_metadata = {}
+                if isinstance(resume_metadata, dict):
+                    for key, value in resume_metadata.items():
+                        self.results[key] = list(value) if isinstance(value, list) else value
                 ingest_result = IngestResult.from_metadata(resume_metadata)
                 if ingest_result is not None:
                     self.results.update(ingest_result.to_metadata())
@@ -184,7 +187,11 @@ class PipelineRunner(StepsMixin, SyncSafetyMixin, SummaryMixin):
         if not self.dry_run:
             state = self.state_manager_class(run_id=resume_run_id)
             await state.__aenter__()
-            self.run_id = await state.start_run()
+            try:
+                self.run_id = await state.start_run()
+            except BaseException:
+                await state.__aexit__(None, None, None)
+                raise
             if self.run_id != self._rejected_ids_run_id:
                 self._classify_rejected_ids = set()
                 self._rejected_ids_run_id = self.run_id

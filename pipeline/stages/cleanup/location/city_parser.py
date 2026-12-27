@@ -110,7 +110,9 @@ def clean_city_name(city: str | None) -> str | None:
     city = _city_after_region_prefix(city)
     if _is_invalid_city_name(city):
         return None
-    city = _ZIP_PATTERN.sub("", _CITY_SUFFIX_PATTERN.sub("", _TRAILING_STATE_PATTERN.sub("", city))).strip()
+    city = _ZIP_PATTERN.sub("", city).strip()
+    city = _TRAILING_STATE_PATTERN.sub("", city).strip()
+    city = _CITY_SUFFIX_PATTERN.sub("", city).strip()
     city = _strip_redundant_city_word(city)
     return None if not city or _is_invalid_city_name(city) else city
 

@@ -13,6 +13,7 @@ from pipeline.infra.pipeline_config import Config, IngestConfig, LoggingConfig, 
 def test_logging_config_default_lives_under_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     assert LoggingConfig().logs_dir == (tmp_path / "logs").resolve()
+    assert Config().logging.logs_dir == (tmp_path / "logs").resolve()
 
 
 def test_logging_config_relative_override_resolves_against_data_dir(

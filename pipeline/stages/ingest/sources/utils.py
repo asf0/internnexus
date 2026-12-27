@@ -6,12 +6,7 @@ from datetime import datetime, timezone
 import re
 from typing import Literal
 
-from pipeline.domain.filter_fields import INTERN_RE, apply_intern_title
-
-# Word matches ("_" separates words here): "remote" as a substring also hits "Remote Sensing Scientist".
-_WORD_START = r"(?<![^\W_])"
-_WORD_END = r"(?![^\W_])"
-_REMOTE_RE = re.compile(rf"{_WORD_START}remote(?:ly)?{_WORD_END}(?!\s+(?:sensing|control){_WORD_END})")
+from pipeline.domain.filter_fields import INTERN_RE, REMOTE_RE, apply_intern_title, work_mode_from_text
 
 
 def parse_iso_datetime(value: str | None) -> datetime | None:
@@ -53,7 +48,7 @@ def parse_work_mode(value: str | None) -> Literal["remote", "hybrid", "on_site"]
     if not value:
         return None
     value_lower = value.lower().strip()
-    if _REMOTE_RE.search(value_lower):
+    if REMOTE_RE.search(value_lower):
         return "remote"
     if "hybrid" in value_lower:
         return "hybrid"
@@ -87,14 +82,7 @@ def resolve_job_type(
 
 
 def detect_work_mode_from_text(title: str, location: str) -> Literal["remote", "hybrid", "on_site"] | None:
-    combined = f"{title} {location}".lower()
-    if _REMOTE_RE.search(combined):
-        return "remote"
-    if "hybrid" in combined:
-        return "hybrid"
-    if any(p in combined for p in ["on-site", "onsite", "in-office"]):
-        return "on_site"
-    return None
+    return work_mode_from_text(title, location, None)
 
 
 def join_location(*parts: str | None) -> str:

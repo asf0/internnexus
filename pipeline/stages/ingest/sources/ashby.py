@@ -6,7 +6,7 @@ import logging
 from typing import Any, ClassVar, Literal
 
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
-from pipeline.stages.ingest.sources.utils import parse_iso_datetime, parse_work_mode, resolve_job_type
+from pipeline.stages.ingest.sources.utils import join_location, parse_iso_datetime, parse_work_mode, resolve_job_type
 from pipeline.domain import JobSchema
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ class AshbyClient(PipelineATSClient):
             description_text=job.get("descriptionPlain") or job.get("descriptionHtml") or "",
             posted_at=parse_iso_datetime(job.get("publishedAt")),
             job_type=resolve_job_type(title, job.get("employmentType")),
-            work_mode=self._determine_work_mode(job.get("isRemote"), location),
+            work_mode=self._determine_work_mode(job.get("isRemote"), location, job.get("workplaceType")),
         )
 
     def _location_fields(self, job: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -85,7 +85,11 @@ class AshbyClient(PipelineATSClient):
         locality = address.get("locality", "")
         region = address.get("region", "")
         country = address.get("country", "")
-        location = f"{locality}, {region}, {country}" if all((locality, region, country)) else job.get("location") or ""
+        location = (
+            f"{locality}, {region}, {country}"
+            if all((locality, region, country))
+            else (job.get("location") or "").strip() or join_location(locality, region, country)
+        )
         return locality, region, country, location
 
     def _extract_address(self, job: dict[str, Any]) -> dict[str, str]:
@@ -109,24 +113,30 @@ class AshbyClient(PipelineATSClient):
         }
 
     def _determine_work_mode(
-        self, is_remote: bool | None, location: str
+        self,
+        is_remote: bool | None,
+        location: str,
+        workplace_type: str | None = None,
     ) -> Literal["remote", "hybrid", "on_site"] | None:
-        """Determine work mode from isRemote flag and location string.
+        """Determine work mode from workplaceType, isRemote flag, and location string.
 
         Args:
             is_remote: Boolean from API (can be None)
             location: Location string
+            workplace_type: Ashby workplaceType value (e.g. "Hybrid", "Remote", "OnSite")
 
         Returns:
             WorkMode enum value or None
         """
-        # If isRemote is explicitly True
+        parsed_workplace = parse_work_mode(workplace_type)
+        if parsed_workplace is not None:
+            return parsed_workplace
+
         if is_remote is True:
             return "remote"
 
-        # If isRemote is explicitly False
+        parsed_location = parse_work_mode(location)
         if is_remote is False:
-            return "on_site"
+            return "hybrid" if parsed_location == "hybrid" else "on_site"
 
-        # Fallback: parse from location text
-        return parse_work_mode(location)
+        return parsed_location

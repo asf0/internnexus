@@ -99,14 +99,25 @@ class PipelineStateManager:
 
         session = self._require_session()
 
+        values: dict[str, Any] = {
+            "status": PipelineRunStatus.completed,
+            "completed_at": datetime.now(timezone.utc),
+        }
+        if results is not None:
+            run = await session.get(PipelineRun, self.run_id)
+            persisted: dict[str, Any] = {}
+            if run and run.results:
+                try:
+                    parsed = json.loads(run.results)
+                    if isinstance(parsed, dict):
+                        persisted = parsed
+                except (TypeError, json.JSONDecodeError):
+                    persisted = {}
+            persisted.update(results)
+            values["results"] = json.dumps(persisted) if persisted else None
+
         await session.execute(
-            update(PipelineRun)
-            .where(PipelineRun.id == self.run_id)
-            .values(
-                status=PipelineRunStatus.completed,
-                completed_at=datetime.now(timezone.utc),
-                results=json.dumps(results) if results else None,
-            )
+            update(PipelineRun).where(PipelineRun.id == self.run_id).values(**values)
         )
         await session.commit()
         logger.info(f"Pipeline run {self.run_id} completed successfully")

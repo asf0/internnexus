@@ -16,6 +16,7 @@ class _FakeConn:
         self.executed: list[tuple[str, dict]] = []
         self.commits = 0
         self.closed = False
+        self.invalidated = False
         self._fail_unlock = False
 
     async def execute(self, sql, params=None):
@@ -24,6 +25,9 @@ class _FakeConn:
 
     async def commit(self):
         self.commits += 1
+
+    async def invalidate(self):
+        self.invalidated = True
 
     async def close(self):
         self.closed = True
@@ -108,6 +112,7 @@ async def test_unlock_error_does_not_mask_original_exception():
             async with job_sync_lock():
                 raise original_exc
 
+        assert conn.invalidated
         assert conn.closed
 
 
@@ -256,3 +261,66 @@ async def test_run_lock_connection_is_invalidated_when_unlock_fails():
         async with pipeline_run_lock():
             pass
     assert conn.invalidated and conn.closed
+
+
+@pytest.mark.asyncio
+async def test_job_sync_lock_invalidates_and_closes_on_cancelled_acquire_and_unlock():
+    import asyncio
+    from pipeline.runtime.sync_lock import job_sync_lock
+
+    conn_acq = _FakeConn()
+
+    async def cancel_on_lock(_sql, _params=None):
+        raise asyncio.CancelledError()
+
+    conn_acq.execute = cancel_on_lock
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn_acq)):
+        with pytest.raises(asyncio.CancelledError):
+            async with job_sync_lock():
+                pass
+    assert conn_acq.invalidated and conn_acq.closed
+
+    conn_unlock = _FakeConn()
+
+    async def cancel_on_unlock(sql, _params=None):
+        if "pg_advisory_unlock" in str(sql):
+            raise asyncio.CancelledError()
+
+    conn_unlock.execute = cancel_on_unlock
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn_unlock)):
+        with pytest.raises(asyncio.CancelledError):
+            async with job_sync_lock():
+                pass
+    assert conn_unlock.invalidated and conn_unlock.closed
+
+
+@pytest.mark.asyncio
+async def test_run_lock_invalidates_and_closes_on_cancelled_acquire_and_unlock():
+    import asyncio
+    from pipeline.runtime.sync_lock import pipeline_run_lock
+
+    conn_acq = _TryLockConn(True)
+
+    async def cancel_on_lock(_sql, _params=None):
+        raise asyncio.CancelledError()
+
+    conn_acq.execute = cancel_on_lock
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn_acq)):
+        with pytest.raises(asyncio.CancelledError):
+            async with pipeline_run_lock():
+                pass
+    assert conn_acq.invalidated and conn_acq.closed
+
+    conn_unlock = _TryLockConn(True)
+
+    async def cancel_on_unlock(sql, params=None):
+        if "pg_advisory_unlock" in str(sql):
+            raise asyncio.CancelledError()
+        return await _TryLockConn.execute(conn_unlock, sql, params)
+
+    conn_unlock.execute = cancel_on_unlock
+    with patch("pipeline.runtime.sync_lock.async_engine", _engine_returning(conn_unlock)):
+        with pytest.raises(asyncio.CancelledError):
+            async with pipeline_run_lock():
+                pass
+    assert conn_unlock.invalidated and conn_unlock.closed

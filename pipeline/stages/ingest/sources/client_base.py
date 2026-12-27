@@ -187,6 +187,7 @@ class PipelineATSClient(BaseATSClient):
         url_for: Callable[[_Item], str],
         *,
         normalize: Callable[[Any], JobSchema | None] | None = None,
+        normalize_item: Callable[[_Item, Any], JobSchema | None] | None = None,
     ) -> DetailResults[_Item]:
         """GET each item's detail URL in parallel, preserving order.
 
@@ -207,7 +208,8 @@ class PipelineATSClient(BaseATSClient):
         try:
             # Large boards can discard raw responses as they arrive. Keep the
             # existing eager scheduling for clients that consume raw details.
-            for index, future in self._detail_futures(pool, items, url_for, bounded=normalize is not None):
+            bounded = normalize is not None or normalize_item is not None
+            for index, future in self._detail_futures(pool, items, url_for, bounded=bounded):
                 try:
                     detail = future.result()
                 except httpx.HTTPStatusError as exc:
@@ -223,7 +225,14 @@ class PipelineATSClient(BaseATSClient):
                     last_error = exc
                     logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
                 else:
-                    details[index] = normalize(detail) if normalize is not None and detail is not None else detail
+                    if detail is None:
+                        details[index] = None
+                    elif normalize_item is not None:
+                        details[index] = normalize_item(items[index], detail)
+                    elif normalize is not None:
+                        details[index] = normalize(detail)
+                    else:
+                        details[index] = detail
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         if last_error is not None and results.failed == len(items):

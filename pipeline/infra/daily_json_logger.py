@@ -56,8 +56,8 @@ class DailyJsonLogger:
             path = self.path_for()
             path.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
-            os.chmod(path, 0o600)
             with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+                os.fchmod(handle.fileno(), 0o600)
                 handle.writelines(json.dumps(record, ensure_ascii=True) + "\n" for record in records)
         except (OSError, TypeError) as exc:
             self._report_error(exc)

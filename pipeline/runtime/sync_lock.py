@@ -47,6 +47,13 @@ async def null_sync_lock() -> AsyncIterator[None]:
     yield
 
 
+async def _invalidate_safely(conn, label: str) -> None:
+    try:
+        await conn.invalidate()
+    except Exception:  # noqa: BLE001  # best effort
+        logger.debug("Could not invalidate the %s connection", label, exc_info=True)
+
+
 @asynccontextmanager
 async def job_sync_lock() -> AsyncIterator[None]:
     """Acquire a session-level advisory lock for the job sync lifecycle.
@@ -71,19 +78,24 @@ async def job_sync_lock() -> AsyncIterator[None]:
         await conn.execute(_LOCK_SQL, {"key": JOB_SYNC_LOCK_KEY})
         await conn.commit()
         logger.info("Acquired job sync advisory lock")
-    except Exception:
+    except BaseException:
+        await _invalidate_safely(conn, "job sync lock")
         await conn.close()
         raise
     try:
         yield
     finally:
+        unlocked = False
         try:
             await conn.execute(_UNLOCK_SQL, {"key": JOB_SYNC_LOCK_KEY})
             await conn.commit()
+            unlocked = True
             logger.info("Released job sync advisory lock")
         except Exception:  # noqa: BLE001  # unlock failure must not mask the original error
             logger.warning("Failed to release job sync advisory lock", exc_info=True)
         finally:
+            if not unlocked:
+                await _invalidate_safely(conn, "job sync lock")
             await conn.close()
 
 
@@ -109,7 +121,8 @@ async def pipeline_run_lock() -> AsyncIterator[bool]:
     try:
         acquired = bool((await conn.execute(_TRY_LOCK_SQL, {"key": PIPELINE_RUN_LOCK_KEY})).scalar())
         await conn.commit()
-    except Exception:
+    except BaseException:
+        await _invalidate_safely(conn, "run lock")
         await conn.close()
         raise
     if not acquired:
@@ -123,17 +136,15 @@ async def pipeline_run_lock() -> AsyncIterator[bool]:
         yield True
     finally:
         _run_lock_held.reset(token)
+        unlocked = False
         try:
             await conn.execute(_UNLOCK_SQL, {"key": PIPELINE_RUN_LOCK_KEY})
             await conn.commit()
+            unlocked = True
             logger.info("Released pipeline run advisory lock")
         except Exception:  # noqa: BLE001  # unlock failure must not mask the original error
             logger.warning("Failed to release pipeline run advisory lock", exc_info=True)
-            # The session may still hold the lock: drop the connection instead of
-            # returning it to the pool, or the lock would outlive this run.
-            try:
-                await conn.invalidate()
-            except Exception:  # noqa: BLE001  # best effort
-                logger.debug("Could not invalidate the run lock connection", exc_info=True)
         finally:
+            if not unlocked:
+                await _invalidate_safely(conn, "run lock")
             await conn.close()

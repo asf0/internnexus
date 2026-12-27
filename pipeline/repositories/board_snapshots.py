@@ -230,8 +230,11 @@ async def iter_settled_member_jobs(
         .execution_options(yield_per=10_000)
     )
     result = await session.stream(statement)
-    async for company_slug, apply_url, posted_at, title in result:
-        yield company_slug, apply_url, posted_at, title
+    try:
+        async for company_slug, apply_url, posted_at, title in result:
+            yield company_slug, apply_url, posted_at, title
+    finally:
+        await result.close()
 
 
 async def load_settled_board_hashes(
@@ -623,7 +626,7 @@ async def _reconcile_board_once(
                 now = datetime.now(timezone.utc)
                 if verified and current is not None and _needs_verify_refresh(current, now):
                     await _refresh_verified(session, normalized_source, company_slug, now)
-                return BoardReconcileStats()
+                return BoardReconcileStats(settled=False)
             persisted_snapshot = BoardSnapshot(
                 board_hash=hashlib.sha256(canonical_json(persisted_manifest)).hexdigest(),
                 manifest=persisted_manifest,

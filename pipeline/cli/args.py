@@ -32,6 +32,8 @@ class PipelineArgumentParser(argparse.ArgumentParser):
                 self.error(f"--check is health-check-only and cannot be combined with {', '.join(conflicts)}")
         if args.resume and args.fresh:
             self.error("--resume and --fresh are mutually exclusive")
+        if args.dry_run and args.fresh:
+            self.error("--dry-run cannot be combined with --fresh")
         if args.continuous and args.step:
             self.error("--continuous cannot be combined with --step")
         if args.continuous and args.fresh:

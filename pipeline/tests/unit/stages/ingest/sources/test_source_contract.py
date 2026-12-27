@@ -186,3 +186,60 @@ def test_source_client_contract(
         with client_class(timeout_seconds=20.0) as context_client:
             assert isinstance(context_client, client_class)
         assert mock_http_client.close.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_mode"),
+    [
+        ({"isRemote": False, "workplaceType": "Hybrid", "location": "San Francisco, CA"}, "hybrid"),
+        ({"isRemote": False, "location": "San Francisco, CA (Hybrid)"}, "hybrid"),
+        ({"isRemote": False, "workplaceType": "OnSite", "location": "San Francisco, CA"}, "on_site"),
+        ({"isRemote": True, "workplaceType": "Remote", "location": "San Francisco, CA"}, "remote"),
+    ],
+)
+def test_ashby_work_mode_handles_hybrid_and_workplace_type(extra: dict[str, Any], expected_mode: str) -> None:
+    from pipeline.stages.ingest.sources.ashby import AshbyClient
+
+    client = object.__new__(AshbyClient)
+    raw = {**_ASHBY_PAYLOAD["jobs"][0], "address": {}, **extra}
+    job = client._normalize_job("notion", raw)
+    assert job is not None
+    assert job.work_mode == expected_mode
+
+
+def test_ashby_location_fields_preserves_partial_postal_address_when_location_empty() -> None:
+    from pipeline.stages.ingest.sources.ashby import AshbyClient
+
+    client = object.__new__(AshbyClient)
+    raw = {
+        **_ASHBY_PAYLOAD["jobs"][0],
+        "location": "",
+        "address": {"postalAddress": {"addressLocality": "London", "addressCountry": "United Kingdom"}},
+    }
+    job = client._normalize_job("notion", raw)
+    assert job is not None
+    assert job.location == "London, United Kingdom"
+    assert job.city == "London"
+    assert job.country == "United Kingdom"
+
+
+def test_greenhouse_is_content_empty_handles_escaped_html_and_numeric_entities() -> None:
+    from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
+
+    client = object.__new__(GreenhouseClient)
+    escaped_empty = "&lt;div class=&quot;content-intro&quot;&gt;&lt;p&gt;&amp;nbsp;&lt;/p&gt;&lt;/div&gt;"
+    numeric_empty = "<p>&#160;&#160;&#160;</p>"
+    assert client._is_content_empty(escaped_empty) is True
+    assert client._is_content_empty(numeric_empty) is True
+    assert client._is_content_empty("<p>Real description text here.</p>") is False
+    # Unclosed '<' characters must not trigger quadratic backtracking.
+    assert client._is_content_empty("<" * 50_000) is False
+
+    raw = {
+        **_GREENHOUSE_PAYLOAD["jobs"][0],
+        "content": escaped_empty,
+        "metadata": [{"name": "Your mission", "value": "Build great software."}],
+    }
+    job = client._normalize_job("stripe", raw)
+    assert "## Your mission" in job.description_text
+    assert "Build great software." in job.description_text

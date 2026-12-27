@@ -1728,6 +1728,14 @@
     },
     {
       "source_file": "runtime/services.py",
+      "from_module": "pipeline.infra.models",
+      "imported_names": [
+        "PipelineRunStatus"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/services.py",
       "from_module": "pipeline.runtime.commands",
       "imported_names": [
         "CommandLease",
@@ -1735,6 +1743,14 @@
         "mark_command_completed",
         "mark_command_failed",
         "release_command"
+      ],
+      "kind": "top-level"
+    },
+    {
+      "source_file": "runtime/services.py",
+      "from_module": "pipeline.runtime.state",
+      "imported_names": [
+        "mark_unresumable_run_failed"
       ],
       "kind": "top-level"
     },

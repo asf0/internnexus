@@ -50,6 +50,12 @@ from pipeline.stages.cleanup.location.source_fields import normalize_source_loca
         (("Hesse", "Hessen", "de"), (None, "Hesse", "Germany")),
         (("Ile-de-France", "Île-de-France", "fr"), (None, "Ile-de-France", "France")),
         (("Texas", "Texas (TX)", "us"), (None, "Texas", "United States")),
+        # All-caps and lowercase parenthetical state codes are still stripped after _clean() (B-0165).
+        (("Austin", "TEXAS (TX)", "US"), ("Austin", "Texas", "United States")),
+        (("Austin", "texas (tx)", "US"), ("Austin", "Texas", "United States")),
+        # Regions normalized to None via state_mappings agree between source_fields and parser (B-0158).
+        (("London", "Greater London", "UK"), ("London", None, "United Kingdom")),
+        (("New Delhi", "Delhi", "India"), ("New Delhi", None, "India")),
         # Singapore is a city as well as a country.
         (("Singapore", None, "sg"), ("Singapore", None, "Singapore")),
         (("Singapore", "Singapore", "sg"), ("Singapore", None, "Singapore")),

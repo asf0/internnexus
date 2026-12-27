@@ -179,16 +179,16 @@ class LoggingConfig(BaseModel):
 
 
 class Config(BaseModel):
-    pipeline: PipelineConfig = PipelineConfig()
-    api: ApiConfig = ApiConfig()
-    ingest: IngestConfig = IngestConfig()
-    sync: SyncConfig = SyncConfig()
-    cleanup: CleanupConfig = CleanupConfig()
-    embeddings: EmbeddingsConfig = EmbeddingsConfig()
-    classify: ClassifyConfig = ClassifyConfig()
-    retry: RetryConfig = RetryConfig()
-    health_check: HealthCheckConfig = HealthCheckConfig()
-    logging: LoggingConfig = LoggingConfig()
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
+    ingest: IngestConfig = Field(default_factory=IngestConfig)
+    sync: SyncConfig = Field(default_factory=SyncConfig)
+    cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
+    classify: ClassifyConfig = Field(default_factory=ClassifyConfig)
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+    health_check: HealthCheckConfig = Field(default_factory=HealthCheckConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     @model_validator(mode="after")
     def _boards_are_refreshed_before_they_are_stale(self) -> Config:

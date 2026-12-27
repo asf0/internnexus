@@ -69,11 +69,11 @@ _CONSTANTS = [
     ("INTERNATIONAL_CITIES", INTERNATIONAL_CITIES, dict, 160, None),
     ("COUNTRY_ABBREV_FULL_MATCH", COUNTRY_ABBREV_FULL_MATCH, dict, 78, None),
     ("US_STATES_FULL", US_STATES_FULL, frozenset, 51, None),
-    ("FRENCH_REGIONS", FRENCH_REGIONS, frozenset, 13, None),
+    ("FRENCH_REGIONS", FRENCH_REGIONS, frozenset, 20, None),
     ("ITALIAN_REGIONS", ITALIAN_REGIONS, frozenset, 25, None),
     ("SPANISH_REGIONS", SPANISH_REGIONS, frozenset, 27, None),
-    ("MEXICAN_STATES", MEXICAN_STATES, frozenset, 34, None),
-    ("BRAZILIAN_STATES", BRAZILIAN_STATES, frozenset, 27, None),
+    ("MEXICAN_STATES", MEXICAN_STATES, frozenset, 40, None),
+    ("BRAZILIAN_STATES", BRAZILIAN_STATES, frozenset, 38, None),
     ("COUNTRY_NAMES_AS_STATES", COUNTRY_NAMES_AS_STATES, frozenset, 30, None),
     ("SINGLE_PART_COUNTRY_NAMES", SINGLE_PART_COUNTRY_NAMES, frozenset, 36, None),
     ("MAJOR_CITY_STATE_NAMES", MAJOR_CITY_STATE_NAMES, frozenset, 10, None),
@@ -445,3 +445,38 @@ def test_location_constants_json_has_required_sections():
     assert COUNTRY_ALIASES["usa"] == "United States"
     assert STATE_MAPPINGS["Washington D.C."] == "District of Columbia"
     assert INVALID_CITY_PATTERN_STRINGS
+
+
+def test_cities_as_states_does_not_contradict_regions_or_invalid_tables():
+    from pipeline.stages.cleanup.location.constants import ISO2_COUNTRIES, STATES_AS_CITIES
+
+    cities_lower = {k.lower() for k in CITIES_AS_STATES}
+    assert cities_lower.isdisjoint(UK_REGIONS)
+    assert cities_lower.isdisjoint(INDIAN_STATES)
+    assert cities_lower.isdisjoint({s.lower() for s in STATES_AS_CITIES})
+    assert set(CITIES_AS_STATES).isdisjoint(INVALID_STATES)
+    assert ISO2_COUNTRIES["VU"] == "Vanuatu"
+    assert COUNTRIES_AS_STATES["United Arab Emirates"] == "United Arab Emirates"
+    assert {"ile-de-france", "brittany", "normandy", "corsica"} <= FRENCH_REGIONS
+    assert {"nuevo leon", "yucatan", "ciudad de mexico"} <= MEXICAN_STATES
+    assert {"sao paulo", "ceara", "espirito santo"} <= BRAZILIAN_STATES
+
+
+def test_eleven_region_sets_are_pairwise_disjoint():
+    sets = [
+        CANADIAN_PROVINCES,
+        US_STATES_FULL,
+        INDIAN_STATES,
+        AUSTRALIAN_STATES,
+        GERMAN_STATES,
+        UK_REGIONS,
+        FRENCH_REGIONS,
+        ITALIAN_REGIONS,
+        SPANISH_REGIONS,
+        MEXICAN_STATES,
+        BRAZILIAN_STATES,
+    ]
+    seen: set[str] = set()
+    for region_set in sets:
+        assert seen.isdisjoint(region_set), f"Overlap: {seen & region_set}"
+        seen |= region_set

@@ -45,7 +45,6 @@ from pipeline.infra.logging_config import configure_logging
 from pipeline.runtime import (
     clear_incomplete_runs,
     get_config,
-    get_incomplete_run,
     get_resumable_run,
     run_and_report_health,
 )
@@ -116,9 +115,8 @@ async def _run_once(args) -> None:
             sys.exit(1)
         return
 
-    if args.step or (args.dry_run and not args.fresh):
-        # Steps take the run lock themselves when they ingest; a dry run writes
-        # nothing (unless --fresh, which clears running rows and so needs the lock).
+    if args.step or args.dry_run:
+        # Steps take the run lock themselves when they ingest; a dry run writes nothing.
         await _run_once_unlocked(args)
         return
 
@@ -157,7 +155,7 @@ async def _run_once_unlocked(args) -> None:
         _ran, ran_ingest, failed_commands = await run_pending_commands(runner, logger)
 
     if not ran_ingest:
-        if args.fresh:
+        if args.fresh and not args.dry_run:
             cleared = await clear_incomplete_runs()
             if cleared:
                 logger.info(f"Cleared {cleared} incomplete run(s)")
@@ -167,11 +165,15 @@ async def _run_once_unlocked(args) -> None:
 
 
 async def _run_continuous_main(args, interval: int) -> None:
-    resume_run_id = await resolve_resume_run_id(
-        resume_requested=True,
-        get_incomplete_run=get_incomplete_run,
-        logger=logger,
-    )
+    resume_run_id = None
+    if getattr(args, "resume", False):
+        async with pipeline_run_lock() as held:
+            if held:
+                resume_run_id = await resolve_resume_run_id(
+                    resume_requested=True,
+                    get_incomplete_run=get_resumable_run,
+                    logger=logger,
+                )
 
     runner = _build_runner(args, resume_run_id)
     await _exit_if_unhealthy(runner, args)

@@ -299,7 +299,7 @@ async def fetch_and_ingest_streamed(
     smartrecruiters: JobSourceClient = smartrecruiters_client
 
     totals = IngestTotals()
-    bootstrap = not await is_bootstrap_complete(db)
+    bootstrap = False
     source_stats: dict[str, SourceFetchStats] = {}
     failed_boards: list[str] = []
     sources: tuple[tuple[str, list[str], JobSourceClient], ...] = (
@@ -333,6 +333,10 @@ async def fetch_and_ingest_streamed(
         "workable": workable,
     }
     try:
+        bootstrap = not await is_bootstrap_complete(db)
+        # End the read transaction instead of holding it open through HTTP fetches.
+        if hasattr(db, "commit"):
+            await db.commit()
         # Before any fetch starts: priming reads the session the boards are
         # then ingested on. Not during the bootstrap: it upserts (and so
         # sights) only fetched jobs, and its global mark-stale would deactivate
@@ -418,6 +422,7 @@ async def fetch_and_ingest_streamed(
                     suspicious_drop_min_count=ingest_config.suspicious_drop_min_count,
                     totals=totals,
                     response_cache=response_cache,
+                    stats=stats,
                 )
             except Exception:  # noqa: BLE001  # one bad board must not end the run (CancelledError is not an Exception)
                 # Treated like a failed fetch: the board keeps its previous

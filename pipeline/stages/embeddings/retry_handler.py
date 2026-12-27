@@ -115,12 +115,9 @@ async def _process_retry_queue(
                 total_skipped += skipped
 
                 retryable_items, permanent = classify_failures(failed)
+                new_permanent = permanent - permanent_failed_ids
                 permanent_failed_ids |= permanent
-                retryable_failed = len(retryable_items)
-                total_errors = len(permanent_failed_ids) + max(
-                    0,
-                    total_errors - len(permanent_failed_ids) + errors - retryable_failed,
-                )
+                total_errors += errors + len(new_permanent)
 
                 retry_queue.extend(
                     RetryItem(job_id, error_type, message, retry_attempt)

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pipeline.domain.board_snapshot import build_board_snapshot, with_kept_entries
 from pipeline.domain.schemas import JobSchema
+from pipeline.domain.sync_result import SourceFetchStats
 from pipeline.repositories.board_snapshots import (
     MAX_CARRIES,
     load_settled_board_entries,
@@ -243,6 +244,7 @@ async def process_ingest_board(
     suspicious_drop_min_count: int,
     totals: IngestTotals,
     response_cache: ResponseCache | None = None,
+    stats: SourceFetchStats | None = None,
 ) -> int:
     """Ingest one board and return the number of jobs it contributed."""
     totals.boards_fetched += 1
@@ -285,6 +287,9 @@ async def process_ingest_board(
             board.slug,
         )
         totals.boards_incomplete += 1
+        if stats is not None:
+            stats.jobs_fetched = max(0, stats.jobs_fetched - board.unchanged_job_count)
+            stats.record_error("response_cache_mismatch")
         return 0
 
     if board.partial and bootstrap:

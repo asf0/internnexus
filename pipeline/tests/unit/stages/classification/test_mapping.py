@@ -133,3 +133,40 @@ def test_old_aliases_agree_with_v2_definitions():
     assert get_canonical_category("ai_testing") == "ai_data_training"
     assert get_canonical_category("translation_quality_rater") == "ai_data_training"
     assert get_canonical_category("environmental_health_and_safety") == "operations"
+
+
+def test_reconciled_aliases_align_with_prompt_taxonomy():
+    from pipeline.stages.classification.mapping import CATEGORY_MAPPING
+
+    assert "totally_unknown_category_slug" not in CATEGORY_MAPPING
+    assert get_canonical_category("civil_engineering") == "construction"
+    assert get_canonical_category("data_entry") == "administrative"
+    assert get_canonical_category("data_law") == "legal"
+    assert get_canonical_category("data_privacy") == "compliance"
+    assert get_canonical_category("graphic_design") == "product_design"
+    assert get_canonical_category("graphic_designer") == "product_design"
+    assert get_canonical_category("infrastructure_engineer") == "devops"
+    assert get_canonical_category("it_support") == "customer_support"
+    assert get_canonical_category("technical_support") == "customer_support"
+    assert get_canonical_category("technical_support_engineer") == "customer_support"
+    assert get_canonical_category("recruitment") == "recruiting"
+    assert get_canonical_category("recruitment_coordinator") == "recruiting"
+    assert get_canonical_category("recruitment_management") == "recruiting"
+    assert get_canonical_category("talent_acquisition") == "recruiting"
+    assert get_canonical_category("sales_engineering") == "sales"
+    assert get_canonical_category("site_reliability_engineering") == "devops"
+    assert get_canonical_category("sre") == "devops"
+    assert get_canonical_category("technical_program_management") == "project_management"
+    assert get_canonical_category("technical_project_management") == "project_management"
+
+
+def test_explicit_null_category_mapping_does_not_log_unmapped_or_strip_suffix(tmp_path, monkeypatch):
+    from pipeline.stages.classification import mapping
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setitem(mapping.CATEGORY_MAPPING, "finance_operations_excluded", None)
+
+    assert get_canonical_category("test") is None
+    assert get_canonical_category("tester") is None
+    assert get_canonical_category("finance_operations_excluded") is None
+    assert not (tmp_path / "unmapped_categories.json").exists()

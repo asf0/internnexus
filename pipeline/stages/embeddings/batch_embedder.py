@@ -74,12 +74,6 @@ def _get_failed_jobs_log_path() -> Path:
     return _failed_logger.path_for()
 
 
-def _append_jsonl_batch(path: Path, entries: list[dict[str, Any]]) -> None:
-    """Append multiple JSONL records in a single write."""
-    target = _failed_logger if path.name.startswith("failed_jobs_") else _skipped_logger
-    target.log_many(entries)
-
-
 def _log_failed_job(
     job_id: UUID,
     error_type: str,
@@ -240,7 +234,6 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
     texts = []
     skipped_jobs: list[tuple[UUID, str]] = []
     skipped_entries: list[dict[str, Any]] = []
-    log_path = _get_skipped_jobs_log_path()
     timestamp = datetime.now(timezone.utc).isoformat()
 
     for job in jobs:
@@ -262,7 +255,7 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
                 }
             )
             if len(skipped_entries) >= LOG_FLUSH_BATCH_SIZE:
-                _append_jsonl_batch(log_path, skipped_entries)
+                _skipped_logger.log_many(skipped_entries)
                 skipped_entries.clear()
             continue
         if text_length < MIN_EMBEDDABLE_TEXT_LENGTH:
@@ -278,7 +271,7 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
                 }
             )
             if len(skipped_entries) >= LOG_FLUSH_BATCH_SIZE:
-                _append_jsonl_batch(log_path, skipped_entries)
+                _skipped_logger.log_many(skipped_entries)
                 skipped_entries.clear()
             continue
 
@@ -288,7 +281,7 @@ def _prepare_job_texts(jobs: list[Job]) -> tuple[list[Job], list[str], list[tupl
         texts.append(clean_text_for_embedding(job_embedding_text(job.title, desc_str)))
 
     if skipped_entries:
-        _append_jsonl_batch(log_path, skipped_entries)
+        _skipped_logger.log_many(skipped_entries)
 
     return jobs_in_db, texts, skipped_jobs
 

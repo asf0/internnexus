@@ -19,7 +19,7 @@ from pipeline.domain.schemas import JobType, WorkMode
 # "intern" also hits "International", "Internal" and "Internist". The backend's
 # filter (_INTERN_TITLE_REGEX in backend/app/services/jobs/search.py) looks for
 # the same words, but counts "_" as a letter and so misses "intern_2027".
-INTERN_RE = re.compile(r"(?<![^\W_])interns?(?:hips?)?(?![^\W_])", re.IGNORECASE)
+INTERN_RE = re.compile(r"(?<![^\W_])intern(?:ship)?s?(?![^\W_])", re.IGNORECASE)
 
 #: Dutch and German titles in which a bare "intern" means "internal", not a
 #: trainee: "Intern Accountmanager", "Vertriebsmitarbeiter intern". Only clear
@@ -36,8 +36,14 @@ _INTERNAL_ROLE_TITLE_RE = re.compile(INTERNAL_ROLE_TITLE_PATTERN, re.IGNORECASE)
 _FULL_TIME_RE = re.compile(r"\bfull[\W_]*(?:(?:or|and)?[\W_]*part[\W_]*)?time", re.IGNORECASE)
 _PART_TIME_RE = re.compile(r"\bpart[\W_]*(?:(?:or|and)?[\W_]*full[\W_]*)?time", re.IGNORECASE)
 # "Remote Sensing Scientist" is a field of work, not a work mode (the source
-# adapters make the same exception).
-_REMOTE_RE = re.compile(r"remote(?!\s+(?:sensing|control)\b)", re.IGNORECASE)
+# adapters share this rule). "_" separates words here.
+_WORD_START = r"(?<![^\W_])"
+_WORD_END = r"(?![^\W_])"
+REMOTE_RE = re.compile(
+    rf"{_WORD_START}remote(?:ly)?{_WORD_END}(?!\s+(?:sensing|control){_WORD_END})",
+    re.IGNORECASE,
+)
+_ON_SITE_MARKERS = ("on-site", "onsite", "in-office")
 
 
 def apply_intern_title(title: str, stored: JobType | None) -> JobType | None:
@@ -70,10 +76,10 @@ def work_mode_from_text(title: str, location: str, stored: WorkMode | None) -> W
     if stored is not None:
         return stored
     text = f"{title}\n{location}".lower()
-    if _REMOTE_RE.search(text):
+    if REMOTE_RE.search(text):
         return "remote"
     if "hybrid" in text:
         return "hybrid"
-    if "on-site" in title.lower() or "in-office" in location.lower():
+    if any(marker in text for marker in _ON_SITE_MARKERS):
         return "on_site"
     return None

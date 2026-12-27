@@ -1581,3 +1581,111 @@ async def test_an_explicit_classify_step_tries_jobs_an_earlier_run_rejected(monk
 
     assert seen == [set()]
     assert runner._rejected_ids_run_id is None  # so a later resume of run-1 does not adopt this step's ids
+
+
+@pytest.mark.asyncio
+async def test_state_session_is_closed_if_start_run_raises():
+    entered = 0
+    exited = 0
+
+    class _FailingStartState:
+        def __init__(self, run_id=None):
+            self.run_id = run_id
+
+        async def __aenter__(self):
+            nonlocal entered
+            entered += 1
+            return self
+
+        async def __aexit__(self, *_args):
+            nonlocal exited
+            exited += 1
+
+        async def start_run(self):
+            raise RuntimeError("db error during start_run")
+
+    async def _no_incomplete():
+        return None
+
+    runner = PipelineRunner(
+        state_manager_class=_FailingStartState,
+        get_incomplete_run_func=_no_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+
+    with pytest.raises(RuntimeError, match="db error during start_run"):
+        await runner.run()
+
+    assert (entered, exited) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_resumed_run_preserves_persisted_earlier_step_metadata_on_completion():
+    import json
+
+    prior_results = {
+        "jobs_fetched": 42,
+        "jobs_changed": 5,
+        "source_counts": {"greenhouse": 42},
+        "source_complete": {"greenhouse": True},
+        "sync_id": "00000000-0000-0000-0000-000000000001",
+        "jobs_marked_inactive": 17,
+        "boards_retired": 3,
+        "orphans_swept": 9,
+        "bootstrap_completed": True,
+        "sync_skipped_reasons": ["guard triggered"],
+        "embed_skipped": "ai_endpoint_unreachable",
+        "ai_steps_skipped": ["embed"],
+    }
+    completed_payloads: list[dict] = []
+
+    class _RecordingState:
+        def __init__(self, run_id=None):
+            self.run_id = run_id
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def start_run(self):
+            return self.run_id
+
+        async def mark_completed(self, results=None):
+            completed_payloads.append(dict(results or {}))
+
+    async def _incomplete():
+        return SimpleNamespace(
+            id="run-resume-meta",
+            step_completed="embed",
+            started_at="now",
+            results=json.dumps(prior_results),
+        )
+
+    runner = PipelineRunner(
+        state_manager_class=_RecordingState,
+        get_incomplete_run_func=_incomplete,
+        sync_lock_factory=_no_sync_lock,
+    )
+
+    async def _classify(_state, limit=None):
+        runner.results["jobs_classified_locally"] = 4
+        return 10, 0
+
+    runner.step_classify = _classify
+
+    await runner.run()
+
+    assert len(completed_payloads) == 1
+    saved = completed_payloads[0]
+    assert saved["jobs_fetched"] == 42
+    assert saved["jobs_marked_inactive"] == 17
+    assert saved["boards_retired"] == 3
+    assert saved["orphans_swept"] == 9
+    assert saved["bootstrap_completed"] is True
+    assert saved["sync_skipped_reasons"] == ["guard triggered"]
+    assert saved["embed_skipped"] == "ai_endpoint_unreachable"
+    assert saved["ai_steps_skipped"] == ["embed"]
+    assert saved["jobs_classified"] == 10
+    assert saved["jobs_classified_locally"] == 4

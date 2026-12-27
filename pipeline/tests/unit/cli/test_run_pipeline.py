@@ -76,14 +76,16 @@ def test_main_cleanup_step_passes_limit(monkeypatch):
 
 
 def test_main_continuous_uses_interval_and_runner(monkeypatch):
-    calls: dict[str, int | bool | None] = {
+    calls: dict[str, int | bool | object | None] = {
         "interval": None,
         "ran_continuous": False,
         "health_checked": False,
+        "resume_run_id": "sentinel",
     }
 
     class _FakeRunner:
-        def __init__(self, **_kwargs):
+        def __init__(self, **kwargs):
+            calls["resume_run_id"] = kwargs.get("resume_run_id")
             return None
 
         async def run_health_checks(self):
@@ -95,13 +97,12 @@ def test_main_continuous_uses_interval_and_runner(monkeypatch):
         calls["ran_continuous"] = True
         calls["interval"] = interval
 
-    async def _fake_get_incomplete_run():
-        return None
+    resolve = AsyncMock(side_effect=AssertionError("default continuous startup must not query runs outside lock"))
 
     monkeypatch.setattr(run_pipeline, "get_config", _fake_config)
     monkeypatch.setattr(run_pipeline, "_RuntimePipelineRunner", _FakeRunner)
     monkeypatch.setattr(run_pipeline, "run_continuous", _fake_run_continuous)
-    monkeypatch.setattr(run_pipeline, "get_incomplete_run", _fake_get_incomplete_run)
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", resolve)
     monkeypatch.setattr(sys, "argv", ["run_pipeline.py", "--continuous", "--interval", "5"])
 
     run_pipeline.main()
@@ -109,6 +110,30 @@ def test_main_continuous_uses_interval_and_runner(monkeypatch):
     assert calls["ran_continuous"] is True
     assert calls["interval"] == 5
     assert calls["health_checked"] is True
+    assert calls["resume_run_id"] is None
+    resolve.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_continuous_with_resume_uses_run_lock_and_get_resumable_run(monkeypatch, busy_run_lock):
+    resolve = AsyncMock(side_effect=AssertionError("must not query runs when lock is busy"))
+    seen_resume_id: list[object] = []
+
+    class _FakeRunner:
+        def __init__(self, **kwargs):
+            seen_resume_id.append(kwargs.get("resume_run_id"))
+
+    monkeypatch.setattr(run_pipeline, "_RuntimePipelineRunner", _FakeRunner)
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", resolve)
+    monkeypatch.setattr(run_pipeline, "run_continuous", AsyncMock())
+
+    await run_pipeline._run_continuous_main(
+        _plain_args(check=False, skip_check=True, resume=True),
+        interval=5,
+    )
+
+    resolve.assert_not_called()
+    assert seen_resume_id == [None]
 
 
 def test_cli_parser_rejects_removed_sync_inactive() -> None:
@@ -254,6 +279,7 @@ async def test_generate_embeddings_honors_injected_session(monkeypatch):
         ["--check", "--resume"],
         ["--check", "--continuous"],
         ["--resume", "--fresh"],
+        ["--dry-run", "--fresh"],
         ["--delete-inactive"],
     ],
 )
@@ -450,11 +476,21 @@ async def test_ingest_step_exits_cleanly_while_another_run_is_live(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_dry_run_with_fresh_still_needs_the_run_lock(monkeypatch, busy_run_lock) -> None:
-    clear = AsyncMock(side_effect=AssertionError("must not clear runs while another run is live"))
+async def test_dry_run_never_clears_incomplete_runs_even_if_fresh_flag_set(monkeypatch) -> None:
+    ran = False
+
+    class _Runner:
+        async def run(self):
+            nonlocal ran
+            ran = True
+            return {}
+
+    clear = AsyncMock(side_effect=AssertionError("dry run must never mutate pipeline_runs"))
     monkeypatch.setattr(run_pipeline, "clear_incomplete_runs", clear)
-    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: pytest.fail("must not build a runner"))
+    monkeypatch.setattr(run_pipeline, "resolve_resume_run_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(run_pipeline, "_build_runner", lambda *_a: _Runner())
 
     await run_pipeline._run_once(_plain_args(check=False, skip_check=True, dry_run=True, fresh=True))
 
     clear.assert_not_called()
+    assert ran is True

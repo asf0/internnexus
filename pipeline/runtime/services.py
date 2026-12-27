@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from pipeline.stages.classification import reset_classifier_async, reset_local_classifier
 from pipeline.infra.db import dispose_engines
+from pipeline.infra.models import PipelineRunStatus
 from internnexus_core.http_client import close_http_client
 from pipeline.stages.cleanup import close_location_cache
 from pipeline.runtime.commands import (
@@ -19,6 +20,7 @@ from pipeline.runtime.commands import (
     mark_command_failed,
     release_command,
 )
+from pipeline.runtime.state import mark_unresumable_run_failed
 from pipeline.runtime.sync_lock import AnotherRunActiveError, job_sync_lock, pipeline_run_lock
 
 logger = logging.getLogger(__name__)
@@ -97,7 +99,8 @@ async def resolve_resume_run_id(*, resume_requested: bool, get_incomplete_run, l
     return None
 
 
-_SYNC_STEPS = {"ingest", "delete_inactive"}
+_SYNC_STEPS = {"ingest"}
+_VALID_STEPS = {"ingest", "cleanup", "classify", "embed"}
 
 #: Runner attributes an admin command overrides for its own run only.
 _COMMAND_RUNNER_OPTIONS = ("dry_run", "process_all", "test_mode", "limit", "resume_run_id", "run_id")
@@ -139,22 +142,23 @@ async def _run_lock_unless_dry(runner) -> AsyncIterator[None]:
 
 
 async def run_selected_step(runner, args) -> None:
+    if args.step == "delete_inactive":
+        raise ValueError("delete_inactive requires run-scoped sightings; use --step ingest --delete-inactive")
+    if args.step not in _VALID_STEPS:
+        raise ValueError(f"Unknown pipeline step: {args.step!r}")
     if args.step in _SYNC_STEPS:
         async with _run_lock_unless_dry(runner), job_sync_lock():
-            if args.step == "ingest":
-                ingest = await runner.step_ingest(None)
-                if args.delete_inactive:
-                    await runner.finalize_sync(None, ingest)
-                    await runner.sweep_orphans(None)
-                elif not runner.dry_run:
-                    # Snapshot mode has no sightings of its own, but old
-                    # sightings and pipeline_runs rows are still pruned.
-                    try:
-                        await runner.cleanup_sync_sightings(None if ingest.snapshot_mode else ingest.sync_id)
-                    except Exception:  # noqa: BLE001  # housekeeping must not fail the step
-                        logger.exception("Pruning old sightings and pipeline runs failed; continuing")
-            else:
-                raise ValueError("delete_inactive requires run-scoped sightings; use --step ingest --delete-inactive")
+            ingest = await runner.step_ingest(None)
+            if args.delete_inactive:
+                await runner.finalize_sync(None, ingest)
+                await runner.sweep_orphans(None)
+            elif not runner.dry_run:
+                # Snapshot mode has no sightings of its own, but old
+                # sightings and pipeline_runs rows are still pruned.
+                try:
+                    await runner.cleanup_sync_sightings(None if ingest.snapshot_mode else ingest.sync_id)
+                except Exception:  # noqa: BLE001  # housekeeping must not fail the step
+                    logger.exception("Pruning old sightings and pipeline runs failed; continuing")
     elif args.step == "cleanup":
         await runner.step_cleanup(None, test_mode=args.test, limit=args.limit)
     elif args.step == "classify":
@@ -261,20 +265,38 @@ async def run_pending_commands(runner, logger) -> tuple[int, bool, int]:
         return await _drain_pending_commands(runner, logger)
 
 
+def _full_run_subsumes(prev, command) -> bool:
+    """Whether an earlier succeeded full run already satisfies ``command``."""
+    if getattr(command, "process_all", False) and not getattr(prev, "process_all", False):
+        return False
+    if getattr(prev, "test_mode", False) and not getattr(command, "test_mode", False):
+        return False
+    prev_limit = getattr(prev, "limit", None)
+    cmd_limit = getattr(command, "limit", None)
+    if prev_limit is not None and (cmd_limit is None or prev_limit < cmd_limit):
+        return False
+    return True
+
+
 async def _drain_pending_commands(runner, logger) -> tuple[int, bool, int]:
     ran = failed = 0
-    ingested_by_full_run: bool | None = None  # None: nothing ingested yet
-    ingest_run_id = None
+    ingested = False
+    completed_full_run = None
+    completed_full_run_id = None
     while (command := await claim_next_pending_command()) is not None:
-        if _ingests(command) and ingested_by_full_run is not None:
+        if _ingests(command) and ingested:
             claimed_at = getattr(command, "started_at", None)
-            if ingested_by_full_run and command.step is None:
+            if (
+                completed_full_run is not None
+                and command.step is None
+                and _full_run_subsumes(completed_full_run, command)
+            ):
                 ran += 1
                 logger.info("Pipeline command %s merged into the full run already made by this invocation", command.id)
                 await mark_command_completed(
                     command.id,
                     {"merged": True, "reason": "a full run already ran in this invocation"},
-                    ingest_run_id,
+                    completed_full_run_id,
                     claimed_at=claimed_at,
                 )
                 continue
@@ -282,16 +304,19 @@ async def _drain_pending_commands(runner, logger) -> tuple[int, bool, int]:
             await release_command(command.id, claimed_at)
             break
         ran += 1
-        if _ingests(command):
-            ingested_by_full_run = command.step is None
+        command_ingests = _ingests(command)
+        if command_ingests:
+            ingested = True
         try:
             await run_pipeline_command(runner, command, logger)
         except Exception:  # noqa: BLE001  # already recorded on the command; keep going
             failed += 1
             logger.exception("Pipeline command %s failed", command.id)
-        if _ingests(command) and ingest_run_id is None:
-            ingest_run_id = getattr(runner, "last_command_run_id", None)
-    return ran, ingested_by_full_run is not None, failed
+        else:
+            if command_ingests and command.step is None and completed_full_run is None:
+                completed_full_run = command
+                completed_full_run_id = getattr(runner, "last_command_run_id", None)
+    return ran, ingested, failed
 
 
 async def run_continuous_loop(*, runner, interval: int, get_incomplete_run, logger) -> None:
@@ -330,6 +355,14 @@ async def run_continuous_loop(*, runner, interval: int, get_incomplete_run, logg
                     incomplete.id,
                     resume_attempts[incomplete.id],
                 )
+                if getattr(incomplete, "status", None) == PipelineRunStatus.running:
+                    try:
+                        await mark_unresumable_run_failed(
+                            incomplete.id,
+                            f"abandoned after {MAX_CONSECUTIVE_RESUMES} consecutive resume failures",
+                        )
+                    except Exception:  # noqa: BLE001  # best effort; continue to next iteration
+                        logger.exception("Failed to mark abandoned running row %s as failed", incomplete.id)
                 runner.resume_run_id = None
             else:
                 runner.resume_run_id = incomplete.id

@@ -137,6 +137,10 @@ def test_strip_zip_code(text: str, expected: str) -> None:
         ("AUSTIN TX", "AUSTIN"),
         ("CHICAGO, IL", "CHICAGO"),
         ("NEW YORK, NY", "NEW YORK"),
+        # Trailing ZIP codes are stripped before state abbreviations and city suffixes (B-0157).
+        ("Austin TX 78701", "Austin"),
+        ("San Francisco, CA 94105", "San Francisco"),
+        ("Austin Municipality 78701", "Austin"),
     ],
 )
 def test_clean_city_name(city: str, expected: str | None) -> None:

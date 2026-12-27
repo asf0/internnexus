@@ -10,6 +10,7 @@ from pathlib import Path
 from pipeline.stages.classification.mapping import INVALID_CATEGORIES
 from pipeline.stages.classification.response_parser import (
     CANDIDATE_TOKEN_PATTERN,
+    _map_category_strict,
     _normalize_slug_token,
 )
 from pipeline.infra.daily_json_logger import DailyJsonLogger
@@ -63,6 +64,8 @@ def _is_high_signal_unmapped_candidate(category: str) -> bool:
     if category in INVALID_CATEGORIES:
         return False
     if category.isdigit() or len(category) < 3:
+        return False
+    if _map_category_strict(category) is not None:
         return False
     return True
 
