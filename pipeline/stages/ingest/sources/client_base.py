@@ -7,9 +7,9 @@ and per-job normalization.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from typing import Any, ClassVar, TypeVar
 
 import httpx
@@ -155,7 +155,39 @@ class PipelineATSClient(BaseATSClient):
     #: ``api.fetch_concurrency`` at a time, so the total is the product.
     detail_concurrency: ClassVar[int] = 4
 
-    def _fetch_details(self, items: Sequence[_Item], url_for: Callable[[_Item], str]) -> DetailResults[_Item]:
+    def _detail_futures(
+        self,
+        pool: ThreadPoolExecutor,
+        items: Sequence[_Item],
+        url_for: Callable[[_Item], str],
+        bounded: bool,
+    ) -> Iterator[tuple[int, Future[Any]]]:
+        """Keep at most a window of requests queued or awaiting consumption."""
+        if not bounded:
+            futures = {pool.submit(self._get_json, url_for(item)): index for index, item in enumerate(items)}
+            for future in as_completed(futures):
+                yield futures[future], future
+            return
+
+        window = 2 * self.detail_concurrency
+        pending: dict[Future[Any], int] = {}
+        next_index = 0
+        while pending or next_index < len(items):
+            while len(pending) < window and next_index < len(items):
+                pending[pool.submit(self._get_json, url_for(items[next_index]))] = next_index
+                next_index += 1
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            while done:
+                future = done.pop()
+                yield pending.pop(future), future
+
+    def _fetch_details(
+        self,
+        items: Sequence[_Item],
+        url_for: Callable[[_Item], str],
+        *,
+        normalize: Callable[[Any], JobSchema | None] | None = None,
+    ) -> DetailResults[_Item]:
         """GET each item's detail URL in parallel, preserving order.
 
         A 404/410 means the posting closed between the listing and the detail
@@ -173,11 +205,11 @@ class PipelineATSClient(BaseATSClient):
         details: list[Any] = [None] * len(items)
         pool = ThreadPoolExecutor(max_workers=min(self.detail_concurrency, len(items)))
         try:
-            futures = {pool.submit(self._get_json, url_for(item)): index for index, item in enumerate(items)}
-            for future in as_completed(futures):
-                index = futures[future]
+            # Large boards can discard raw responses as they arrive. Keep the
+            # existing eager scheduling for clients that consume raw details.
+            for index, future in self._detail_futures(pool, items, url_for, bounded=normalize is not None):
                 try:
-                    details[index] = future.result()
+                    detail = future.result()
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code in _GONE_STATUSES:
                         continue
@@ -190,6 +222,8 @@ class PipelineATSClient(BaseATSClient):
                     results.failed_items.append(items[index])
                     last_error = exc
                     logger.warning("Detail request failed; board will not deactivate anything: %s", exc)
+                else:
+                    details[index] = normalize(detail) if normalize is not None and detail is not None else detail
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         if last_error is not None and results.failed == len(items):
