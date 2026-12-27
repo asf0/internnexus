@@ -11,10 +11,10 @@ export const revalidate = 300;
 /**
  * Sitemap index for the sitemaps published by `app/sitemap.ts`.
  *
- * `generateSitemaps` serves them at `/sitemap/{id}.xml`, which leaves no
- * `/sitemap.xml` for crawlers to guess at. `app/sitemap.xml` is reserved by
- * Next's metadata loader, so this index lives at `/sitemap-index.xml` and is
- * advertised from robots.txt.
+ * `generateSitemaps` serves them at `/sitemap/{id}.xml`, and `app/sitemap.xml`
+ * is reserved by Next's metadata loader, so this index lives at
+ * `/sitemap-index.xml`, is advertised from robots.txt, and is also exposed at
+ * `/sitemap.xml` via a `beforeFiles` rewrite in `next.config.mjs`.
  *
  * Entries carry no `<lastmod>` (optional in the protocol): a regeneration
  * timestamp would claim every sitemap changed on every run, and a truthful

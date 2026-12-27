@@ -44,7 +44,20 @@ const nextConfig = {
   },
 
   async rewrites() {
-    return buildApiRewrites(process.env.BACKEND_URL);
+    return {
+      // `app/sitemap.ts` uses `generateSitemaps()`, so Next reserves
+      // `/sitemap.xml` and serves chunks under `/sitemap/{id}.xml`. Rewrite
+      // the conventional root path before filesystem routing so crawlers and
+      // agents probing `/sitemap.xml` directly receive the sitemap index.
+      beforeFiles: [
+        {
+          source: '/sitemap.xml',
+          destination: '/sitemap-index.xml',
+        },
+      ],
+      afterFiles: buildApiRewrites(process.env.BACKEND_URL),
+      fallback: [],
+    };
   },
 };
 
