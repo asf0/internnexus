@@ -36,9 +36,9 @@ _in_memory_search_service: InMemoryCacheService | None = None
 
 
 def _import_redis() -> Any:
-    """Lazily import redis.asyncio so redis remains an optional dependency."""
+    """Lazily import redis.asyncio only when REDIS_URL is configured."""
     try:
-        import redis.asyncio as redis  # pyright: ignore[reportMissingImports]
+        import redis.asyncio as redis
     except ImportError as exc:
         raise RuntimeError(
             "Redis is configured but the 'redis' package is not installed. "
@@ -99,7 +99,7 @@ async def close_cache_service() -> None:
 def _serialize(value: Any) -> str:
     """Serialize a value to JSON, handling Pydantic and SQLAlchemy ORM models."""
     if hasattr(value, "model_dump"):
-        return json.dumps(value.model_dump())
+        return json.dumps(value.model_dump(mode="json"), default=str)
     if hasattr(value, "__dict__") and hasattr(value.__class__, "__tablename__"):
         # SQLAlchemy ORM model - convert to dict
         from sqlalchemy.inspection import inspect as sa_inspect
@@ -166,7 +166,7 @@ class RedisService:
             serialized = _serialize(value)
             await client.setex(key, ttl, serialized)
             return True
-        except redis.RedisError as e:
+        except (redis.RedisError, TypeError, ValueError) as e:
             logger.warning(f"Cache set error for key {key}: {e}")
             return False
 

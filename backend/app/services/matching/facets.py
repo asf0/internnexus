@@ -138,6 +138,24 @@ def build_location_hierarchy(matches: list[MatchResult]) -> list[LocationFacetIt
                 )
             )
 
+        # Include cities without a state (e.g. London, Paris, Singapore).
+        stateless_cities = [
+            (city, count) for (c, s, city), count in city_counts.items() if c == country and s is None
+        ]
+        stateless_city_items: list[LocationFacetItem] = [
+            LocationFacetItem(
+                value=city,
+                label=city,
+                count=city_count,
+                type="city",
+                country=country,
+                state=None,
+                children=None,
+            )
+            for city, city_count in sorted(stateless_cities, key=lambda x: x[1], reverse=True)
+        ]
+
+        children = [*state_items, *stateless_city_items]
         locations.append(
             LocationFacetItem(
                 value=country,
@@ -146,7 +164,7 @@ def build_location_hierarchy(matches: list[MatchResult]) -> list[LocationFacetIt
                 type="country",
                 country=country,
                 state=None,
-                children=state_items if state_items else None,
+                children=children if children else None,
             )
         )
 

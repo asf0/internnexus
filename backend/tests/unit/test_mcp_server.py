@@ -396,20 +396,43 @@ async def test_identical_searches_are_answered_from_the_cache(monkeypatch: pytes
     assert executed == [("python", 1), ("python", 2), ("rust", 1)]
 
 
-async def test_a_busy_database_is_explained_to_the_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("status_code", "expected_category"),
+    [
+        (503, "service_unavailable"),
+        (429, "rate_limit_error"),
+    ],
+)
+async def test_a_busy_database_is_explained_to_the_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status_code: int,
+    expected_category: str,
+) -> None:
+    import logging
+
     from fastapi import HTTPException
     from mcp.server.mcpserver.exceptions import ToolError
 
     context = SimpleNamespace(user=SimpleNamespace(id=uuid4()), key_id=uuid4())
+    record = AsyncMock()
     monkeypatch.setattr(mcp_server, "_current_context", AsyncMock(return_value=context))
-    monkeypatch.setattr(mcp_server, "record_mcp_invocation", AsyncMock())
+    monkeypatch.setattr(mcp_server, "record_mcp_invocation", record)
 
     @tracked_tool("busy_tool")
     async def busy_tool():
-        raise HTTPException(status_code=503, detail="The server is busy. Please try again in a moment.")
+        raise HTTPException(
+            status_code=status_code,
+            detail="The server is busy. Please try again in a moment.",
+        )
 
-    with pytest.raises(ToolError, match="server is busy"):
-        await busy_tool()
+    with caplog.at_level(logging.ERROR, logger="app.mcp_server"):
+        with pytest.raises(ToolError, match="server is busy"):
+            await busy_tool()
+
+    assert record.await_args is not None
+    assert record.await_args.kwargs["error_category"] == expected_category
+    assert caplog.records == []
 
 
 def _get_ready(client_host: str):

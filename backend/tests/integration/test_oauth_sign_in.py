@@ -211,12 +211,23 @@ async def test_concurrent_link_of_same_provider_account_succeeds(db_session, mon
 
     service = AuthService(db_session)
 
+    real_get_by_provider = service.account_repo.get_by_provider
+    first_get_by_provider = True
+
     async def not_yet_linked(*_args: object) -> None:
         return None
 
-    # Both lookups miss the winner's account, as in the race.
+    async def miss_first_get_by_provider(*args: object):
+        nonlocal first_get_by_provider
+        if first_get_by_provider:
+            first_get_by_provider = False
+            return None
+        return await real_get_by_provider(*args)
+
+    # Initial lookups miss the winner's account, as in the race; the
+    # post-IntegrityError verification check sees the winner's row.
     monkeypatch.setattr(service.account_repo, "get_by_provider_account_id", not_yet_linked)
-    monkeypatch.setattr(service.account_repo, "get_by_provider", not_yet_linked)
+    monkeypatch.setattr(service.account_repo, "get_by_provider", miss_first_get_by_provider)
 
     async def no_providers_yet(*_args: object) -> list[str]:
         return []

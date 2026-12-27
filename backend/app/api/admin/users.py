@@ -172,7 +172,9 @@ def _sanitize_csv_cell(value: str | None) -> str:
     if not isinstance(value, str):
         return str(value)
     stripped = value.lstrip()
-    if stripped and stripped[0] in _FORMULA_PREFIX_CHARS:
+    if value and (
+        value[0] in _FORMULA_PREFIX_CHARS or (stripped and stripped[0] in _FORMULA_PREFIX_CHARS)
+    ):
         return "'" + value
     return value
 

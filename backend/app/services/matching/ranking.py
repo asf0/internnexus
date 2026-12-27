@@ -214,9 +214,10 @@ async def return_cached_first_page(
     min_score: float,
     page_size: int,
 ) -> MatchResponse | None:
-    cached_session_id = await cache_service.get_cached_session_for_resume(user_id, cache_hash, min_score)
-    if not cached_session_id:
+    cached_session = await cache_service.get_cached_session_info_for_resume(user_id, cache_hash, min_score)
+    if not cached_session:
         return None
+    cached_session_id, used_fallback = cached_session
     if not await cache_service.validate_match_session(user_id, cached_session_id):
         return None
     cached_page = await cache_service.get_paginated_matches(
@@ -239,6 +240,7 @@ async def return_cached_first_page(
         page_size=page_size,
         total_pages=total_pages,
         reused_from_cache=True,
+        fallback=used_fallback,
     )
 
 
@@ -266,6 +268,7 @@ async def build_match_response(
                 cache_hash,
                 min_score,
                 session_id,
+                fallback=used_fallback,
             )
     except Exception as exc:  # noqa: BLE001  # cache failure should not fail the match response
         logger.warning(f"Failed to cache matches for session {session_id}: {exc}")

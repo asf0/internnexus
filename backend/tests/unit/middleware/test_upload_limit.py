@@ -65,3 +65,37 @@ def test_chunked_file_upload_gets_413_not_400() -> None:
         headers={"content-type": "multipart/form-data; boundary=b"},
     )
     assert response.status_code == 413
+
+
+async def test_reraised_body_too_large_after_swallowed_error_sends_413_once() -> None:
+    """If an inner error middleware sends a response and re-raises _BodyTooLarge, emit 413 only once."""
+    from app.middleware.upload_limit import _BodyTooLarge
+
+    async def inner_app(scope, receive, send):  # noqa: ANN001
+        try:
+            await receive()
+        except _BodyTooLarge:
+            await send({"type": "http.response.start", "status": 500, "headers": []})
+            await send({"type": "http.response.body", "body": b"boom"})
+            raise
+
+    sent: list[dict[str, object]] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"x" * (LIMIT + 1), "more_body": False}
+
+    async def send(message):  # noqa: ANN001
+        sent.append(message)
+
+    middleware = UploadSizeLimitMiddleware(inner_app, max_body_bytes=LIMIT)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/match",
+        "headers": [],
+    }
+    await middleware(scope, receive, send)
+
+    starts = [m for m in sent if m["type"] == "http.response.start"]
+    assert len(starts) == 1
+    assert starts[0]["status"] == 413

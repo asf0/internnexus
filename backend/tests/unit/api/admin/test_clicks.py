@@ -744,3 +744,56 @@ class TestClickResponseModel:
         )
         assert response.apply_url == "https://example.com/apply?utm_source=internnexus"
         assert response.job_id == str(job_id)
+
+
+@pytest.mark.asyncio
+async def test_admin_click_analytics_group_by_utc_timezone() -> None:
+    """Hourly and daily SQL groupings must convert clicked_at to UTC explicitly."""
+    import inspect
+    from types import SimpleNamespace
+    from typing import cast
+
+    from fastapi import Request
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api.admin import clicks as admin_clicks
+    from app.models import Admin
+
+    captured_sql: list[str] = []
+
+    class _CapturingDb:
+        async def execute(self, stmt: object) -> object:
+            sql = str(stmt.compile(dialect=postgresql.dialect()))  # type: ignore[attr-defined]
+            captured_sql.append(sql)
+            return SimpleNamespace(
+                one=lambda: SimpleNamespace(
+                    total_clicks=0,
+                    clicks_today=0,
+                    clicks_this_week=0,
+                    clicks_this_month=0,
+                    authenticated_clicks_total=0,
+                    unique_users_total=0,
+                    unique_jobs_total=0,
+                    clicks_last_24h=0,
+                ),
+                all=lambda: [],
+                scalar=lambda: 0,
+            )
+
+    admin = cast(Admin, SimpleNamespace(user_id=uuid4()))
+    req = cast(Request, object())
+    db = cast(AsyncSession, _CapturingDb())
+
+    await inspect.unwrap(admin_clicks.get_click_stats)(request=req, _admin=admin, db=db)
+    await inspect.unwrap(admin_clicks.get_clicks_by_day)(request=req, _admin=admin, db=db, days=7)
+    await inspect.unwrap(admin_clicks.get_clicks_by_date)(
+        request=req, date="2026-10-15", _admin=admin, db=db
+    )
+
+    hour_queries = [sql for sql in captured_sql if "EXTRACT(hour FROM" in sql]
+    date_queries = [sql for sql in captured_sql if "date(" in sql]
+    assert len(hour_queries) == 2
+    assert len(date_queries) == 2
+    for sql in [*hour_queries, *date_queries]:
+        assert "timezone(" in sql and "job_clicks.clicked_at)" in sql

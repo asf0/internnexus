@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Collection
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import any_, bindparam, false, func, or_, select
+from sqlalchemy import and_, any_, bindparam, false, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -34,7 +35,11 @@ from app.services.jobs.keyword_filter import (
     tsquery_word,
 )
 from app.services.jobs.location_filter import find_known_places, location_condition
-from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS, posted_within_cutoff
+from app.services.jobs.posted_within import (
+    DEFAULT_JOB_POSTED_WITHIN_DAYS,
+    POSTED_WITHIN_VALUES,
+    posted_within_cutoff,
+)
 from app.services.jobs.query_parser import (
     MAX_FILTER_LENGTH,
     parse_search_query,
@@ -75,8 +80,18 @@ _RANKING_TTL_SECONDS = LONG_TTL_SECONDS + 3600
 _SHORT_TTL_SECONDS = 300
 _SHORT_FACET_TTL_SECONDS = 900
 
-# Whole-word "intern"/"interns"/"internship(s)"; avoids "International", "Internal".
-_INTERN_TITLE_REGEX = r"\yintern(ship)?s?\y"
+# Aligned with pipeline/domain/filter_fields.py (PostgreSQL ARE syntax).
+# Whole-word "intern"/"interns"/"internship(s)" treating "_" as a separator
+# so "intern_2027" matches while "International"/"Internal"/"Internist" do not.
+_INTERN_TITLE_REGEX = r"(^|[^[:alnum:]])intern(ship)?s?([^[:alnum:]]|$)"
+_INTERNAL_ROLE_TITLE_REGEX = (
+    r"^(?!.*(internship|praktik|stage|stagiair|student))"
+    r".*(medewerk(st)?er|mitarbeiter|begeleider|accountmanager|verkoper|adviseur|sachbearbeiter)(in|innen|s)?(?![a-z])"
+)
+_FULL_TIME_TITLE_REGEX = r"\yfull[^[:alnum:]]*((or|and)?[^[:alnum:]]*part[^[:alnum:]]*)?time"
+_PART_TIME_TITLE_REGEX = r"\ypart[^[:alnum:]]*((or|and)?[^[:alnum:]]*full[^[:alnum:]]*)?time"
+_REMOTE_TEXT_REGEX = r"remote(?![[:space:]]+(sensing|control)([^[:alnum:]_]|$))"
+_VALID_POSTED_WITHIN = frozenset((*POSTED_WITHIN_VALUES, "all"))
 
 
 def parse_match_ids(match_ids: str | None) -> list[UUID]:
@@ -134,6 +149,8 @@ class JobSearchParams:
         # One spelling per filter, so "full-time" and "full_time" share cache entries.
         self.job_type = canonical_filter(job_types_in(self.job_type))
         self.work_mode = canonical_filter(work_modes_in(self.work_mode))
+        posted_within = self.posted_within.strip() if self.posted_within else None
+        self.posted_within = posted_within if posted_within in _VALID_POSTED_WITHIN else None
         self.match_mode = self.match_mode if self.match_mode in {"all", "any"} else "all"
 
     @property
@@ -222,7 +239,8 @@ class JobSearchService:
             f"size:{params.page_size}",
             *self._filter_cache_parts(params),
         ]
-        return "jobs:v2:" + hashlib.sha256("|".join(key_parts).encode()).hexdigest()
+        payload = json.dumps(key_parts, separators=(",", ":"))
+        return "jobs:v2:" + hashlib.sha256(payload.encode()).hexdigest()
 
     def _count_cache_key(self, params: JobSearchParams, version: str = "") -> str:
         """Generate the count cache key (shared across pages)."""
@@ -230,7 +248,8 @@ class JobSearchService:
 
     def _filter_digest(self, params: JobSearchParams, version: str = "") -> str:
         parts = [f"version:{version}", *self._filter_cache_parts(params)]
-        return hashlib.sha256("|".join(parts).encode()).hexdigest()
+        payload = json.dumps(parts, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).hexdigest()
 
     async def search(self, params: JobSearchParams, client: str | None = None) -> JobListResponse:
         """Execute job search with given parameters.
@@ -373,22 +392,22 @@ class JobSearchService:
             return plain_search(tsquery)
 
         # Nothing text search would call a word ("-", "%").
-        search_term = f"%{search}%"
         return KeywordSearch(
             condition=or_(
-                Job.title.ilike(search_term),
-                Job.company.ilike(search_term),
-                Job.location.ilike(search_term),
+                Job.title.icontains(search, autoescape=True),
+                Job.company.icontains(search, autoescape=True),
+                Job.location.icontains(search, autoescape=True),
             ),
             rank=None,
             title_tsquery="",
         )
 
     def _order_by_relevance(self, stmt: JobSelect, keywords: KeywordSearch, ranked: bool) -> JobSelect:
-        """Order a keyword search. Every order ends with the id, so that paging neither repeats nor skips jobs."""
+        """Order a keyword search. Every order ends with newest first, then id, so paging neither repeats nor skips jobs."""
         if ranked:
-            return stmt.order_by(*([] if keywords.rank is None else [keywords.rank.desc()]), Job.id.asc())
-        if keywords.title_tsquery:
+            if keywords.rank is not None:
+                stmt = stmt.order_by(keywords.rank.desc())
+        elif keywords.title_tsquery:
             titled = title_matches(keywords.title_tsquery).subquery("titled")
             stmt = stmt.outerjoin(titled, titled.c.id == Job.id).order_by(titled.c.id.is_(None))
         return stmt.order_by(Job.posted_at.desc().nulls_last(), Job.id)
@@ -450,19 +469,37 @@ class JobSearchService:
         if job_types is None:
             return stmt
         # The title fallbacks stay until the pipeline has filled job_type on
-        # every row that needs one. Dropping them also applies its exception for
-        # Dutch and German titles where "intern" means "internal"
-        # (pipeline/domain/filter_fields.py): "Intern Accountmanager" with a
-        # full-time type then leaves the internship filter.
+        # every row that needs one, matching pipeline/domain/filter_fields.py:
+        # intern titles override non-internal roles, while full_time/part_time
+        # text fallbacks only apply when job_type is NULL.
         conditions = []
         if JobType.internship in job_types:
             conditions.append(
-                or_(Job.job_type == JobType.internship, Job.title.regexp_match(_INTERN_TITLE_REGEX, flags="i"))
+                or_(
+                    Job.job_type == JobType.internship,
+                    and_(
+                        Job.title.regexp_match(_INTERN_TITLE_REGEX, flags="i"),
+                        or_(
+                            Job.job_type.is_(None),
+                            ~Job.title.regexp_match(_INTERNAL_ROLE_TITLE_REGEX, flags="i"),
+                        ),
+                    ),
+                )
             )
         if JobType.full_time in job_types:
-            conditions.append(or_(Job.job_type == JobType.full_time, Job.title.ilike("%full%time%")))
+            conditions.append(
+                or_(
+                    Job.job_type == JobType.full_time,
+                    and_(Job.job_type.is_(None), Job.title.regexp_match(_FULL_TIME_TITLE_REGEX, flags="i")),
+                )
+            )
         if JobType.part_time in job_types:
-            conditions.append(or_(Job.job_type == JobType.part_time, Job.title.ilike("%part%time%")))
+            conditions.append(
+                or_(
+                    Job.job_type == JobType.part_time,
+                    and_(Job.job_type.is_(None), Job.title.regexp_match(_PART_TIME_TITLE_REGEX, flags="i")),
+                )
+            )
         return stmt.where(or_(false(), *conditions))
 
     def _apply_work_mode_filter(self, stmt: JobSelect, work_mode: str) -> JobSelect:
@@ -470,22 +507,39 @@ class JobSearchService:
         work_modes = work_modes_in(work_mode)
         if work_modes is None:
             return stmt
-        # Same as above for work_mode and the title and location.
+        # Same as above for work_mode: text fallbacks only apply when work_mode is NULL.
         conditions = []
         if WorkMode.remote in work_modes:
             conditions.append(
-                or_(Job.work_mode == WorkMode.remote, Job.title.ilike("%remote%"), Job.location.ilike("%remote%"))
+                or_(
+                    Job.work_mode == WorkMode.remote,
+                    and_(
+                        Job.work_mode.is_(None),
+                        or_(
+                            Job.title.regexp_match(_REMOTE_TEXT_REGEX, flags="i"),
+                            Job.location.regexp_match(_REMOTE_TEXT_REGEX, flags="i"),
+                        ),
+                    ),
+                )
             )
         if WorkMode.hybrid in work_modes:
             conditions.append(
-                or_(Job.work_mode == WorkMode.hybrid, Job.title.ilike("%hybrid%"), Job.location.ilike("%hybrid%"))
+                or_(
+                    Job.work_mode == WorkMode.hybrid,
+                    and_(
+                        Job.work_mode.is_(None),
+                        or_(Job.title.ilike("%hybrid%"), Job.location.ilike("%hybrid%")),
+                    ),
+                )
             )
         if WorkMode.on_site in work_modes:
             conditions.append(
                 or_(
                     Job.work_mode == WorkMode.on_site,
-                    Job.title.ilike("%on-site%"),
-                    Job.location.ilike("%in-office%"),
+                    and_(
+                        Job.work_mode.is_(None),
+                        or_(Job.title.ilike("%on-site%"), Job.location.ilike("%in-office%")),
+                    ),
                 )
             )
         return stmt.where(or_(false(), *conditions))
@@ -512,6 +566,8 @@ class JobSearchService:
                     Job.id,
                 )
             )
+        elif stmt._order_by_clauses:
+            return stmt
         return stmt.order_by(Job.posted_at.desc(), Job.id)
 
     @staticmethod

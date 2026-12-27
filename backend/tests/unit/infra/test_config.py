@@ -49,6 +49,37 @@ def test_db_statement_cache_size_can_be_overridden() -> None:
     assert settings.db_statement_cache_size == 0
 
 
+def test_blank_optional_env_values_coerce_to_defaults(tmp_path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "POSTGRES_DB=test_db",
+                "POSTGRES_USER=test",
+                "POSTGRES_PASSWORD=test",
+                "POSTGRES_HOST=localhost",
+                "POSTGRES_PORT=5432",
+                "EMBEDDING_MODEL=qwen3-embedding-4b",
+                "OPENAI_BASE_URL=http://localhost:8080/v1",
+                f"AUTH_SECRET={'x' * 32}",
+                "DB_STATEMENT_CACHE_SIZE=",
+                "TRUST_PROXY_HEADERS=",
+                "ENABLE_API_DOCS=   ",
+                "BENCHMARK_COUNTERS_ENABLED=",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=str(env_file))  # type: ignore[call-arg]
+
+    assert settings.db_statement_cache_size is None
+    assert settings.trust_proxy_headers is False
+    assert settings.enable_api_docs is False
+    assert settings.benchmark_counters_enabled is False
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [("db_pool_size", 0), ("db_pool_size", 51), ("db_max_overflow", -1), ("db_max_overflow", 51)],

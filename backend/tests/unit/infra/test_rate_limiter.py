@@ -9,13 +9,6 @@ import pytest
 from app.infra import rate_limiter
 
 
-@pytest.fixture(autouse=True)
-def clear_network_cache():
-    rate_limiter._get_trusted_proxy_networks.cache_clear()
-    yield
-    rate_limiter._get_trusted_proxy_networks.cache_clear()
-
-
 def _settings_mock(*, trust_proxy_headers: bool, trusted_proxy_ips: str):
     settings = MagicMock()
     settings.trust_proxy_headers = trust_proxy_headers
@@ -169,8 +162,6 @@ def test_empty_allowlist_trusts_nobody(monkeypatch):
 
 
 def test_invalid_allowlist_entry_is_an_error():
-    import pytest
-
     from app.infra.trusted_networks import parse_trusted_networks
 
     with pytest.raises(ValueError):
@@ -272,3 +263,21 @@ def test_visitor_key_is_none_only_for_the_frontend_itself(monkeypatch):
     assert rate_limiter.visitor_key(_request(remote_ip="172.18.0.4")) is None
     assert rate_limiter.visitor_key(visitor) == "2001:db8:1:2::/64"
     assert rate_limiter.visitor_key(_request(remote_ip="203.0.113.10")) == "203.0.113.10"
+
+
+def test_trusted_proxy_networks_reflect_reloaded_settings_without_manual_clear(monkeypatch):
+    current = _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="10.0.0.0/8")
+    monkeypatch.setattr(rate_limiter, "get_settings", lambda: current)
+
+    assert rate_limiter._get_trusted_proxy_networks() == [ipaddress.ip_network("10.0.0.0/8")]
+
+    current = _settings_mock(trust_proxy_headers=True, trusted_proxy_ips="192.168.0.0/16")
+    assert rate_limiter._get_trusted_proxy_networks() == [ipaddress.ip_network("192.168.0.0/16")]
+
+
+def test_build_limiter_accepts_redis_url_with_installed_redis_package(monkeypatch):
+    settings = SimpleNamespace(redis_url="redis://127.0.0.1:6379/0")
+    monkeypatch.setattr(rate_limiter, "get_settings", lambda: settings)
+
+    limiter = rate_limiter._build_limiter()
+    assert limiter is not None

@@ -529,3 +529,10 @@ async def test_a_request_cancelled_while_the_parser_starts_leaves_no_process(
             break
         await asyncio.sleep(0.01)
     assert fake_worker.terminated and not fake_worker.alive
+
+
+def test_legacy_content_hash_migration_shim_is_removed() -> None:
+    """Pre-squash user_resumes.content_hash shim must not remain or leak CLI commands."""
+    assert not hasattr(resume_service, "RESUME_SCHEMA_ERROR_DETAIL")
+    assert not hasattr(resume_service, "is_resume_schema_error")
+    assert not hasattr(resume_service, "map_resume_schema_commit_error")

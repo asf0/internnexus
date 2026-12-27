@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.users.dependencies import current_user_dependency
@@ -20,19 +20,16 @@ from app.schemas.users import UserResumeResponse
 from app.services.matching.cache import MatchCacheService, get_match_cache_service
 from app.services.users.query_embedding import QueryEmbeddingService, resume_embedding_signature
 from app.services.users.resume import (
-    RESUME_SCHEMA_ERROR_DETAIL,
     ResumeProcessingError,
     compute_hash,
     encrypt_resume_text,
     extract_resume_text,
-    is_resume_schema_error,
-    map_resume_schema_commit_error,
     normalize_resume_text,
     read_resume_upload,
     resume_processing_slot,
     resume_rejection,
 )
-from app.infra.commit import commit_or_500, rollback_or_500
+from app.infra.commit import commit_or_500
 
 router = APIRouter()
 
@@ -44,7 +41,7 @@ def _map_first_upload_commit_error(exc: SQLAlchemyError) -> HTTPException | None
             status_code=status.HTTP_409_CONFLICT,
             detail="Another resume upload for this account just finished. Please try again.",
         )
-    return map_resume_schema_commit_error(exc)
+    return None
 logger = logging.getLogger(__name__)
 
 
@@ -68,14 +65,7 @@ async def get_resume_metadata(
     current_user: Annotated[User, Depends(current_user_dependency)],
     db: AsyncSession = Depends(get_db),
 ) -> UserResumeResponse | None:
-    try:
-        result = await db.execute(select(UserResume).where(UserResume.user_id == current_user.id))
-    except ProgrammingError as exc:
-        if is_resume_schema_error(exc):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESUME_SCHEMA_ERROR_DETAIL
-            ) from exc
-        raise
+    result = await db.execute(select(UserResume).where(UserResume.user_id == current_user.id))
     resume = result.scalar_one_or_none()
     if resume is None:
         return None
@@ -163,16 +153,9 @@ async def upload_resume_metadata(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    try:
-        existing_result = await db.execute(
-            select(UserResume).where(UserResume.user_id == user_id)
-        )
-    except ProgrammingError as exc:
-        if is_resume_schema_error(exc):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESUME_SCHEMA_ERROR_DETAIL
-            ) from exc
-        raise
+    existing_result = await db.execute(
+        select(UserResume).where(UserResume.user_id == user_id)
+    )
     existing = existing_result.scalar_one_or_none()
 
     if existing:
@@ -197,23 +180,9 @@ async def upload_resume_metadata(
             db,
             operation="update resume metadata",
             detail="Failed to update resume metadata",
-            error_mapper=map_resume_schema_commit_error,
         )
         await cache_service.invalidate_user_sessions(user_id)
-        try:
-            await db.refresh(existing)
-        except ProgrammingError as exc:
-            await rollback_or_500(
-                db,
-                operation="refresh updated resume metadata",
-                detail="Failed to refresh resume metadata",
-            )
-            if is_resume_schema_error(exc):
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=RESUME_SCHEMA_ERROR_DETAIL,
-                ) from exc
-            raise
+        await db.refresh(existing)
         data = UserResumeResponse.model_validate(existing)
         data.has_embedding = existing.resume_embedding is not None
         return data
@@ -245,19 +214,7 @@ async def upload_resume_metadata(
         detail="Failed to create resume metadata",
         error_mapper=_map_first_upload_commit_error,
     )
-    try:
-        await db.refresh(resume)
-    except ProgrammingError as exc:
-        await rollback_or_500(
-            db,
-            operation="refresh created resume metadata",
-            detail="Failed to refresh resume metadata",
-        )
-        if is_resume_schema_error(exc):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=RESUME_SCHEMA_ERROR_DETAIL
-            ) from exc
-        raise
+    await db.refresh(resume)
     data = UserResumeResponse.model_validate(resume)
     data.has_embedding = resume.resume_embedding is not None
     return data

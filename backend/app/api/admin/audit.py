@@ -67,7 +67,7 @@ async def list_audit_logs(
         conditions.append(
             AdminAuditLog.created_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
         )
-    if date_to:
+    if date_to and date_to < date.max:
         conditions.append(
             AdminAuditLog.created_at
             < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)

@@ -88,10 +88,13 @@ def filter_matches(
     if work_modes is not None:
         filtered = [m for m in filtered if parse_work_mode(m.work_mode) in work_modes]
 
-    if posted_within:
-        cutoff = posted_within_cutoff(posted_within, datetime.now(timezone.utc))
-        if cutoff:
-            filtered = [m for m in filtered if m.posted_at and m.posted_at >= cutoff]
+    normalized_posted_within = posted_within.strip() if posted_within else None
+    if normalized_posted_within == "all":
+        pass
+    elif normalized_posted_within and (
+        cutoff := posted_within_cutoff(normalized_posted_within, datetime.now(timezone.utc))
+    ):
+        filtered = [m for m in filtered if m.posted_at and m.posted_at >= cutoff]
     else:
         filtered = apply_default_recency_filter(filtered)
 

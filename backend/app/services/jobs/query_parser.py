@@ -87,6 +87,7 @@ _STANDALONE_OPERATOR_RE = re.compile(rf"(?<![^{_DELIMITERS}])(?:AND|OR|NOT){_OPE
 
 
 class SearchLexer:
+    _FIELD_GROUP_START_RE = re.compile(r"(\w+):\(", re.IGNORECASE)
     # Tokens start after a delimiter, so operators only need checking at their end.
     TOKEN_PATTERNS = [
         (r'"([^"]*)"', TokenType.QUOTE),
@@ -95,7 +96,7 @@ class SearchLexer:
         (rf"(\bNOT){_OPERATOR_END}", TokenType.NOT),
         (r"(\()", TokenType.LPAREN),
         (r"(\))", TokenType.RPAREN),
-        (rf'(\w+):([^{_DELIMITERS}]+|\([^)]+\)|"[^"]*")', TokenType.FIELD),
+        (rf'(\w+):([^{_DELIMITERS}]+|"[^"]*")', TokenType.FIELD),
         (r"([^\s()]+)", TokenType.WORD),
     ]
 
@@ -104,6 +105,35 @@ class SearchLexer:
         self.pos = 0
         self.tokens: list[Token] = []
         self._tokenize()
+
+    def _match_field_group(self) -> bool:
+        """Match a balanced ``field:(...)`` group, including nested parentheses."""
+        match = self._FIELD_GROUP_START_RE.match(self.query, self.pos)
+        if not match:
+            return False
+        open_pos = match.end() - 1
+        depth = 0
+        in_quotes = False
+        for idx in range(open_pos, len(self.query)):
+            ch = self.query[idx]
+            if ch == '"':
+                in_quotes = not in_quotes
+                continue
+            if in_quotes:
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    if idx == open_pos + 1:
+                        return False
+                    self.tokens.append(
+                        Token(TokenType.FIELD, self.query[open_pos : idx + 1], field=match.group(1))
+                    )
+                    self.pos = idx + 1
+                    return True
+        return False
 
     def _append_token(self, token_type: TokenType, match: re.Match[str]) -> None:
         if token_type == TokenType.FIELD:
@@ -117,6 +147,9 @@ class SearchLexer:
         while self.pos < len(self.query):
             if self.query[self.pos].isspace():
                 self.pos += 1
+                continue
+
+            if self._match_field_group():
                 continue
 
             matched = False
@@ -153,7 +186,9 @@ class SearchParser:
         return token
 
     def parse(self) -> BooleanExpr:
-        return self.parse_or()
+        expr = self.parse_or()
+        self.consume(TokenType.EOF)
+        return expr
 
     def parse_or(self) -> BooleanExpr:
         left = self.parse_and()
