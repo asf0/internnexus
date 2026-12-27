@@ -86,19 +86,7 @@ greenhouse.csv
 lever.csv
 ashby.csv
 
-tests/
-!backend/tests/
-!backend/tests/**
-!frontend/tests/
-!frontend/tests/**
-!pipeline/tests/
-!pipeline/tests/**
-!packages/internnexus-core/tests/
-!packages/internnexus-core/tests/**
-packages/internnexus-core/tests/**/__pycache__/
-packages/internnexus-core/tests/**/*.py[cod]
-pipeline/tests/**/__pycache__/
-pipeline/tests/**/*.py[cod]
+/tests/
 .test/
 .opencode/
 logs/

@@ -1,7 +1,8 @@
 # InternNexus development container
 
-This directory is for local development only. The deployment configuration in
-`../docker-compose.yml` is not used or changed by this setup.
+This directory is for local development only. The local full-stack Compose file
+(`../docker-compose.yml`) and the production stack (`../deploy/compose.prod.yml`)
+are not used or changed by this setup.
 
 ## Start
 
@@ -51,7 +52,8 @@ Two consequences worth knowing:
   connection — it is this container.
 
 Note that `../docker-compose.yml` defines its own `db`, and the dev container already runs one.
-Bringing the full production stack up from inside here will contend for the same host ports.
+Bringing the local full-stack Compose setup (`../docker-compose.yml`) up from inside here will
+contend for the same host ports.
 
 ## AI coding CLIs
 
