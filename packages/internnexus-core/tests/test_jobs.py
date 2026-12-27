@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from internnexus_core.jobs import JobSource, JobType, WorkMode
+from internnexus_core.jobs import (
+    DEFAULT_BOARD_OVERDUE_DAYS,
+    DEFAULT_BOARD_STALE_DAYS,
+    DEFAULT_MATCHABLE_WITHIN_DAYS,
+    TRIGGERABLE_PIPELINE_STEPS,
+    JobSource,
+    JobType,
+    WorkMode,
+)
 
 
 class TestJobSource:
@@ -61,3 +69,16 @@ class TestEnumConsistency:
             values = [m.value for m in enum_cls.__members__.values()]
             assert len(values) == len(set(values))
             assert len(enum_cls.__members__) == len(enum_cls)
+
+
+class TestOperationalDefaults:
+    def test_triggerable_pipeline_steps(self):
+        assert TRIGGERABLE_PIPELINE_STEPS == ("ingest", "cleanup", "classify", "embed")
+        assert "delete_inactive" not in TRIGGERABLE_PIPELINE_STEPS
+        assert "sync_inactive" not in TRIGGERABLE_PIPELINE_STEPS
+
+    def test_window_defaults_and_ordering(self):
+        assert DEFAULT_MATCHABLE_WITHIN_DAYS == 120
+        assert DEFAULT_BOARD_STALE_DAYS == 14
+        assert DEFAULT_BOARD_OVERDUE_DAYS == 11
+        assert 0 < DEFAULT_BOARD_OVERDUE_DAYS < DEFAULT_BOARD_STALE_DAYS

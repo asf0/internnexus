@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
+from internnexus_core.jobs import DEFAULT_BOARD_OVERDUE_DAYS, DEFAULT_BOARD_STALE_DAYS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +37,7 @@ from app.schemas.admin import (
 from app.services.jobs.catalog_counts import get_catalog_counts
 from app.services.maintenance import load_status
 
-from .shared import BOARD_OVERDUE_DAYS, BOARD_STALE_DAYS, dense_daily_dates, utc_day_expr, utc_day_window
+from .shared import dense_daily_dates, utc_day_expr, utc_day_window
 
 router = APIRouter(prefix="/overview")
 
@@ -55,9 +56,9 @@ async def get_overview(
     jobs = await get_catalog_counts(session_factory)
 
     now = datetime.now(timezone.utc)
-    overdue = now - timedelta(days=BOARD_OVERDUE_DAYS)
+    overdue = now - timedelta(days=DEFAULT_BOARD_OVERDUE_DAYS)
     d7 = now - timedelta(days=7)
-    d14 = now - timedelta(days=BOARD_STALE_DAYS)
+    d14 = now - timedelta(days=DEFAULT_BOARD_STALE_DAYS)
 
     maintenance = await load_status(db)
 

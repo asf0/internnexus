@@ -1,6 +1,13 @@
 """Unit tests for core text utilities."""
 
-from internnexus_core.text import clean_text_for_embedding, embedding_input_hash, job_embedding_text
+import pytest
+
+from internnexus_core.text import (
+    clean_text_for_embedding,
+    embedding_input_hash,
+    job_embedding_text,
+    validate_http_url,
+)
 
 
 class TestCleanTextForEmbedding:
@@ -136,3 +143,49 @@ class TestStripTagsLinear:
         started = time.perf_counter()
         clean_text_for_embedding("< word " * 150_000)
         assert time.perf_counter() - started < 2.0
+
+
+class TestValidateHttpUrl:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("https://boards.greenhouse.io/acme/jobs/1", "https://boards.greenhouse.io/acme/jobs/1"),
+            ("http://example.com/job", "http://example.com/job"),
+            ("HTTPS://Example.com/Job", "HTTPS://Example.com/Job"),
+            ("  https://example.com/job  ", "https://example.com/job"),
+        ],
+    )
+    def test_accepts_valid_http_and_https_urls(self, raw: str, expected: str):
+        assert validate_http_url(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["", "   ", "\t\n"])
+    def test_rejects_empty_and_whitespace(self, raw: str):
+        with pytest.raises(ValueError, match="URL must not be empty"):
+            validate_http_url(raw)
+        with pytest.raises(ValueError, match="apply_url must not be empty"):
+            validate_http_url(raw, field_name="apply_url")
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox(1)",
+            "ftp://example.com/job",
+            "//example.com/job",
+            "example.com/job",
+            "/jobs/123",
+            "https://",
+            "http://",
+            "https:/relative",
+            "http:///path",
+            " javascript:alert(1) ",
+        ],
+    )
+    def test_rejects_non_http_and_hostless_urls(self, raw: str):
+        with pytest.raises(ValueError, match="URL must be an http or https URL"):
+            validate_http_url(raw)
+        with pytest.raises(ValueError, match="apply_url must be an http or https URL"):
+            validate_http_url(raw, field_name="apply_url")

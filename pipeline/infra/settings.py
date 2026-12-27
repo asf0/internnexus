@@ -4,7 +4,12 @@ from __future__ import annotations
 from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import SettingsConfigDict
 
-from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
+from internnexus_core.config import (
+    DatabasePoolSettingsMixin,
+    EmbeddingSettingsMixin,
+    PostgresSettingsMixin,
+    make_settings_loader,
+)
 from pipeline.infra.paths import ENV_FILE
 
 
@@ -20,16 +25,10 @@ _DEFAULT_URLS: dict[str, str] = {
 }
 
 
-class Settings(PostgresSettingsMixin):
+class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettingsMixin):
     db_pool_size: int = 2
     db_max_overflow: int = 2
 
-    embedding_model: str
-    embedding_dimensions: int = 1024
-    openai_base_url: str
-    embedding_timeout_seconds: float = 180.0
-    # Bearer token for the embeddings endpoint; unset or blank sends no header.
-    embedding_api_key: SecretStr | None = None
     openai_classification_url: str | None = None
 
     classification_model: str | None = None
@@ -135,35 +134,11 @@ class Settings(PostgresSettingsMixin):
             raise ValueError("classification_local_confidence_threshold must be between 0.0 and 1.0")
         return value
 
-    @field_validator("db_pool_size")
-    @classmethod
-    def validate_pool_size(cls, value: int) -> int:
-        if not 1 <= value <= 50:
-            raise ValueError("db_pool_size must be between 1 and 50")
-        return value
-
-    @field_validator("db_max_overflow")
-    @classmethod
-    def validate_pool_overflow(cls, value: int) -> int:
-        if not 0 <= value <= 50:
-            raise ValueError("db_max_overflow must be between 0 and 50")
-        return value
-
     @field_validator("classification_batch_size")
     @classmethod
     def validate_classification_batch_size(cls, value: int) -> int:
         if not 1 <= value <= 50:
             raise ValueError("classification_batch_size must be between 1 and 50")
-        return value
-
-    @field_validator("embedding_dimensions")
-    @classmethod
-    def validate_embedding_dimensions(cls, value: int) -> int:
-        if value != 1024:
-            raise ValueError(
-                "embedding_dimensions must equal 1024 (the column dimension); "
-                "create a migration before changing it"
-            )
         return value
 
     @property

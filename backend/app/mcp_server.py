@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import HTTPException
+from internnexus_core.http_client import quiet_http_client_logs
 from mcp.server import MCPServer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
@@ -32,7 +33,6 @@ from starlette.responses import JSONResponse
 from app.infra import db as db_runtime
 from app.infra.cache.cache_service import get_redis, get_search_cache_store
 from app.infra.config import get_settings
-from app.infra.http_client import quiet_http_client_logs
 from app.schemas.mappers import job_to_response
 from app.models import Job
 from app.schemas.jobs import JobListResponse, JobSummaryResponse

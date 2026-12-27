@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from cryptography.fernet import Fernet
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from internnexus_core.config import PostgresSettingsMixin, make_settings_loader
+from internnexus_core.config import (
+    DatabasePoolSettingsMixin,
+    EmbeddingSettingsMixin,
+    PostgresSettingsMixin,
+    make_settings_loader,
+)
 
 from app.infra.paths import ENV_FILE
 from app.infra.trusted_networks import parse_trusted_networks
@@ -15,19 +20,9 @@ def split_fernet_keys(raw: str) -> list[str]:
     return [key.strip() for key in raw.split(",") if key.strip()]
 
 
-class Settings(PostgresSettingsMixin):
-    db_pool_size: int = 5
-    db_max_overflow: int = 5
+class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettingsMixin):
     db_statement_cache_size: int | None = None
 
-    # Embedding configuration
-    embedding_model: str
-    embedding_dimensions: int = 1024
-    openai_base_url: str
-    embedding_timeout_seconds: float = 180.0
-    # Bearer token for the embeddings endpoint (resume and query embeddings);
-    # unset or blank sends no Authorization header.
-    embedding_api_key: SecretStr | None = None
     # Prepended to resume text before embedding. Qwen3-Embedding is asymmetric:
     # queries carry a task instruction, documents (jobs) do not. Measured on
     # production jobs, it lifted title-to-job retrieval from 34.7% to 42.9%.
@@ -129,31 +124,6 @@ class Settings(PostgresSettingsMixin):
     def _decode_query_prefix_newlines(cls, value: str) -> str:
         # .env and compose cannot carry a real newline easily.
         return value.replace("\\n", "\n")
-
-    @field_validator("embedding_dimensions")
-    @classmethod
-    def validate_embedding_dimensions(cls, value: int) -> int:
-        if value != 1024:
-            raise ValueError(
-                "EMBEDDING_DIMENSIONS must equal 1024 (the column dimension). "
-                f"Got {value}. To use a different dimension, create a migration "
-                "to ALTER the vector columns first."
-            )
-        return value
-
-    @field_validator("db_pool_size")
-    @classmethod
-    def validate_pool_size(cls, value: int) -> int:
-        if not 1 <= value <= 50:
-            raise ValueError("db_pool_size must be between 1 and 50")
-        return value
-
-    @field_validator("db_max_overflow")
-    @classmethod
-    def validate_pool_overflow(cls, value: int) -> int:
-        if not 0 <= value <= 50:
-            raise ValueError("db_max_overflow must be between 0 and 50")
-        return value
 
     @field_validator("jwt_expiration_hours")
     @classmethod

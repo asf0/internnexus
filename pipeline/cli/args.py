@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 
+from internnexus_core.jobs import TRIGGERABLE_PIPELINE_STEPS
+
 
 class PipelineArgumentParser(argparse.ArgumentParser):
     """Argument parser that rejects contradictory pipeline modes early."""
@@ -94,12 +96,7 @@ Examples:
     )
     parser.add_argument(
         "--step",
-        choices=[
-            "ingest",
-            "cleanup",
-            "classify",
-            "embed",
-        ],
+        choices=TRIGGERABLE_PIPELINE_STEPS,
         help="Run only a specific step",
     )
     parser.add_argument(

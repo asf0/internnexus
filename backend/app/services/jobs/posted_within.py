@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-DEFAULT_JOB_POSTED_WITHIN_DAYS = 120
+from internnexus_core.jobs import DEFAULT_MATCHABLE_WITHIN_DAYS
+
+DEFAULT_JOB_POSTED_WITHIN_DAYS = DEFAULT_MATCHABLE_WITHIN_DAYS
 
 POSTED_WITHIN_WINDOWS: dict[str, timedelta] = {
     "24h": timedelta(hours=24),

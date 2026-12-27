@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from slowapi.errors import RateLimitExceeded
 
+from internnexus_core.http_client import close_http_client, quiet_http_client_logs
+
 from app.api.auth import router as auth_router
 from app.api.admin import router as admin_router
 from app.api.jobs import router as jobs_router
@@ -19,7 +21,6 @@ from app.api.users import router as users_router
 from app.infra.cache.cache_service import close_cache_service, get_redis
 from app.infra.config import get_settings
 from app.infra.db import async_engine, dispose_engines
-from app.infra.http_client import close_http_client, quiet_http_client_logs
 from app.middleware.logging import RequestLoggingMiddleware
 from app.middleware.query_timing import setup_query_timing
 from app.middleware.security import SecurityHeadersMiddleware

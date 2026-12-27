@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from internnexus_core.jobs import JobType, WorkMode
+from internnexus_core.text import validate_http_url
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.jobs import JobResponse
@@ -281,15 +281,6 @@ class ClicksByUserResponse(BaseModel):
     click_count: int
 
 
-def _validate_http_url(value: str) -> str:
-    """Reject apply URLs that are not http(s), e.g. javascript: or data: links."""
-    stripped = value.strip()
-    parts = urlsplit(stripped)
-    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
-        raise ValueError("apply_url must be an http or https URL")
-    return stripped
-
-
 class AdminJobCreateRequest(BaseModel):
     """Schema for admin job creation request."""
 
@@ -306,7 +297,7 @@ class AdminJobCreateRequest(BaseModel):
     @field_validator("apply_url")
     @classmethod
     def _apply_url_is_http(cls, value: str) -> str:
-        return _validate_http_url(value)
+        return validate_http_url(value, field_name="apply_url")
 
 
 class AdminJobBulkRequest(BaseModel):
