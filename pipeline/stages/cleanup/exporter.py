@@ -52,7 +52,7 @@ async def _process_test_mode_chunked(
 ) -> int:
     repo = SQLAlchemyJobRepository(session)
     output_dir = OUTPUT_DIR
-    output_dir.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     csv_path = output_dir / "location_test_results.csv"
 

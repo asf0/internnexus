@@ -8,6 +8,7 @@ WORKDIR /app
 
 # Build arguments (must be passed at build time)
 ARG BACKEND_URL
+RUN test -n "$BACKEND_URL" || (echo "BACKEND_URL is required" && exit 1)
 ARG NEXT_PUBLIC_BASE_URL
 RUN test -n "$NEXT_PUBLIC_BASE_URL" || (echo "NEXT_PUBLIC_BASE_URL is required" && exit 1)
 

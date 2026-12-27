@@ -34,9 +34,11 @@ class LeverClient(PipelineATSClient):
             raise ValueError(f"Expected JSON list from Lever API, got {type(payload).__name__}")
         return payload
 
-    def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema:
+    def _normalize_job(self, company_slug: str, job: dict[str, Any]) -> JobSchema | None:
         categories = job.get("categories") or {}
         title = (job.get("text") or "").strip()
+        if not title:
+            return None
         return JobSchema(
             source="lever",
             title=title,

@@ -24,8 +24,6 @@ _ENV_DEFAULTS = {
     "OPENAI_BASE_URL": "http://192.168.0.4:8080/v1",
     "GREENHOUSE_API_URL": "https://example.com",
     "LEVER_API_URL": "https://example.com",
-    "SIMPLIFY_JOBS_INTERN_URL": "https://example.com/intern",
-    "SIMPLIFY_JOBS_NEW_GRAD_URL": "https://example.com/newgrad",
 }
 for key, value in _ENV_DEFAULTS.items():
     os.environ.setdefault(key, value)

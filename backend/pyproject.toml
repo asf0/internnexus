@@ -33,7 +33,6 @@ dependencies = [
 internnexus-core = { path = "../packages/internnexus-core" }
 
 [project.scripts]
-internnexus-backend = "app.__main__:main"
 internnexus-mcp = "app.mcp_server:main"
 internnexus-rotate-resumes = "app.rotate_resumes:main"
 

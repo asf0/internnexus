@@ -42,6 +42,19 @@ def test_job_schema_rejects_scraper_sources(source: str) -> None:
         )
 
 
+@pytest.mark.parametrize("title", ["", "   ", "\ud83d"])
+def test_job_schema_rejects_empty_title(title: str) -> None:
+    with pytest.raises(ValidationError, match="title must not be empty"):
+        JobSchema(
+            source="greenhouse",
+            title=title,
+            company="Acme",
+            location="Remote",
+            apply_url="https://example.com/apply",
+            description_text="desc",
+        )
+
+
 @pytest.mark.parametrize("apply_url", ["", "   "])
 def test_job_schema_rejects_empty_apply_url(apply_url: str) -> None:
     with pytest.raises(ValidationError, match="apply_url must not be empty"):

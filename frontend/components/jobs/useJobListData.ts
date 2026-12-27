@@ -37,10 +37,6 @@ export function useJobListData({
   const [settledQueryKey, setSettledQueryKey] = useState<string | null>(null);
   const [clientTotal, setClientTotal] = useState(0);
   const [pageScores, setPageScores] = useState<Map<string, number>>(new Map());
-  // False when a saved-only match page came back holding jobs that are not
-  // saved, i.e. a backend that ignores `saved_only`. Fixed at fetch time so a
-  // later unsave (which keeps the card until the next fetch) cannot flip it.
-  const [savedOnlyHonored, setSavedOnlyHonored] = useState(true);
   const [appendedJobs, setAppendedJobs] = useState<JobSummary[]>([]);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [lastLoadedPage, setLastLoadedPage] = useState(currentPage);
@@ -49,11 +45,6 @@ export function useJobListData({
   // Bumped whenever the filters change so a late load-more response for the
   // previous filters cannot be appended to the new list.
   const loadMoreGeneration = useRef(0);
-
-  // Read inside the matched fetch only to validate the response, never a
-  // dependency: saving or unsaving a job must not refetch the matched page.
-  const savedJobIdsRef = useRef(savedJobIds);
-  savedJobIdsRef.current = savedJobIds;
 
   const searchQuery = searchParams.get('search') || '';
   const company = searchParams.get('company') || '';
@@ -66,22 +57,15 @@ export function useJobListData({
 
   // Matched pages: the backend filters saved-only before paginating
   // (`saved_only` on GET /match/{session_id}) and returns the matching total, so
-  // pagination covers every saved match. Only a backend that ignores the
-  // parameter (savedOnlyHonored === false) falls back to the old page-local
-  // filter and total.
-  const matchedLegacyFilter = savedOnly && !savedOnlyHonored;
-  const matchedJobs = matchedLegacyFilter
-    ? clientJobs.filter((job) => savedJobIds.has(job.id))
-    : clientJobs;
+  // pagination covers every saved match.
   const jobs = matched
-    ? matchedJobs
+    ? clientJobs
     : [...(serverJobs || []), ...appendedJobs].filter(
         (job) => !savedOnly || savedJobIds.has(job.id)
       );
-  const matchedTotal = matchedLegacyFilter ? matchedJobs.length : clientTotal;
-  const total = matched ? matchedTotal : serverTotal || 0;
+  const total = matched ? clientTotal : serverTotal || 0;
   const totalPagesComputed = matched
-    ? Math.ceil(matchedTotal / DEFAULT_PAGE_SIZE)
+    ? Math.ceil(clientTotal / DEFAULT_PAGE_SIZE)
     : serverTotalPages || 1;
   const hasMore = !matched && jobs.length > 0 && lastLoadedPage < totalPagesComputed;
 
@@ -159,9 +143,6 @@ export function useJobListData({
             posted_at: match.posted_at ?? null,
             is_active: true,
           }));
-          setSavedOnlyHonored(
-            !savedOnly || jobsFromMatches.every((job) => savedJobIdsRef.current.has(job.id))
-          );
           setClientJobs(jobsFromMatches);
           setPageScores(new Map(data.matches.map((m) => [m.job_id, m.match_percentage])));
           setClientTotal(data.total);

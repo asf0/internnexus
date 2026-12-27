@@ -247,3 +247,25 @@ class TestAuthService:
         assert result_user is user
         assert token == "tok"
         assert mock_account_repo.get_by_provider.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_issue_session_scopes_expired_session_delete_to_current_user(
+        self, auth_service, mock_session
+    ):
+        user = self._user()
+
+        with patch("app.services.users.auth_service.create_access_token", return_value="tok"):
+            token = await auth_service._issue_session(user)
+
+        assert token == "tok"
+        delete_stmts = [
+            call.args[0]
+            for call in mock_session.execute.await_args_list
+            if getattr(call.args[0], "table", None) is not None and call.args[0].table.name == "sessions"
+        ]
+        assert len(delete_stmts) == 1
+        compiled = delete_stmts[0].compile()
+        sql = str(compiled)
+        assert "sessions.user_id" in sql
+        assert "sessions.expires_at" in sql
+        assert user.id in compiled.params.values()

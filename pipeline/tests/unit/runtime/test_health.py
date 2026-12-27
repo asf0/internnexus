@@ -171,8 +171,6 @@ async def test_job_api_check_is_non_critical(monkeypatch: pytest.MonkeyPatch) ->
         workable_api_url="http://workable",
         rippling_api_url="http://rippling",
         smartrecruiters_api_url="http://smartrecruiters",
-        simplify_jobs_intern_url="http://s1",
-        simplify_jobs_new_grad_url="http://s2",
     )
     monkeypatch.setattr(health, "get_settings", lambda: settings)
     monkeypatch.setattr(health.httpx, "AsyncClient", lambda **_kwargs: _FailingClient())
@@ -231,7 +229,7 @@ async def test_check_embedding_service_reports_an_unusable_key_without_echoing_i
     assert "sk-line" not in result.message
 
 
-async def test_job_api_check_skips_unconfigured_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_job_api_check_probes_configured_ats_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     requested: list[str] = []
 
     class _Client:
@@ -254,8 +252,6 @@ async def test_job_api_check_skips_unconfigured_urls(monkeypatch: pytest.MonkeyP
         workable_api_url="http://workable",
         rippling_api_url="http://rippling",
         smartrecruiters_api_url="http://smartrecruiters",
-        simplify_jobs_intern_url="",
-        simplify_jobs_new_grad_url="http://s2",
     )
     monkeypatch.setattr(health, "get_settings", lambda: settings)
     monkeypatch.setattr(health.httpx, "AsyncClient", lambda **_kwargs: _Client())
@@ -263,10 +259,10 @@ async def test_job_api_check_skips_unconfigured_urls(monkeypatch: pytest.MonkeyP
     result = await health.check_job_apis()
 
     assert result.healthy is True
-    assert "" not in requested and "http://s2" in requested
+    assert len(requested) == 8
+    assert result.details is not None
     assert set(result.details) == {
         "greenhouse", "lever", "lever_eu", "ashby", "recruitee", "workable", "rippling", "smartrecruiters",
-        "simplify_new_grad",
     }
 
 

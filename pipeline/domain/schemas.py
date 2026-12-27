@@ -53,6 +53,13 @@ class JobSchema(BaseModel):
     def drop_lone_surrogates(cls, value: object) -> object:
         return strip_lone_surrogates(value) if isinstance(value, str) else value
 
+    @field_validator("title")
+    @classmethod
+    def require_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title must not be empty")
+        return value
+
     @field_validator("apply_url")
     @classmethod
     def require_apply_url(cls, value: str) -> str:

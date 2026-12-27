@@ -49,7 +49,7 @@ def test_recruitee_url_override_must_keep_slug_placeholder(make_test_settings) -
 
 @pytest.fixture
 def _no_source_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("GREENHOUSE_API_URL", "LEVER_API_URL", "ASHBY_API_URL", "SIMPLIFY_JOBS_INTERN_URL", "SIMPLIFY_JOBS_NEW_GRAD_URL"):
+    for name in ("GREENHOUSE_API_URL", "LEVER_API_URL", "ASHBY_API_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -83,10 +83,3 @@ def test_original_source_url_override_is_kept_without_a_trailing_slash(make_test
         make_test_settings(greenhouse_api_url="https://gh.example/boards/").greenhouse_api_url
         == "https://gh.example/boards"
     )
-
-
-@pytest.mark.usefixtures("_no_source_url_env")
-def test_simplify_urls_are_optional_and_blank_means_unset(make_test_settings) -> None:
-    assert make_test_settings().simplify_jobs_intern_url == ""
-    assert make_test_settings(simplify_jobs_new_grad_url="  ").simplify_jobs_new_grad_url == ""
-    assert make_test_settings(simplify_jobs_intern_url=" https://x.example/i ").simplify_jobs_intern_url == "https://x.example/i"

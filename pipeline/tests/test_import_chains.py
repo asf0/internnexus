@@ -44,8 +44,6 @@ print("UNCHANGED" if before == after else "MUTATED")
             "GREENHOUSE_API_URL": "https://boards-api.greenhouse.io/v1/boards",
             "LEVER_API_URL": "https://api.lever.co/v0/postings",
             "ASHBY_API_URL": "https://api.ashbyhq.com/posting-api/job-board",
-            "SIMPLIFY_JOBS_INTERN_URL": "https://example.com/intern",
-            "SIMPLIFY_JOBS_NEW_GRAD_URL": "https://example.com/newgrad",
         }
         result = subprocess.run(
             [sys.executable, "-m", "pipeline.cli.run_pipeline", "--help"],

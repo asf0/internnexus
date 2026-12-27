@@ -32,7 +32,9 @@ class AuthService:
         expires_at = now + timedelta(hours=get_settings().jwt_expiration_hours)
         jti = str(uuid4())
 
-        await self.session.execute(delete(Session).where(Session.expires_at <= now))
+        await self.session.execute(
+            delete(Session).where(Session.user_id == user.id, Session.expires_at <= now)
+        )
         self.session.add(
             Session(
                 user_id=user.id,

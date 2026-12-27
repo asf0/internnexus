@@ -74,11 +74,6 @@ class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettin
     frontend_internal_url: str = ""
     job_cache_revalidation_secret: str = ""
 
-    # Disabled by default. Exposes process-local cache benchmark counters only
-    # to an authenticated loopback endpoint.
-    benchmark_counters_enabled: bool = False
-    benchmark_counters_secret: str = ""
-
     # Hybrid match scoring weights. The four weights are combined per candidate
     # in hybrid_match_score and must sum to ~1.0 (validated below).
     # Semantic (resume<->job embedding cosine) dominates; the rest are tie-breakers:
@@ -110,7 +105,7 @@ class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettin
             return None
         return value
 
-    @field_validator("trust_proxy_headers", "enable_api_docs", "benchmark_counters_enabled", mode="before")
+    @field_validator("trust_proxy_headers", "enable_api_docs", mode="before")
     @classmethod
     def _blank_optional_bool_is_false(cls, value: object) -> object:
         # Blank boolean entries in .env (e.g. ``TRUST_PROXY_HEADERS=`` from

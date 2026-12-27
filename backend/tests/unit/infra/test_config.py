@@ -66,7 +66,6 @@ def test_blank_optional_env_values_coerce_to_defaults(tmp_path) -> None:
                 "DB_STATEMENT_CACHE_SIZE=",
                 "TRUST_PROXY_HEADERS=",
                 "ENABLE_API_DOCS=   ",
-                "BENCHMARK_COUNTERS_ENABLED=",
             ]
         )
         + "\n",
@@ -78,7 +77,6 @@ def test_blank_optional_env_values_coerce_to_defaults(tmp_path) -> None:
     assert settings.db_statement_cache_size is None
     assert settings.trust_proxy_headers is False
     assert settings.enable_api_docs is False
-    assert settings.benchmark_counters_enabled is False
 
 
 @pytest.mark.parametrize(

@@ -66,11 +66,6 @@ class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettin
     rippling_api_url: str = _DEFAULT_URLS["rippling_api_url"]
     smartrecruiters_api_url: str = _DEFAULT_URLS["smartrecruiters_api_url"]
     ashby_api_url: str = _DEFAULT_URLS["ashby_api_url"]
-    # Only the health check reads these (no adapter ingests Simplify lists), and
-    # there is no documented stable endpoint to default to, so blank means
-    # "not configured" and the check skips them.
-    simplify_jobs_intern_url: str = ""
-    simplify_jobs_new_grad_url: str = ""
 
     # Private frontend endpoint used after public job-detail writes commit.
     frontend_internal_url: str = ""
@@ -91,11 +86,6 @@ class Settings(PostgresSettingsMixin, DatabasePoolSettingsMixin, EmbeddingSettin
         if info.field_name == "recruitee_api_url" and "{slug}" not in url:
             raise ValueError("recruitee_api_url must contain {slug} (Recruitee boards are per-company subdomains)")
         return url
-
-    @field_validator("simplify_jobs_intern_url", "simplify_jobs_new_grad_url")
-    @classmethod
-    def _strip_optional_url(cls, value: str) -> str:
-        return value.strip()
 
     @field_validator("classification_disable_thinking", mode="before")
     @classmethod
