@@ -26,6 +26,7 @@ class _FakeSession:
         self.commits = 0
         self.rollbacks = 0
         self.deletes = 0
+        self.selects = 0
 
     def __enter__(self) -> "_FakeSession":
         return self
@@ -40,6 +41,7 @@ class _FakeSession:
         self.rollbacks += 1
 
     def scalars(self, _stmt: object) -> _FakeScalars:
+        self.selects += 1
         self._last_rows = self._batches.pop(0) if self._batches else []
         return _FakeScalars(self._last_rows)
 
@@ -64,21 +66,22 @@ def test_dry_run_counts_without_deleting() -> None:
     assert session.deletes == 0
 
 
-def test_apply_deletes_across_full_then_empty_batch() -> None:
-    session = _FakeSession(batches=[[1, 2, 3], []])
+def test_apply_deletes_across_multiple_full_batches_then_empty() -> None:
+    session = _FakeSession(batches=[[1, 2, 3], [4, 5, 6], []])
     result = prune_mcp_invocations(
         retention_days=30,
         apply=True,
         batch_size=3,
         session_factory=lambda: session,
     )
-    assert result == 3
-    assert session.deletes == 1
-    assert session.commits == 1
+    assert result == 6
+    assert session.deletes == 2
+    assert session.commits == 2
+    assert session.selects == 3
 
 
 def test_apply_stops_on_partial_batch() -> None:
-    session = _FakeSession(batches=[[1, 2]])
+    session = _FakeSession(batches=[[1, 2], [99]])
     result = prune_mcp_invocations(
         retention_days=30,
         apply=True,
@@ -88,3 +91,4 @@ def test_apply_stops_on_partial_batch() -> None:
     assert result == 2
     assert session.deletes == 1
     assert session.commits == 1
+    assert session.selects == 1

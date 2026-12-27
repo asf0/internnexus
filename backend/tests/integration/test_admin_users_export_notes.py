@@ -6,37 +6,22 @@ tests; they cannot run without the test database.
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
-
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Admin, AdminRole, User
-from tests.auth_helpers import oauth_sign_in
-
-
-async def _register_admin(client, db_session: AsyncSession) -> str:
-    email = f"admin_{uuid4().hex[:8]}@example.com"
-    response = await oauth_sign_in(client, email, name="Admin User")
-    assert response.status_code == 200, response.text
-    token = response.json()["access_token"]
-    user_id = UUID(response.json()["user"]["id"])
-
-    db_session.add(Admin(id=uuid4(), user_id=user_id, role=AdminRole.super_admin))
-    await db_session.commit()
-    return token
+from app.models import AdminRole, User
+from tests.auth_helpers import sign_in_user
 
 
 @pytest.mark.integration
 class TestAdminUsersExportAndNotes:
     @pytest.mark.asyncio
     async def test_export_route_is_not_shadowed_by_user_id_route(self, client, db_session):
-        token = await _register_admin(client, db_session)
-
-        response = await client.get(
-            "/admin/users/export", headers={"Authorization": f"Bearer {token}"}
+        admin = await sign_in_user(
+            client, db_session, role=AdminRole.super_admin, email_prefix="admin", name="Admin User"
         )
+
+        response = await client.get("/admin/users/export", headers=admin.headers)
 
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/csv")
@@ -45,14 +30,13 @@ class TestAdminUsersExportAndNotes:
 
     @pytest.mark.asyncio
     async def test_notes_persist_reload_and_export(self, client, db_session):
-        token = await _register_admin(client, db_session)
-
-        register = await oauth_sign_in(
-            client, f"noted_{uuid4().hex[:8]}@example.com", name="Noted User"
+        admin = await sign_in_user(
+            client, db_session, role=AdminRole.super_admin, email_prefix="admin", name="Admin User"
         )
-        target_id = register.json()["user"]["id"]
+        target = await sign_in_user(client, email_prefix="noted", name="Noted User")
+        target_id = str(target.user_id)
 
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = admin.headers
         save = await client.patch(
             f"/admin/users/{target_id}/notes", json={"notes": "first note"}, headers=headers
         )

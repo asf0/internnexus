@@ -116,11 +116,9 @@ def test_detail_for_deactivated_job_is_410(client) -> None:
     """Known-but-deactivated jobs are gone, not never-existed."""
     job = _job(is_active=False)
     repo = _detail_repo(job)
-    cache = AsyncMock()
-    cache.get.return_value = None
 
     with patch("app.api.jobs.JobRepository", return_value=repo):
-        response = client.get(f"/jobs/{job.id}", headers={"x-cache-bypass": "1"})
+        response = client.get(f"/jobs/{job.id}")
 
     assert response.status_code == 410
 

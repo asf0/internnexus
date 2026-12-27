@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from app.api.admin.users import _sanitize_csv_cell
 
 

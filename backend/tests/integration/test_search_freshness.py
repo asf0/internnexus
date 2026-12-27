@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.infra.cache import InMemoryCacheService, cache_service
 from app.models import Admin, AdminRole, Job, JobSource, PipelineRun, PipelineRunStatus, SavedJob
 from app.services.jobs import catalog_version
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import oauth_sign_in, sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -157,10 +157,9 @@ async def test_a_failed_run_changed_jobs_too(client, clock, db_session, job_id) 
 
 @pytest.fixture
 async def admin_headers(client, db_session: AsyncSession) -> dict[str, str]:
-    signed_in = (await oauth_sign_in(client, f"admin_{uuid4().hex[:8]}@example.com")).json()
-    db_session.add(Admin(id=uuid4(), user_id=signed_in["user"]["id"], role=AdminRole.super_admin))
-    await db_session.commit()
-    return {"Authorization": f"Bearer {signed_in['access_token']}"}
+    return (
+        await sign_in_user(client, db_session, role=AdminRole.super_admin, email_prefix="admin")
+    ).headers
 
 
 _NEW_JOB = {

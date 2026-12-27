@@ -17,6 +17,7 @@ Or as part of the full suite:
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 from pathlib import Path
@@ -200,74 +201,69 @@ except Exception as exc:
 class TestEntryPoints:
     """Validate that all entry points can import cleanly."""
 
-    def test_main_py_imports(self):
-        """Verify backend/app/main.py can be imported."""
+    def test_main_module_execution(self):
+        """Verify python -m app invokes uvicorn.run with app.main:app cleanly."""
         code = """
+import runpy
 import sys
-sys.path.insert(0, 'backend')
-try:
-    import app.main
-    print("SUCCESS: main.py imports cleanly")
-except Exception as e:
-    print(f"FAILURE: {e}")
-    sys.exit(1)
+import uvicorn
+
+calls = []
+
+def fake_run(*args, **kwargs):
+    calls.append((args, kwargs))
+
+uvicorn.run = fake_run
+runpy.run_module("app", run_name="__main__")
+assert len(calls) == 1, f"expected 1 uvicorn.run call, got {calls!r}"
+assert calls[0][0] == ("app.main:app",), f"unexpected target: {calls[0][0]!r}"
 """
         result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, cwd=PROJECT_ROOT
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            cwd=BACKEND_DIR,
+            timeout=15,
         )
 
-        assert result.returncode == 0, f"Import error in main.py: {result.stderr}"
-
-    def test_main_module_execution(self):
-        """Verify python -m app works."""
-        # Note: app.__main__ runs uvicorn with reload=True which starts a server
-        # We use a short timeout to prevent hanging, and check for import errors
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "app", "--help"],
-                capture_output=True,
-                text=True,
-                cwd=BACKEND_DIR,
-                timeout=3,  # Timeout to prevent hanging on uvicorn server start
-            )
-        except subprocess.TimeoutExpired:
-            # Timeout is expected since uvicorn starts a server
-            # This means imports worked (no ModuleNotFoundError/ImportError)
-            return
-
-        # Should either succeed or show help/usage error
-        # Import errors are the concern here
-        assert (
-            "ModuleNotFoundError" not in result.stderr
-        ), f"Module execution failed: {result.stderr}"
-        assert "ImportError" not in result.stderr, f"Import error: {result.stderr}"
+        assert result.returncode == 0, f"python -m app failed: {result.stdout}{result.stderr}"
 
 
-class TestModuleInitializationOrder:
-    """Validate module initialization order assumptions."""
+def _is_app_api_module(module_name: str | None) -> bool:
+    return module_name == "app.api" or (
+        module_name is not None and module_name.startswith("app.api.")
+    )
 
-    def test_services_can_import_config(self):
-        """
-        All services should be able to import config.
 
-        Config is at the bottom of the dependency chain.
-        """
-        sys.path.insert(0, str(BACKEND_DIR))
-        from app.services.users.query_embedding import QueryEmbeddingService
-        from app.services.jobs.location import LocationService
+def _find_api_imports(source: str, module_rel_path: Path) -> list[int]:
+    """Return 1-based line numbers of any absolute or relative import of ``app.api``."""
+    tree = ast.parse(source, filename=str(module_rel_path))
+    package_parts = module_rel_path.parent.parts
+    lines: list[int] = []
 
-        # If these imported successfully, config is accessible
-        assert QueryEmbeddingService is not None
-        assert LocationService is not None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(_is_app_api_module(alias.name) for alias in node.names):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if _is_app_api_module(node.module):
+                    lines.append(node.lineno)
+                elif node.module == "app" and any(alias.name == "api" for alias in node.names):
+                    lines.append(node.lineno)
+            else:
+                up = node.level - 1
+                if up > len(package_parts):
+                    continue
+                base = package_parts[: len(package_parts) - up] if up else package_parts
+                target_parts = (*base, *node.module.split(".")) if node.module else base
+                resolved = ".".join(target_parts)
+                if _is_app_api_module(resolved):
+                    lines.append(node.lineno)
+                elif resolved == "app" and any(alias.name == "api" for alias in node.names):
+                    lines.append(node.lineno)
 
-    def test_api_can_import_services(self):
-        """API layer should be able to import services."""
-        sys.path.insert(0, str(BACKEND_DIR))
-        from app.api.auth import router as auth_router
-        from app.api.jobs import router as jobs_router
-
-        assert auth_router is not None
-        assert jobs_router is not None
+    return sorted(lines)
 
 
 class TestLayering:
@@ -286,92 +282,28 @@ class TestLayering:
         offenders = [
             f"{path.relative_to(BACKEND_DIR)}:{lineno}"
             for path in layer_dir.rglob("*.py")
-            for lineno, line in enumerate(path.read_text().splitlines(), start=1)
-            if line.startswith(("from app.api", "import app.api"))
+            for lineno in _find_api_imports(path.read_text(), path.relative_to(BACKEND_DIR))
         ]
         assert not offenders, f"app/{layer}/ must not import app.api: {offenders}"
 
-
-class TestImportPaths:
-    """Validate Python path assumptions."""
-
-    def test_import_with_backend_in_path(self):
-        """Test importing when backend is in sys.path."""
-        code = """
-import sys
-sys.path.insert(0, 'backend')
-
-from app.services.users.query_embedding import QueryEmbeddingService
-print("SUCCESS: Import works with backend in path")
-"""
-        result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, cwd=PROJECT_ROOT
+    def test_layering_detector_catches_indented_and_relative_imports(self):
+        source = (
+            "from typing import TYPE_CHECKING\n"
+            "from app.schemas.jobs import JobListResponse\n"
+            "from ..api import jobs\n"
+            "from .. import api\n"
+            "if TYPE_CHECKING:\n"
+            "    from app.api.jobs import list_jobs\n"
+            "def f():\n"
+            "    import app.api.auth\n"
+            "    from app import api as api_pkg\n"
+            "    # from app.api.jobs import ignored_comment\n"
+            "    s = 'from app.api.jobs import ignored_string'\n"
+            "    return s\n"
         )
-
-        assert result.returncode == 0, f"Import failed: {result.stderr}"
-
-    def test_import_without_path_manipulation(self):
-        """
-        Test that imports fail appropriately without path setup.
-
-        This documents expected behavior when paths aren't configured.
-        """
-        code = """
-# Don't add backend to path - should fail
-try:
-    from app.services.users.query_embedding import QueryEmbeddingService
-    print("UNEXPECTED: Import succeeded without path setup")
-except ModuleNotFoundError as e:
-    print(f"EXPECTED: Import failed without path: {e}")
-"""
-        result = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, cwd=PROJECT_ROOT
-        )
-
-        # Should fail without path setup
-        assert "EXPECTED" in result.stdout or result.returncode != 0
-
-
-# Utility functions for debugging import issues
-def debug_import_chain(module_name: str) -> None:
-    """
-    Debug helper to trace import chain.
-
-    Usage in test:
-        debug_import_chain("app.services.embedding_service")
-    """
-    import importlib
-    import importlib.util
-
-    print(f"\n=== Debugging import chain for: {module_name} ===")
-
-    # Show current sys.path
-    print("sys.path (first 5 entries):")
-    for i, p in enumerate(sys.path[:5]):
-        print(f"  [{i}] {p}")
-
-    # Try to locate the module
-    try:
-        spec = importlib.util.find_spec(module_name)
-        if spec:
-            print("\nModule spec found:")
-            print(f"  Origin: {spec.origin}")
-            print(f"  Loader: {spec.loader}")
-            print(f"  Submodule search locations: {spec.submodule_search_locations}")
-        else:
-            print(f"\nModule spec NOT found for {module_name}")
-    except Exception as e:
-        print(f"\nError finding spec: {e}")
-
-    # Try importing with verbose mode
-    print("\nImport attempt:")
-    try:
-        module = importlib.import_module(module_name)
-        print(f"  SUCCESS: Imported {module_name} from {module.__file__}")
-    except Exception as e:
-        print(f"  FAILED: {type(e).__name__}: {e}")
-
-    print("=" * 50)
+        assert _find_api_imports(source, Path("app/services/example.py")) == [3, 4, 6, 8, 9]
+        nested = "from ...api.jobs import router\nfrom ..api import not_app_api\n"
+        assert _find_api_imports(nested, Path("app/services/jobs/example.py")) == [1]
 
 
 if __name__ == "__main__":
@@ -384,8 +316,6 @@ def test_backend_has_no_pipeline_or_shared_imports():
     backend_dir = PROJECT_ROOT / "backend" / "app"
     offenders = []
     for path in backend_dir.rglob("*.py"):
-        if path.name == "test_import_chains.py":
-            continue
         content = path.read_text()
         for token in forbidden:
             if token in content:

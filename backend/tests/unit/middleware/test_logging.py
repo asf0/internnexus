@@ -49,9 +49,17 @@ def test_access_log_keeps_no_raw_address_and_ignores_spoofed_header(
     assert len(entries[0]["client"]) == 16
 
 
-def test_access_log_pseudonym_differs_from_click_analytics() -> None:
+def test_access_log_pseudonym_differs_from_click_analytics(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from app.api.jobs import _hash_client_ip
     from app.infra.ip_pseudonym import pseudonymize_ip
 
-    assert pseudonymize_ip("203.0.113.7", purpose="access-log:v1") != _hash_client_ip("203.0.113.7")
-    assert pseudonymize_ip("203.0.113.7", purpose="job-click-ip:v1") == _hash_client_ip("203.0.113.7")
+    monkeypatch.setattr(rate_limiter, "_should_trust_proxy_headers", lambda _request: False)
+    caplog.set_level(logging.INFO, logger="internnexus.access")
+
+    _client().get("/jobs")
+    (entry,) = _entries(caplog)
+
+    assert entry["client"] == pseudonymize_ip("198.51.100.4", purpose="access-log:v1")
+    assert entry["client"] != _hash_client_ip("198.51.100.4")

@@ -1,5 +1,7 @@
 """Unit tests for search parser module."""
 
+import pytest
+
 from app.services.jobs.query_parser import (
     TokenType,
     SearchTerm,
@@ -14,24 +16,14 @@ from app.services.jobs.query_parser import (
 
 
 class TestSearchLexer:
-    """Test suite for SearchLexer."""
-
     def test_tokenize_simple_word(self):
-        """Test tokenizing a simple word."""
-        # Act
         lexer = SearchLexer("python")
-
-        # Assert
         assert len(lexer.tokens) == 2  # WORD + EOF
         assert lexer.tokens[0].type == TokenType.WORD
         assert lexer.tokens[0].value == "python"
 
     def test_tokenize_and_operator(self):
-        """Test tokenizing AND operator."""
-        # Act
         lexer = SearchLexer("python AND developer")
-
-        # Assert
         assert lexer.tokens[0].type == TokenType.WORD
         assert lexer.tokens[0].value == "python"
         assert lexer.tokens[1].type == TokenType.AND
@@ -39,70 +31,39 @@ class TestSearchLexer:
         assert lexer.tokens[2].value == "developer"
 
     def test_tokenize_or_operator(self):
-        """Test tokenizing OR operator."""
-        # Act
         lexer = SearchLexer("python OR java")
-
-        # Assert
         assert lexer.tokens[1].type == TokenType.OR
 
     def test_tokenize_not_operator(self):
-        """Test tokenizing NOT operator."""
-        # Act
         lexer = SearchLexer("NOT junior")
-
-        # Assert
         assert lexer.tokens[0].type == TokenType.NOT
         assert lexer.tokens[1].type == TokenType.WORD
         assert lexer.tokens[1].value == "junior"
 
     def test_tokenize_quoted_phrase(self):
-        """Test tokenizing quoted phrase."""
-        # Act
         lexer = SearchLexer('"software engineer"')
-
-        # Assert
         assert lexer.tokens[0].type == TokenType.QUOTE
         assert lexer.tokens[0].value == "software engineer"
 
     def test_tokenize_field(self):
-        """Test tokenizing field-specific search."""
-        # Act
         lexer = SearchLexer("title:python")
-
-        # Assert
         assert lexer.tokens[0].type == TokenType.FIELD
         assert lexer.tokens[0].field == "title"
         assert lexer.tokens[0].value == "python"
 
     def test_tokenize_parentheses(self):
-        """Test tokenizing parentheses."""
-        # Act
         lexer = SearchLexer("(python OR java)")
-
-        # Assert
         assert lexer.tokens[0].type == TokenType.LPAREN
         assert lexer.tokens[-2].type == TokenType.RPAREN
 
     def test_tokenize_case_insensitive_operators(self):
-        """Test that operators are case insensitive."""
-        # Act
         lexer = SearchLexer("python and java OR cpp not senior")
-
-        # Assert
         assert lexer.tokens[1].type == TokenType.AND
         assert lexer.tokens[3].type == TokenType.OR
         assert lexer.tokens[5].type == TokenType.NOT
 
     def test_tokenize_complex_query(self):
-        """Test tokenizing a complex query."""
-        # Arrange
-        query = '(python OR "machine learning") AND title:senior NOT junior'
-
-        # Act
-        lexer = SearchLexer(query)
-
-        # Assert
+        lexer = SearchLexer('(python OR "machine learning") AND title:senior NOT junior')
         token_types = [t.type for t in lexer.tokens[:-1]]  # Exclude EOF
         assert token_types == [
             TokenType.LPAREN,
@@ -118,18 +79,8 @@ class TestSearchLexer:
 
 
 class TestSearchParser:
-    """Test suite for SearchParser."""
-
     def test_parse_simple_term(self):
-        """Test parsing a simple term."""
-        # Arrange
-        lexer = SearchLexer("python")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("python").tokens).parse()
         assert isinstance(result, BooleanExpr)
         assert result.operator == "AND"
         assert len(result.terms) == 1
@@ -137,163 +88,76 @@ class TestSearchParser:
         assert result.terms[0].value == "python"
 
     def test_parse_and_expression(self):
-        """Test parsing AND expression."""
-        # Arrange
-        lexer = SearchLexer("python AND developer")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("python AND developer").tokens).parse()
         assert result.operator == "AND"
         assert len(result.terms) == 2
         assert result.terms[0].value == "python"
         assert result.terms[1].value == "developer"
 
     def test_parse_or_expression(self):
-        """Test parsing OR expression."""
-        # Arrange
-        lexer = SearchLexer("python OR java")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("python OR java").tokens).parse()
         assert result.operator == "OR"
         assert len(result.terms) == 2
 
     def test_parse_not_expression(self):
-        """Test parsing NOT expression."""
-        # Arrange
-        lexer = SearchLexer("NOT junior")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("NOT junior").tokens).parse()
         assert result.operator == "NOT"
         assert len(result.terms) == 1
         assert result.terms[0].value == "junior"
 
     def test_parse_parentheses(self):
-        """Test parsing parenthesized expression."""
-        # Arrange
-        lexer = SearchLexer("(python OR java) AND developer")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("(python OR java) AND developer").tokens).parse()
         assert result.operator == "AND"
         assert len(result.terms) == 2
-        # First term should be the OR expression
         assert isinstance(result.terms[0], BooleanExpr)
         assert result.terms[0].operator == "OR"
 
     def test_parse_quoted_phrase(self):
-        """Test parsing quoted phrase."""
-        # Arrange
-        lexer = SearchLexer('"software engineer"')
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer('"software engineer"').tokens).parse()
         assert result.terms[0].value == "software engineer"
         assert result.terms[0].is_exact is True
 
     def test_parse_field_restriction(self):
-        """Test parsing field-specific search."""
-        # Arrange
-        lexer = SearchLexer("title:python")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("title:python").tokens).parse()
         assert result.terms[0].value == "python"
         assert result.terms[0].field == "title"
 
     def test_parse_invalid_field(self):
-        """Test that invalid fields are treated as None."""
-        # Arrange
-        lexer = SearchLexer("invalid:python")
-        parser = SearchParser(lexer.tokens)
-
-        # Act
-        result = parser.parse()
-
-        # Assert
+        result = SearchParser(SearchLexer("invalid:python").tokens).parse()
         assert result.terms[0].field is None
 
 
 class TestParseSearchQuery:
-    """Test suite for parse_search_query function."""
-
     def test_empty_query(self):
-        """Test parsing empty query."""
-        # Act
         result = parse_search_query("")
-
-        # Assert
         assert result.is_boolean is False
         assert result.original_query == ""
         assert result.expression is None
 
     def test_whitespace_only_query(self):
-        """Test parsing whitespace-only query."""
-        # Act
         result = parse_search_query("   ")
-
-        # Assert
         assert result.is_boolean is False
 
     def test_simple_terms_query(self):
-        """Test parsing simple terms without boolean operators."""
-        # Act
         result = parse_search_query("python developer remote")
-
-        # Assert
         assert result.is_boolean is False
         assert result.simple_terms == ["python", "developer", "remote"]
 
     def test_boolean_query(self):
-        """Test parsing query with boolean operators."""
-        # Act
         result = parse_search_query("python AND developer")
-
-        # Assert
         assert result.is_boolean is True
         assert result.expression is not None
 
     def test_query_with_quotes(self):
-        """Test parsing query with quotes triggers boolean mode."""
-        # Act
         result = parse_search_query('"software engineer"')
-
-        # Assert
         assert result.is_boolean is True
 
     def test_query_with_fields(self):
-        """Test parsing query with field specifiers triggers boolean mode."""
-        # Act
         result = parse_search_query("title:python")
-
-        # Assert
         assert result.is_boolean is True
 
     def test_invalid_query_fallback(self):
-        """Test that invalid queries fall back to simple terms."""
-        # Act
-        result = parse_search_query("AND OR NOT")  # Invalid boolean expression
-
-        # Assert
+        result = parse_search_query("AND OR NOT")
         assert result.is_boolean is False
         assert len(result.simple_terms) > 0
 
@@ -307,103 +171,48 @@ class TestParseSearchQuery:
 
         for query, expected_operator in cases:
             result = parse_search_query(query)
-
             assert result.is_boolean is True
             assert result.expression is not None
             assert result.expression.operator == expected_operator
 
 
 class TestExtractSearchTerms:
-    """Test suite for extract_search_terms function."""
-
     def test_extract_from_simple_terms(self):
-        """Test extracting from simple terms query."""
-        # Arrange
         parsed = ParsedSearch(
             is_boolean=False,
             original_query="python developer",
             simple_terms=["python", "developer"],
         )
-
-        # Act
-        terms = extract_search_terms(parsed)
-
-        # Assert
-        assert terms == ["python", "developer"]
+        assert extract_search_terms(parsed) == ["python", "developer"]
 
     def test_extract_from_boolean_expr(self):
-        """Test extracting from boolean expression."""
-        # Arrange
-        parsed = parse_search_query("python OR java NOT cpp")
-
-        # Act
-        terms = extract_search_terms(parsed)
-
-        # Assert
+        terms = extract_search_terms(parse_search_query("python OR java NOT cpp"))
         assert "python" in terms
         assert "java" in terms
         assert "cpp" in terms
 
     def test_extract_excludes_exact_phrases(self):
-        """Test that exact phrases are excluded."""
-        # Arrange
-        parsed = parse_search_query('python "exact phrase" developer')
-
-        # Act
-        terms = extract_search_terms(parsed)
-
-        # Assert
+        terms = extract_search_terms(parse_search_query('python "exact phrase" developer'))
         assert "python" in terms
         assert "developer" in terms
-        assert "exact phrase" not in terms  # Exact phrases excluded
+        assert "exact phrase" not in terms
 
 
 class TestHasFieldRestriction:
-    """Test suite for has_field_restriction function."""
-
     def test_has_field_restriction_true(self):
-        """Test detecting field restriction."""
-        # Arrange
-        parsed = parse_search_query("title:python")
-
-        # Act
-        result = has_field_restriction(parsed, "title")
-
-        # Assert
-        assert result is True
+        assert has_field_restriction(parse_search_query("title:python"), "title") is True
 
     def test_has_field_restriction_false(self):
-        """Test when no field restriction."""
-        # Arrange
-        parsed = parse_search_query("python developer")
-
-        # Act
-        result = has_field_restriction(parsed, "title")
-
-        # Assert
-        assert result is False
+        assert has_field_restriction(parse_search_query("python developer"), "title") is False
 
     def test_has_field_restriction_different_field(self):
-        """Test with different field restriction."""
-        # Arrange
-        parsed = parse_search_query("company:google")
-
-        # Act
-        result = has_field_restriction(parsed, "title")
-
-        # Assert
-        assert result is False
+        assert has_field_restriction(parse_search_query("company:google"), "title") is False
 
     def test_has_field_in_nested_expr(self):
-        """Test detecting field in nested expression."""
-        # Arrange
-        parsed = parse_search_query("(title:python OR company:google)")
-
-        # Act
-        result = has_field_restriction(parsed, "title")
-
-        # Assert
-        assert result is True
+        assert (
+            has_field_restriction(parse_search_query("(title:python OR company:google)"), "title")
+            is True
+        )
 
 
 def test_split_pipe_values_caps_count_and_length() -> None:
@@ -448,6 +257,7 @@ class TestFieldGroups:
 
     def test_single_term_group_and_implicit_and(self):
         assert _leaves(parse_search_query("company:(stripe)").expression) == [("stripe", "company")]
+        assert _leaves(parse_search_query("location:(remote)").expression) == [("remote", "location")]
 
         both = parse_search_query("title:(data engineer)").expression
         assert both.operator == "AND"
@@ -460,10 +270,6 @@ class TestFieldGroups:
 
     def test_unknown_field_group_falls_back_to_unscoped_terms(self):
         assert _leaves(parse_search_query("nosuchfield:(a OR b)").expression) == [("a", None), ("b", None)]
-
-    def test_no_term_is_left_holding_the_raw_group_text(self):
-        for query in ("company:(google OR meta)", "x title:(a b) y", "location:(remote)"):
-            assert all("(" not in value for value, _ in _leaves(parse_search_query(query).expression))
 
     def test_nested_parentheses_inside_field_group(self):
         parsed = parse_search_query("title:((python OR java) AND remote)")
@@ -499,3 +305,17 @@ class TestFieldGroups:
             parsed = parse_search_query(query)
             assert parsed.is_boolean is False
             assert parsed.simple_terms == expected_terms
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "(python)",
+            "((python))",
+            "(python AND java)",
+            "((python OR java) AND remote)",
+        ],
+    )
+    def test_nested_parentheses(self, query: str):
+        parsed = parse_search_query(query)
+        assert parsed.is_boolean is True
+        assert parsed.expression is not None

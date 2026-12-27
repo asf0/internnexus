@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 from sqlalchemy import update
 
 from app.models import User
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -18,8 +16,8 @@ LONG_URL = "https://linkedin.com/in/" + "x" * 5_000
 
 @pytest.fixture
 async def user(client) -> dict:
-    signed_in = (await oauth_sign_in(client, f"limits_{uuid4().hex[:8]}@example.com")).json()
-    return {"id": signed_in["user"]["id"], "headers": {"Authorization": f"Bearer {signed_in['access_token']}"}}
+    signed = await sign_in_user(client, email_prefix="limits")
+    return {"id": str(signed.user_id), "headers": signed.headers}
 
 
 @pytest.mark.parametrize(

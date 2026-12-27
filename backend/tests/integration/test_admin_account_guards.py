@@ -22,7 +22,7 @@ from app.models import (
     Session,
     User,
 )
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -30,13 +30,8 @@ pytestmark = pytest.mark.integration
 async def _sign_in(
     client, db_session: AsyncSession, *, role: AdminRole | None = None
 ) -> tuple[dict[str, str], UUID]:
-    response = await oauth_sign_in(client, f"guard_{uuid4().hex[:8]}@example.com")
-    assert response.status_code == 200, response.text
-    user_id = UUID(response.json()["user"]["id"])
-    if role is not None:
-        db_session.add(Admin(id=uuid4(), user_id=user_id, role=role))
-        await db_session.commit()
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}, user_id
+    signed = await sign_in_user(client, db_session, role=role, email_prefix="guard")
+    return signed.headers, signed.user_id
 
 
 async def _audit_rows(db_session: AsyncSession, action: str) -> list[AdminAuditLog]:

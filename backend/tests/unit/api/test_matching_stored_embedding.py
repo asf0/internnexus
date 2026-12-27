@@ -90,10 +90,18 @@ def _resume(encrypted: str = "cipher") -> SimpleNamespace:
 @pytest.mark.asyncio
 async def test_release_connection_reads_the_id_before_ending_the_transaction() -> None:
     db = _FakeDb(None)
-    user = SimpleNamespace(id=uuid4())
+    expected_id = uuid4()
 
-    assert await matching._release_connection(db, user) == user.id  # type: ignore[arg-type]
-    assert db.events == ["rollback"]
+    class _TrackedUser:
+        @property
+        def id(self):
+            if "rollback" in db.events:
+                raise AssertionError("id was read after rollback")
+            db.events.append("read_id")
+            return expected_id
+
+    assert await matching._release_connection(db, _TrackedUser()) == expected_id  # type: ignore[arg-type]
+    assert db.events == ["read_id", "rollback"]
 
 
 @pytest.mark.asyncio

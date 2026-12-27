@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -36,12 +35,12 @@ _DB_WRITE_READY: bool | None = None
 _DB_WRITE_READY_REASON: str | None = None
 
 
-def _is_integration_or_e2e_test(request: pytest.FixtureRequest) -> bool:
-    """Return True when test belongs to integration/e2e suites."""
-    if request.node.get_closest_marker("integration") or request.node.get_closest_marker("e2e"):
+def _is_integration_test(request: pytest.FixtureRequest) -> bool:
+    """Return True when test belongs to the integration suite."""
+    if request.node.get_closest_marker("integration"):
         return True
     test_path = str(getattr(request.node, "fspath", ""))
-    return "/tests/integration/" in test_path or "/tests/e2e/" in test_path
+    return "/tests/integration/" in test_path
 
 
 async def _get_db_write_capability(engine) -> tuple[bool, str]:
@@ -133,30 +132,16 @@ def run_alembic_migrations(database_url: str):
     print("✓ Alembic migrations completed")
 
 
-def reset_database(database_url: str):
-    """Drop all tables and recreate using Alembic."""
-    sync_url = database_url.replace("+asyncpg", "+psycopg2")
-    backend_dir = BACKEND_DIR
-    venv_dir = backend_dir / ".venv"
-    if os.name == "nt":
-        alembic_path = venv_dir / "Scripts" / "alembic.exe"
-    else:
-        alembic_path = venv_dir / "bin" / "alembic"
-    alembic_cmd = str(alembic_path) if alembic_path.exists() else "alembic"
-    env = os.environ.copy()
-    env["DATABASE_URL"] = sync_url
-
-    # Downgrade to base (drop everything)
-    subprocess.run(
-        [alembic_cmd, "downgrade", "base"],
-        cwd=backend_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    # Upgrade to head (recreate everything)
-    run_alembic_migrations(database_url)
+_MIGRATION_SKIP_SUBSTRINGS = (
+    "permission denied",
+    "must be owner",
+    "insufficient privilege",
+    "insufficientprivilege",
+    "connection refused",
+    "could not connect",
+    "could not translate host name",
+    "timeout expired",
+)
 
 
 @pytest.fixture(scope="session")
@@ -164,11 +149,20 @@ async def engine():
     """Create test database engine with Alembic migrations."""
     print(f"\n🔄 Setting up test database: {TEST_DATABASE_URL}")
 
-    # Best effort migration; some local test DB users may not have DDL privileges.
+    # Best effort migration locally; some local test DB users may not have DDL privileges.
+    # In CI, always fail loudly so broken migrations are never silently masked.
     try:
         run_alembic_migrations(TEST_DATABASE_URL)
     except Exception as e:
-        print(f"⚠️  Migration skipped due to permissions or connectivity: {e}")
+        if os.getenv("CI"):
+            raise
+        err_msg = str(e).lower()
+        if os.getenv("SKIP_TEST_MIGRATIONS") == "1" or any(
+            token in err_msg for token in _MIGRATION_SKIP_SUBSTRINGS
+        ):
+            print(f"⚠️  Migration skipped due to permissions or connectivity: {e}")
+        else:
+            raise
 
     engine = create_async_engine(TEST_DATABASE_URL, echo=False)
 
@@ -184,7 +178,7 @@ async def db_session(engine, request):
     use_isolated_schema = False
     schema_name = None
 
-    if _is_integration_or_e2e_test(request):
+    if _is_integration_test(request):
         is_writable, _ = await _get_db_write_capability(engine)
         use_isolated_schema = not is_writable
 
@@ -192,36 +186,48 @@ async def db_session(engine, request):
         if use_isolated_schema:
             schema_name = f"test_{uuid4().hex[:12]}"
             await connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-            await connection.execute(text(f'SET search_path TO "{schema_name}", public'))
-            await connection.commit()
-            await connection.run_sync(
-                lambda sync_conn: Base.metadata.create_all(sync_conn, checkfirst=False)
-            )
             await connection.commit()
 
-        transaction = await connection.begin()
-        if schema_name:
-            await connection.execute(text(f'SET LOCAL search_path TO "{schema_name}", public'))
+        try:
+            if schema_name:
+                await connection.execute(text(f'SET search_path TO "{schema_name}", public'))
+                await connection.commit()
+                await connection.run_sync(
+                    lambda sync_conn: Base.metadata.create_all(sync_conn, checkfirst=False)
+                )
+                await connection.commit()
 
-        async_session = async_sessionmaker(
-            bind=connection,
-            expire_on_commit=True,
-            join_transaction_mode="create_savepoint",
-        )
-
-        async with async_session() as session:
+            transaction = await connection.begin()
             try:
-                yield session
+                if schema_name:
+                    await connection.execute(
+                        text(f'SET LOCAL search_path TO "{schema_name}", public')
+                    )
+
+                async_session = async_sessionmaker(
+                    bind=connection,
+                    expire_on_commit=True,
+                    join_transaction_mode="create_savepoint",
+                )
+
+                async with async_session() as session:
+                    try:
+                        yield session
+                    finally:
+                        await session.close()
             finally:
-                await session.close()
-
-        await transaction.rollback()
-
-        if schema_name:
-            await connection.execute(text("RESET search_path"))
-            await connection.commit()
-            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
-            await connection.commit()
+                if getattr(transaction, "is_active", True):
+                    await transaction.rollback()
+        finally:
+            if schema_name:
+                if getattr(connection, "in_transaction", lambda: False)():
+                    await connection.rollback()
+                await connection.execute(text("RESET search_path"))
+                await connection.commit()
+                await connection.execute(
+                    text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+                )
+                await connection.commit()
 
 
 @pytest.fixture(autouse=True)
@@ -261,33 +267,3 @@ async def client(db_session):
 
     # Clear override after test
     app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def mock_user():
-    """Return mock user data."""
-    return {
-        "email": "test@example.com",
-        "username": "testuser",
-        "password": "securepassword123",
-        "full_name": "Test User",
-    }
-
-
-@pytest.fixture
-def mock_job():
-    """Return mock job data."""
-    return {
-        "title": "Software Engineer",
-        "company": "TechCorp",
-        "location": "San Francisco, CA",
-        "description": "Build awesome software",
-        "requirements": ["Python", "FastAPI", "PostgreSQL"],
-        "job_type": "full-time",
-        "salary_min": 100000,
-        "salary_max": 150000,
-    }
-
-
-# Import fixtures from test modules
-pytest_plugins = []

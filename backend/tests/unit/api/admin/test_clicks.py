@@ -3,26 +3,26 @@
 Tests cover:
 - Click tracking for authenticated and anonymous users
 - Job validation (active/inactive/non-existent)
-- UTM parameter handling
+- UTM parameter handling and boundary validation
 - IP hashing for privacy
 - Request metadata capture
 """
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.jobs import (
     ClickRequest,
-    ClickResponse,
     _hash_client_ip,
-    get_cache_service,
     get_db,
     get_optional_user,
     router,
@@ -31,7 +31,7 @@ from app.models import Job, JobClick, JobSource, User
 
 
 # =============================================================================
-# FIXTURES
+# FIXTURES & HELPERS
 # =============================================================================
 
 
@@ -40,7 +40,6 @@ def app(mock_db_session):
     """Create a FastAPI app with the jobs router."""
     app = FastAPI()
     app.include_router(router)
-
     app.state.optional_user = None
 
     async def _override_get_db():
@@ -49,15 +48,8 @@ def app(mock_db_session):
     async def _override_get_optional_user():
         return app.state.optional_user
 
-    async def _override_get_cache_service():
-        mock_redis = AsyncMock()
-        mock_redis.get = AsyncMock(return_value=None)
-        mock_redis.set = AsyncMock(return_value=True)
-        return mock_redis
-
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_optional_user] = _override_get_optional_user
-    app.dependency_overrides[get_cache_service] = _override_get_cache_service
 
     yield app
     app.dependency_overrides.clear()
@@ -111,14 +103,28 @@ def mock_authenticated_user():
     return user
 
 
-@pytest.fixture
-def mock_request_context():
-    """Create mock request context with IP, user-agent, and referer."""
-    return {
-        "client_ip": "192.168.1.100",
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "referer": "https://internnexus.com/jobs",
-    }
+async def _post_click(
+    app: FastAPI,
+    job_id: UUID,
+    *,
+    repo_job: Any,
+    user: Any = None,
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+):
+    """POST /jobs/{job_id}/click with JobRepository stubbed."""
+    app.state.optional_user = user
+    mock_repo = AsyncMock()
+    mock_repo.get_by_id = AsyncMock(return_value=repo_job)
+
+    with patch("app.api.jobs.JobRepository", return_value=mock_repo):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                f"/jobs/{job_id}/click",
+                json={} if payload is None else payload,
+                headers=headers,
+            )
 
 
 # =============================================================================
@@ -133,106 +139,53 @@ class TestClickTrackingSuccess:
     async def test_click_tracking_authenticated_user_success(
         self, app, mock_db_session, mock_active_job, mock_authenticated_user
     ):
-        """Test successful click tracking for authenticated user creates JobClick with user_id."""
-        # Arrange
-        job_id = mock_active_job.id
-        user_id = mock_authenticated_user.id
-        app.state.optional_user = mock_authenticated_user
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            user=mock_authenticated_user,
+            headers={
+                "X-Forwarded-For": "192.168.1.100",
+                "User-Agent": "TestAgent/1.0",
+                "Referer": "https://test.com",
+            },
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=mock_authenticated_user),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository to return active job
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={
-                        "X-Forwarded-For": "192.168.1.100",
-                        "User-Agent": "TestAgent/1.0",
-                        "Referer": "https://test.com",
-                    },
-                )
-
-        # Assert
         assert response.status_code == 200
         data = response.json()
-        assert data["job_id"] == str(job_id)
-        assert "apply_url" in data
+        assert data["job_id"] == str(mock_active_job.id)
         assert "utm_source=internnexus" in data["apply_url"]
 
-        # Verify JobClick was created with user_id
         mock_db_session.add.assert_called_once()
         added_click = mock_db_session.add.call_args[0][0]
         assert isinstance(added_click, JobClick)
-        assert added_click.job_id == job_id
-        assert added_click.user_id == user_id
-        mock_db_session.commit.assert_called_once()
+        assert added_click.job_id == mock_active_job.id
+        assert added_click.user_id == mock_authenticated_user.id
+        mock_db_session.commit.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_click_tracking_anonymous_user_success(self, app, mock_db_session, mock_active_job):
-        """Test successful click tracking for anonymous user creates JobClick with null user_id."""
-        # Arrange
-        job_id = mock_active_job.id
+    async def test_click_tracking_anonymous_user_success(
+        self, app, mock_db_session, mock_active_job
+    ):
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={
+                "X-Forwarded-For": "192.168.1.100",
+                "User-Agent": "TestAgent/1.0",
+            },
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository to return active job
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={
-                        "X-Forwarded-For": "192.168.1.100",
-                        "User-Agent": "TestAgent/1.0",
-                    },
-                )
-
-        # Assert
         assert response.status_code == 200
-        data = response.json()
-        assert data["job_id"] == str(job_id)
+        assert response.json()["job_id"] == str(mock_active_job.id)
 
-        # Verify JobClick was created with null user_id
         mock_db_session.add.assert_called_once()
         added_click = mock_db_session.add.call_args[0][0]
         assert isinstance(added_click, JobClick)
-        assert added_click.job_id == job_id
+        assert added_click.job_id == mock_active_job.id
         assert added_click.user_id is None
-        mock_db_session.commit.assert_called_once()
+        mock_db_session.commit.assert_awaited_once()
 
 
 # =============================================================================
@@ -245,83 +198,23 @@ class TestClickTrackingErrors:
 
     @pytest.mark.asyncio
     async def test_click_tracking_nonexistent_job_returns_404(self, app, mock_db_session):
-        """Test click tracking for non-existent job returns 404."""
-        # Arrange
-        nonexistent_job_id = uuid4()
+        response = await _post_click(app, uuid4(), repo_job=None)
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository to return None (job not found)
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=None)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{nonexistent_job_id}/click",
-                    json={},
-                )
-
-        # Assert
         assert response.status_code == 404
         assert response.json()["detail"] == "Job not found"
-
-        # Verify no JobClick was created
         mock_db_session.add.assert_not_called()
-        mock_db_session.commit.assert_not_called()
+        mock_db_session.commit.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_click_tracking_inactive_job_returns_404(self, app, mock_db_session, mock_inactive_job):
-        """Test click tracking for inactive job returns 404."""
-        # Arrange
-        inactive_job_id = mock_inactive_job.id
+    async def test_click_tracking_inactive_job_returns_404(
+        self, app, mock_db_session, mock_inactive_job
+    ):
+        response = await _post_click(app, mock_inactive_job.id, repo_job=mock_inactive_job)
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository to return inactive job
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_inactive_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{inactive_job_id}/click",
-                    json={},
-                )
-
-        # Assert
         assert response.status_code == 404
         assert response.json()["detail"] == "Job not found"
-
-        # Verify no JobClick was created
         mock_db_session.add.assert_not_called()
-        mock_db_session.commit.assert_not_called()
+        mock_db_session.commit.assert_not_awaited()
 
 
 # =============================================================================
@@ -333,93 +226,38 @@ class TestUTMParameters:
     """Tests for UTM parameter handling."""
 
     @pytest.mark.asyncio
-    async def test_utm_params_added_to_returned_url(self, app, mock_db_session, mock_active_job):
-        """Test that UTM params are added to the returned URL."""
-        # Arrange
-        job_id = mock_active_job.id
+    async def test_unset_utm_params_omitted_and_existing_query_preserved(
+        self, app, mock_active_job
+    ):
+        response = await _post_click(app, mock_active_job.id, repo_job=mock_active_job)
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                )
-
-        # Assert
         assert response.status_code == 200
-        data = response.json()
-        apply_url = data["apply_url"]
-
-        # Verify UTM source is always present
+        apply_url = response.json()["apply_url"]
+        assert "job=123" in apply_url
         assert "utm_source=internnexus" in apply_url
+        assert "utm_medium=" not in apply_url
+        assert "utm_campaign=" not in apply_url
 
     @pytest.mark.asyncio
-    async def test_custom_utm_params_from_request_body_included(self, app, mock_db_session, mock_active_job):
-        """Test that custom UTM params from request body are included in URL and JobClick."""
-        # Arrange
-        job_id = mock_active_job.id
+    async def test_custom_utm_params_from_request_body_included(
+        self, app, mock_db_session, mock_active_job
+    ):
         custom_medium = "email"
         custom_campaign = "summer_2024_newsletter"
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            payload={"utm_medium": custom_medium, "utm_campaign": custom_campaign},
+        )
 
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={
-                        "utm_medium": custom_medium,
-                        "utm_campaign": custom_campaign,
-                    },
-                )
-
-        # Assert
         assert response.status_code == 200
-        data = response.json()
-        apply_url = data["apply_url"]
-
-        # Verify all UTM params are in URL
+        apply_url = response.json()["apply_url"]
         assert "utm_source=internnexus" in apply_url
         assert f"utm_medium={custom_medium}" in apply_url
         assert f"utm_campaign={custom_campaign}" in apply_url
 
-        # Verify UTM params are stored in JobClick
         added_click = mock_db_session.add.call_args[0][0]
         assert added_click.utm_source == "internnexus"
         assert added_click.utm_medium == custom_medium
@@ -436,104 +274,49 @@ class TestIPHashing:
 
     @pytest.mark.asyncio
     async def test_ip_is_hashed_not_stored_plain_text(
-        self, app, mock_db_session, mock_active_job, mock_request_context
+        self, app, mock_db_session, mock_active_job
     ):
-        """Test that IP is hashed and not stored in plain text."""
-        # Arrange
-        job_id = mock_active_job.id
-        # Endpoint currently hashes request.client.host from ASGI test transport.
         client_ip = "127.0.0.1"
         expected_hash = _hash_client_ip(client_ip)
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"X-Forwarded-For": client_ip},
+        )
 
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"X-Forwarded-For": client_ip},
-                )
-
-        # Assert
         assert response.status_code == 200
-
-        # Verify IP hash is stored, not plain IP
         added_click = mock_db_session.add.call_args[0][0]
         assert added_click.ip_hash == expected_hash
         assert added_click.ip_hash != client_ip
-        assert len(added_click.ip_hash) == 16  # First 16 chars of SHA256
+        assert len(added_click.ip_hash) == 16
 
     @pytest.mark.asyncio
-    async def test_ip_hash_is_consistent_for_same_ip(self, app, mock_db_session, mock_active_job):
-        """Test that same IP produces same hash (for analytics)."""
-        # Arrange
-        job_id = mock_active_job.id
+    async def test_ip_hash_is_consistent_for_same_ip(
+        self, app, mock_db_session, mock_active_job
+    ):
         client_ip = "127.0.0.1"
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
+        first = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"X-Forwarded-For": client_ip},
+        )
+        second = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"X-Forwarded-For": client_ip},
+        )
 
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act - make two requests with same IP
-                await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"X-Forwarded-For": client_ip},
-                )
-
-        # Calculate expected hash
-        expected_hash = _hash_client_ip(client_ip)
-
-        # Assert hash is consistent
-        added_click = mock_db_session.add.call_args[0][0]
-        assert added_click.ip_hash == expected_hash
-
-    @pytest.mark.asyncio
-    async def test_different_ips_produce_different_hashes(self, app, mock_db_session, mock_active_job):
-        """Test that different IPs produce different hashes."""
-        # Arrange
-        ip1 = "192.168.1.1"
-        ip2 = "192.168.1.2"
-
-        hash1 = _hash_client_ip(ip1)
-        hash2 = _hash_client_ip(ip2)
-
-        # Assert hashes are different
-        assert hash1 != hash2
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert mock_db_session.add.call_count == 2
+        click1 = mock_db_session.add.call_args_list[0][0][0]
+        click2 = mock_db_session.add.call_args_list[1][0][0]
+        assert click1.ip_hash == click2.ip_hash == _hash_client_ip(client_ip)
 
 
 # =============================================================================
@@ -546,117 +329,42 @@ class TestRequestMetadata:
 
     @pytest.mark.asyncio
     async def test_user_agent_captured(self, app, mock_db_session, mock_active_job):
-        """Test that user-agent header is captured in JobClick."""
-        # Arrange
-        job_id = mock_active_job.id
         user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"User-Agent": user_agent},
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"User-Agent": user_agent},
-                )
-
-        # Assert
         assert response.status_code == 200
         added_click = mock_db_session.add.call_args[0][0]
         assert added_click.user_agent == user_agent
 
     @pytest.mark.asyncio
     async def test_referer_captured(self, app, mock_db_session, mock_active_job):
-        """Test that referer header is captured in JobClick."""
-        # Arrange
-        job_id = mock_active_job.id
         referer = "https://internnexus.com/jobs?search=engineer"
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"Referer": referer},
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"Referer": referer},
-                )
-
-        # Assert
         assert response.status_code == 200
         added_click = mock_db_session.add.call_args[0][0]
         assert added_click.referer == referer
 
     @pytest.mark.asyncio
     async def test_long_user_agent_truncated(self, app, mock_db_session, mock_active_job):
-        """Test that user-agent longer than 500 chars is truncated."""
-        # Arrange
-        job_id = mock_active_job.id
-        long_user_agent = "A" * 600  # 600 chars, should be truncated to 500
+        long_user_agent = "A" * 600
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"User-Agent": long_user_agent},
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"User-Agent": long_user_agent},
-                )
-
-        # Assert
         assert response.status_code == 200
         added_click = mock_db_session.add.call_args[0][0]
         assert len(added_click.user_agent) == 500
@@ -664,86 +372,39 @@ class TestRequestMetadata:
 
     @pytest.mark.asyncio
     async def test_long_referer_truncated(self, app, mock_db_session, mock_active_job):
-        """Test that referer longer than 500 chars is truncated."""
-        # Arrange
-        job_id = mock_active_job.id
         long_referer = "https://example.com/" + "a" * 600
+        response = await _post_click(
+            app,
+            mock_active_job.id,
+            repo_job=mock_active_job,
+            headers={"Referer": long_referer},
+        )
 
-        with (
-            patch("app.api.jobs.get_db", return_value=mock_db_session),
-            patch("app.api.jobs.get_optional_user", return_value=None),
-            patch("app.api.jobs.JobRepository") as mock_repo_class,
-            patch("app.api.jobs.get_cache_service") as mock_redis,
-        ):
-            # Mock repository
-            mock_repo = AsyncMock()
-            mock_repo.get_by_id = AsyncMock(return_value=mock_active_job)
-            mock_repo_class.return_value = mock_repo
-
-            # Mock rate limiter
-            mock_redis_instance = AsyncMock()
-            mock_redis_instance.get = AsyncMock(return_value=None)
-            mock_redis_instance.set = AsyncMock()
-            mock_redis.return_value = mock_redis_instance
-
-            # Create test client
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # Act
-                response = await client.post(
-                    f"/jobs/{job_id}/click",
-                    json={},
-                    headers={"Referer": long_referer},
-                )
-
-        # Assert
         assert response.status_code == 200
         added_click = mock_db_session.add.call_args[0][0]
         assert len(added_click.referer) == 500
 
 
 # =============================================================================
-# UNIT TESTS - ClickRequest Model
+# UNIT TESTS - ClickRequest Validation
 # =============================================================================
 
 
-class TestClickRequestModel:
-    """Tests for ClickRequest Pydantic model."""
+class TestClickRequestValidation:
+    """Boundary validation tests for ClickRequest."""
 
-    def test_click_request_with_all_fields(self):
-        """Test ClickRequest with all UTM fields."""
-        request = ClickRequest(
-            utm_medium="email",
-            utm_campaign="newsletter",
-        )
-        assert request.utm_medium == "email"
-        assert request.utm_campaign == "newsletter"
+    def test_accepts_max_length_utm_fields(self) -> None:
+        req = ClickRequest(utm_medium="m" * 50, utm_campaign="c" * 100)
+        assert req.utm_medium == "m" * 50
+        assert req.utm_campaign == "c" * 100
 
-    def test_click_request_with_no_fields(self):
-        """Test ClickRequest with no fields (all optional)."""
-        request = ClickRequest()
-        assert request.utm_medium is None
-        assert request.utm_campaign is None
+    def test_rejects_oversized_utm_medium(self) -> None:
+        with pytest.raises(ValidationError):
+            ClickRequest(utm_medium="m" * 51)
 
-    def test_click_request_with_partial_fields(self):
-        """Test ClickRequest with only some fields."""
-        request = ClickRequest(utm_medium="social")
-        assert request.utm_medium == "social"
-        assert request.utm_campaign is None
-
-
-class TestClickResponseModel:
-    """Tests for ClickResponse Pydantic model."""
-
-    def test_click_response_model(self):
-        """Test ClickResponse model creation."""
-        job_id = uuid4()
-        response = ClickResponse(
-            apply_url="https://example.com/apply?utm_source=internnexus",
-            job_id=str(job_id),
-        )
-        assert response.apply_url == "https://example.com/apply?utm_source=internnexus"
-        assert response.job_id == str(job_id)
+    def test_rejects_oversized_utm_campaign(self) -> None:
+        with pytest.raises(ValidationError):
+            ClickRequest(utm_campaign="c" * 101)
 
 
 @pytest.mark.asyncio
@@ -755,7 +416,6 @@ async def test_admin_click_analytics_group_by_utc_timezone() -> None:
 
     from fastapi import Request
     from sqlalchemy.dialects import postgresql
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.api.admin import clicks as admin_clicks
     from app.models import Admin

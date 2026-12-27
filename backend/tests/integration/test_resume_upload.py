@@ -18,7 +18,7 @@ from app.main import app
 from app.models import User, UserResume
 from app.services.users import resume as resume_service
 from app.services.users.user import UserService
-from tests.auth_helpers import oauth_sign_in
+from tests.auth_helpers import sign_in_user
 
 pytestmark = pytest.mark.integration
 
@@ -29,9 +29,8 @@ def resume_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _sign_in(client) -> tuple[dict[str, str], UUID]:
-    response = await oauth_sign_in(client, f"upload_{uuid4().hex[:8]}@example.com")
-    assert response.status_code == 200, response.text
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}, UUID(response.json()["user"]["id"])
+    signed = await sign_in_user(client, email_prefix="upload")
+    return signed.headers, signed.user_id
 
 
 def _embedder(vector: list[float]):

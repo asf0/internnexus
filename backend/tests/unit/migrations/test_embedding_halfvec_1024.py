@@ -2,27 +2,18 @@
 
 from __future__ import annotations
 
-import importlib.util
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
-from tests.paths import ALEMBIC_VERSIONS
+from tests.migration_helpers import load_migration
 
 NAME = "0018_embedding_halfvec_1024"
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location(NAME, ALEMBIC_VERSIONS / f"{NAME}.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _setup_fake_op(monkeypatch: pytest.MonkeyPatch, *, fail_on_create_index: bool = False):
-    module = _load()
+    module = load_migration(NAME)
     executed: list[str] = []
 
     def execute(statement: str) -> None:

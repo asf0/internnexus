@@ -24,10 +24,9 @@ def _job(
     title: str,
     company: str,
     category: str | None,
-    posted_days_ago: int,
+    posted_at: datetime,
     is_active: bool = True,
 ) -> Job:
-    now = datetime.now(timezone.utc)
     return Job(
         id=uuid4(),
         fingerprint=f"related-{uuid4()}",
@@ -38,7 +37,7 @@ def _job(
         apply_url="https://example.com/apply",
         description_text="Related test job",
         job_category=category,
-        posted_at=now - timedelta(days=posted_days_ago),
+        posted_at=posted_at,
         is_active=is_active,
     )
 
@@ -47,30 +46,43 @@ def _job(
 class TestRelatedCandidates:
     @pytest.fixture
     async def seeded(self, db_session: AsyncSession):
+        now = datetime.now(timezone.utc)
+        tied_company_time = now - timedelta(days=3)
         source = _job(
             title="Source",
             company="Acme",
             category="engineering",
-            posted_days_ago=0,
+            posted_at=now,
         )
+        # Same-category rows are intentionally newer than same-company rows so
+        # ordering strictly by recency would fail the priority assertion.
+        # Two same-company rows share an exact posted_at to verify deterministic
+        # Job.id tie-breaking, and one also matches category to verify dedup.
+        tied_a = _job(title="Acme Tied A", company="Acme", category=None, posted_at=tied_company_time)
+        tied_b = _job(
+            title="Acme Tied B",
+            company="Acme",
+            category="engineering",
+            posted_at=tied_company_time,
+        )
+        tied_ordered = sorted([tied_a, tied_b], key=lambda job: job.id)
         same_company = [
-            _job(title="Acme Newest", company="Acme", category=None, posted_days_ago=1),
-            _job(title="Acme Middle", company="Acme", category="engineering", posted_days_ago=2),
-            _job(title="Acme Oldest", company="Acme", category=None, posted_days_ago=3),
+            *tied_ordered,
+            _job(title="Acme Oldest", company="Acme", category=None, posted_at=now - timedelta(days=5)),
         ]
         same_category = [
-            _job(title="Other Category Newer", company="Other", category="engineering", posted_days_ago=4),
-            _job(title="Other Category Older", company="Another", category="engineering", posted_days_ago=5),
+            _job(title="Other Category Newer", company="Other", category="engineering", posted_at=now - timedelta(days=1)),
+            _job(title="Other Category Older", company="Another", category="engineering", posted_at=now - timedelta(days=2)),
         ]
         excluded = [
-            _job(title="Inactive", company="Acme", category="engineering", posted_days_ago=1, is_active=False),
+            _job(title="Inactive", company="Acme", category="engineering", posted_at=now - timedelta(days=1), is_active=False),
             _job(
                 title="Stale",
                 company="Acme",
                 category="engineering",
-                posted_days_ago=DEFAULT_JOB_POSTED_WITHIN_DAYS + 1,
+                posted_at=now - timedelta(days=DEFAULT_JOB_POSTED_WITHIN_DAYS + 1),
             ),
-            _job(title="Unrelated", company="Nope", category="sales", posted_days_ago=1),
+            _job(title="Unrelated", company="Nope", category="sales", posted_at=now - timedelta(days=1)),
         ]
 
         for job in [source, *same_company, *same_category, *excluded]:
@@ -88,6 +100,11 @@ class TestRelatedCandidates:
     async def test_company_matches_outrank_category_matches(
         self, db_session: AsyncSession, seeded
     ) -> None:
+        """Exact ordered equality simultaneously checks company-first priority
+        (even when category rows are newer), Job.id tie-breaking, deduplication
+        of jobs matching both company and category, and exclusion of source,
+        inactive, stale, and unrelated rows.
+        """
         repo = JobRepository(db_session)
         rows = await repo.get_related_candidates(
             job_id=seeded["source"].id,
@@ -100,39 +117,6 @@ class TestRelatedCandidates:
             *seeded["same_company_ids"],
             *seeded["same_category_ids"],
         ]
-
-    async def test_source_inactive_stale_and_unrelated_are_excluded(
-        self, db_session: AsyncSession, seeded
-    ) -> None:
-        repo = JobRepository(db_session)
-        rows = await repo.get_related_candidates(
-            job_id=seeded["source"].id,
-            company="Acme",
-            category="engineering",
-            limit=10,
-        )
-
-        ids = {job.id for job in rows}
-        assert seeded["source"].id not in ids
-        assert ids.isdisjoint(seeded["excluded_ids"])
-
-    async def test_company_rows_are_returned_once_and_first(
-        self, db_session: AsyncSession, seeded
-    ) -> None:
-        """A job matching both filters must not appear twice."""
-        repo = JobRepository(db_session)
-        rows = await repo.get_related_candidates(
-            job_id=seeded["source"].id,
-            company="Acme",
-            category="engineering",
-            limit=10,
-        )
-
-        ids = [job.id for job in rows]
-        assert len(ids) == len(set(ids))
-        # "Acme Middle" matches both company and category; it must be in the
-        # company block, not repeated from the category query.
-        assert ids.index(seeded["same_company_ids"][1]) < len(seeded["same_company_ids"])
 
     async def test_limit_shorter_than_company_count_returns_only_company(
         self, db_session: AsyncSession, seeded

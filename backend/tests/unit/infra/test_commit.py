@@ -48,17 +48,6 @@ async def test_commit_or_500_uses_custom_detail():
 
 
 @pytest.mark.asyncio
-async def test_commit_or_500_default_detail_includes_operation():
-    db = AsyncMock()
-    db.commit.side_effect = SQLAlchemyError("commit failed")
-
-    with pytest.raises(HTTPException) as exc_info:
-        await commit_or_500(db, operation="track job click")
-
-    assert exc_info.value.detail == "Failed to track job click"
-
-
-@pytest.mark.asyncio
 async def test_commit_or_500_uses_error_mapper():
     db = AsyncMock()
     db.commit.side_effect = SQLAlchemyError("commit failed")

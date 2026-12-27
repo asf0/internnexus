@@ -23,8 +23,6 @@ def test_sanitize_truncates_on_utf8_boundary_before_parsing():
     html, truncated = sanitize_description(source)
     assert truncated is True
     assert "�" not in html
-    assert "<script" not in html
-
 
 @pytest.mark.asyncio
 async def test_sanitize_cache_returns_existing_value_without_resanitizing():

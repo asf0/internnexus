@@ -6,35 +6,22 @@ here never reaches the connection the middleware reads from.
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
-
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Admin, AdminAuditLog, AdminRole
+from app.models import AdminAuditLog, AdminRole
 from app.services.maintenance import invalidate_cache
-from tests.auth_helpers import oauth_sign_in
-
-
-async def _register(client, db_session: AsyncSession, *, admin: bool) -> tuple[str, UUID]:
-    response = await oauth_sign_in(
-        client, f"maint_{uuid4().hex[:8]}@example.com", name="Maint User"
-    )
-    assert response.status_code == 200, response.text
-    user_id = UUID(response.json()["user"]["id"])
-    if admin:
-        db_session.add(Admin(id=uuid4(), user_id=user_id, role=AdminRole.admin))
-        await db_session.commit()
-    return response.json()["access_token"], user_id
+from tests.auth_helpers import sign_in_user
 
 
 @pytest.mark.integration
 class TestAdminMaintenance:
     @pytest.mark.asyncio
     async def test_admin_toggles_maintenance_and_it_is_audited(self, client, db_session):
-        token, user_id = await _register(client, db_session, admin=True)
-        headers = {"Authorization": f"Bearer {token}"}
+        admin = await sign_in_user(
+            client, db_session, role=AdminRole.admin, email_prefix="maint", name="Maint User"
+        )
+        headers = admin.headers
         try:
             enable = await client.put(
                 "/admin/maintenance",
@@ -57,7 +44,7 @@ class TestAdminMaintenance:
             actions = (
                 await db_session.scalars(
                     select(AdminAuditLog.action)
-                    .where(AdminAuditLog.actor_user_id == user_id)
+                    .where(AdminAuditLog.actor_user_id == admin.user_id)
                     .order_by(AdminAuditLog.created_at)
                 )
             ).all()
@@ -67,10 +54,10 @@ class TestAdminMaintenance:
 
     @pytest.mark.asyncio
     async def test_non_admin_cannot_toggle(self, client, db_session):
-        token, _ = await _register(client, db_session, admin=False)
+        user = await sign_in_user(client, email_prefix="maint", name="Maint User")
         response = await client.put(
             "/admin/maintenance",
             json={"enabled": True},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=user.headers,
         )
         assert response.status_code == 403
