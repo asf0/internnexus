@@ -45,10 +45,6 @@ REPO_ROOT = PACKAGE_ROOT.parent
 #: Read-only lookup data bundled into the wheel.
 PACKAGE_DATA_DIR = PACKAGE_ROOT / "data"
 
-#: Writable scratch output (cleanup test-mode CSV exports). Lives inside the
-#: image in deployments, so nothing that must persist belongs here.
-OUTPUT_DIR = PACKAGE_ROOT / "output"
-
 #: Pipeline YAML configuration.
 CONFIG_PATH = PACKAGE_ROOT / "pipeline.yaml"
 
@@ -77,6 +73,11 @@ def runtime_data_dir() -> Path:
     and ``/app/data`` is created for this purpose.
     """
     return Path(os.getenv("DATA_DIR", "data"))
+
+
+#: Writable scratch output (cleanup test-mode CSV exports), placed under
+#: ``runtime_data_dir()`` so it stays writable when installed as a wheel.
+OUTPUT_DIR = runtime_data_dir() / "output"
 
 
 def local_classifier_model_path() -> Path:

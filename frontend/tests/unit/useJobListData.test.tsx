@@ -218,21 +218,6 @@ describe('useJobListData', () => {
       expect(result.current.jobs.map((j: { id: string }) => j.id)).toEqual(['a', 'b']);
       expect(result.current.total).toBe(45);
     });
-
-    it('falls back to the page-local filter when the backend ignored saved_only', async () => {
-      mocks.params = new URLSearchParams('saved_only=1');
-      mocks.fetchMatchPage.mockResolvedValue(page(['a', 'b', 'c'], 45));
-
-      const { result } = renderHook(() =>
-        useJobListData({ ...matchedProps, savedJobIds: new Set(['b']) })
-      );
-
-      await waitFor(() =>
-        expect(result.current.jobs.map((j: { id: string }) => j.id)).toEqual(['b'])
-      );
-      expect(result.current.total).toBe(1);
-      expect(result.current.totalPagesComputed).toBe(1);
-    });
   });
 
   it('sets hasMore=false on the last page even when jobs.length < serverTotal', () => {

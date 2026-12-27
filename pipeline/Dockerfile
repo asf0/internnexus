@@ -29,10 +29,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=builder --chown=appuser:appuser /app/pipeline /app/pipeline
 
-ENV PATH=/opt/venv/bin:$PATH \
-    PYTHONPATH=/app
+ENV PATH=/opt/venv/bin:$PATH
 USER appuser
 CMD ["internnexus-pipeline", "-c"]
 

@@ -213,8 +213,6 @@ services:
             REDIS_URL: ${REDIS_URL:-}
             FRONTEND_INTERNAL_URL: ${FRONTEND_INTERNAL_URL:-http://frontend:3000}
             JOB_CACHE_REVALIDATION_SECRET: ${JOB_CACHE_REVALIDATION_SECRET}
-            BENCHMARK_COUNTERS_ENABLED: ${BENCHMARK_COUNTERS_ENABLED:-false}
-            BENCHMARK_COUNTERS_SECRET: ${BENCHMARK_COUNTERS_SECRET}
         depends_on:
             migrate:
                 condition: service_completed_successfully
@@ -308,8 +306,6 @@ services:
             GREENHOUSE_API_URL: ${GREENHOUSE_API_URL}
             LEVER_API_URL: ${LEVER_API_URL}
             ASHBY_API_URL: ${ASHBY_API_URL}
-            SIMPLIFY_JOBS_INTERN_URL: ${SIMPLIFY_JOBS_INTERN_URL}
-            SIMPLIFY_JOBS_NEW_GRAD_URL: ${SIMPLIFY_JOBS_NEW_GRAD_URL}
             DATA_DIR: /app/data
             DISCOVERY_OUTPUT_DIR: /app/data/discovery
             DB_POOL_SIZE: ${PIPELINE_DB_POOL_SIZE:-5}

@@ -126,12 +126,7 @@ async def check_job_apis() -> HealthCheckResult:
         "workable": (f"{settings.workable_api_url}/example", None, {200, 404}),
         "rippling": (f"{settings.rippling_api_url}/example/jobs", None, {200, 404}),
         "smartrecruiters": (f"{settings.smartrecruiters_api_url}/example/postings", {"limit": "1"}, {200, 404}),
-        "simplify_intern": (settings.simplify_jobs_intern_url, None, {200}),
-        "simplify_new_grad": (settings.simplify_jobs_new_grad_url, None, {200}),
     }
-
-    # An unset URL (the optional Simplify lists) has nothing to check.
-    endpoints = {name: endpoint for name, endpoint in endpoints.items() if endpoint[0]}
 
     async def _probe(
         client: httpx.AsyncClient,

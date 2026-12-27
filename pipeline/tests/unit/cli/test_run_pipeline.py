@@ -334,8 +334,6 @@ async def test_health_checks_probe_embedding_and_all_configured_sources(monkeypa
         rippling_api_url="http://rippling",
         smartrecruiters_api_url="http://smartrecruiters",
         ashby_api_url="http://ashby",
-        simplify_jobs_intern_url="http://simplify/intern",
-        simplify_jobs_new_grad_url="http://simplify/new-grad",
     )
     config = SimpleNamespace(
         health_check=SimpleNamespace(timeout=1),
@@ -360,8 +358,6 @@ async def test_health_checks_probe_embedding_and_all_configured_sources(monkeypa
         "workable",
         "rippling",
         "smartrecruiters",
-        "simplify_intern",
-        "simplify_new_grad",
     }
 
 

@@ -7,7 +7,6 @@ import hashlib
 import nh3
 
 from app.infra.cache.cache_service import CacheService
-from app.infra.benchmark_counters import record
 
 MAX_DESCRIPTION_BYTES = 256 * 1024
 _TAGS = {"p", "ul", "ol", "li", "strong", "em", "b", "i", "br", "h2", "h3", "h4", "h5", "h6", "a", "blockquote", "code", "pre"}
@@ -42,9 +41,7 @@ async def sanitize_description_cached(value: str, cache: CacheService) -> tuple[
     key = f"jobsan:v1:{digest}"
     cached = await cache.get(key)
     if isinstance(cached, dict) and isinstance(cached.get("html"), str):
-        record("job_detail_sanitizer_cache_hits")
         return cached["html"], bool(cached.get("truncated", False))
-    record("job_detail_sanitizer_executions")
     html, was_truncated = sanitize_description(value)
     await cache.set(key, {"html": html, "truncated": was_truncated}, ttl=86400)
     return html, was_truncated

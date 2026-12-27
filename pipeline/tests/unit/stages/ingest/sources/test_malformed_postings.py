@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pipeline.stages.ingest.sources.ashby import AshbyClient
 from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
 from pipeline.stages.ingest.sources.lever import LeverClient
@@ -23,12 +21,11 @@ def test_lever_skips_null_fields_and_empty_apply_url() -> None:
             {"text": "Null categories", "categories": None, "applyUrl": "https://x/2", "description": DESC},
             {"text": "No apply url", "categories": {}, "applyUrl": "", "description": DESC},
             {"text": None, "applyUrl": "https://x/3", "description": None},
+            {"text": "   ", "applyUrl": "https://x/5", "description": DESC},
             {"text": "Good", "categories": {"location": "Remote"}, "applyUrl": "https://x/4", "description": DESC},
         ],
     )
-    titles = {j.title for j in jobs}
-    assert {"Null location", "Null categories", "Good"} <= titles
-    assert "No apply url" not in titles
+    assert [j.title for j in jobs] == ["Null location", "Null categories", "Good"]
 
 
 def test_greenhouse_skips_only_bad_posting() -> None:
@@ -36,6 +33,7 @@ def test_greenhouse_skips_only_bad_posting() -> None:
         "acme",
         [
             {"title": None, "absolute_url": None, "content": None},
+            {"title": "   ", "absolute_url": "https://x/2", "content": DESC},
             {"title": "Good", "absolute_url": "https://x/1", "content": DESC, "location": None},
             {"title": "No url", "absolute_url": "", "content": DESC},
         ],
@@ -48,6 +46,7 @@ def test_ashby_skips_only_bad_posting() -> None:
         "acme",
         [
             {"title": None, "applyUrl": "https://x/0"},
+            {"title": "   ", "applyUrl": "https://x/2", "descriptionPlain": DESC},
             {"title": "No url", "applyUrl": None, "jobUrl": None, "descriptionPlain": DESC},
             {"title": "Good", "applyUrl": "https://x/1", "descriptionPlain": DESC, "location": None, "employmentType": None},
         ],

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import hmac
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -28,7 +27,6 @@ from app.services.jobs.related import RelatedJobsService
 from app.auth.dependencies import get_optional_user, security
 from app.infra.cache.cache_service import CacheService, get_cache_service, get_search_cache_store
 from app.infra.cache.single_flight import get_or_compute
-from app.infra.config import get_settings
 from app.infra.ip_pseudonym import pseudonymize_ip
 from app.infra.db import SessionFactory, get_db, get_session_factory
 from app.models import JobClick, User
@@ -39,7 +37,6 @@ from app.services.jobs.sanitize import sanitize_description_cached
 from app.services.users.user_job import UserJobService
 from app.infra.url import add_utm_params
 from app.infra.commit import commit_or_500
-from app.infra.benchmark_counters import record, snapshot
 
 router = APIRouter()
 _JOB_NOT_FOUND = "Job not found"
@@ -287,17 +284,13 @@ async def get_job(
     cache: Annotated[CacheService, Depends(_get_cache_service_dependency)],
 ) -> JobResponse:
     """Get a single job by ID (cached 5 min)."""
-    record("job_detail_requests")
     # Try cache first
     cache_key = job_detail_cache_key(job_id)
     cached = await cache.get(cache_key)
     if cached is not None:
-        record("job_detail_response_cache_hits")
         return JobResponse(**cached)
 
     # Cache miss - fetch from DB
-    record("job_detail_response_cache_misses")
-    record("job_detail_db_reads")
     repo = JobRepository(db)
     job = await repo.get_detail_by_id(job_id)
 
@@ -348,25 +341,6 @@ async def get_related_jobs(
         company=job.company,
         category=enum_to_str(job.job_category),
     )
-
-
-@router.get("/internal/bench/job-detail-counters", include_in_schema=False)
-async def get_job_detail_benchmark_counters(request: Request) -> dict[str, int]:
-    """Return opt-in benchmark counters from localhost with bearer auth only."""
-    settings = get_settings()
-    client_host = request.client.host if request.client else ""
-    authorized = hmac.compare_digest(
-        request.headers.get("authorization", ""),
-        f"Bearer {settings.benchmark_counters_secret}",
-    )
-    if (
-        not settings.benchmark_counters_enabled
-        or not settings.benchmark_counters_secret
-        or client_host not in {"127.0.0.1", "::1"}
-        or not authorized
-    ):
-        raise HTTPException(status_code=404, detail="Not found")
-    return snapshot()
 
 
 @router.post("/jobs/{job_id}/click", responses={404: {"description": "Not found"}})

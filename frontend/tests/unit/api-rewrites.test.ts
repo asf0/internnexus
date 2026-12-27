@@ -52,7 +52,7 @@ describe('buildApiRewrites', () => {
   it.each([
     '/api/admin/users',
     '/api/admin/maintenance',
-    '/api/internal/bench/job-detail-counters',
+    '/api/internal/revalidate-job',
     '/api/docs',
     '/api/openapi.json',
     '/api/redoc',
