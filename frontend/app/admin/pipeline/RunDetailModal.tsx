@@ -1,21 +1,13 @@
 'use client';
 
+import type { PipelineRun } from '@/app/actions/admin';
 import { Modal } from '@/components/modals';
 import { AdminTag, AdminTime } from '@/components/admin/ui';
 import { formatDuration, getStatusColor } from '@/lib/admin-utils';
 import { parseRunResults, stepLabel } from '@/lib/pipeline-results';
 import { StepTrack } from './StepTrack';
 
-export interface PipelineRunDetail {
-  readonly id: string;
-  readonly status: string;
-  readonly step_completed: string | null;
-  readonly error_message: string | null;
-  readonly error_step: string | null;
-  readonly started_at: string;
-  readonly completed_at: string | null;
-  readonly results: string | null;
-}
+export type PipelineRunDetail = PipelineRun;
 
 interface RunDetailModalProps {
   readonly run: PipelineRunDetail | null;

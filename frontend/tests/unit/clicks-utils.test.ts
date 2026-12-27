@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { addUtmParams } from '@/app/admin/clicks/utils';
+import { toSafeUtmUrl } from '@/lib/apply-window';
 
-describe('addUtmParams', () => {
+describe('toSafeUtmUrl', () => {
   it('adds utm_source to http(s) URLs', () => {
-    expect(addUtmParams('https://example.com/apply')).toBe(
+    expect(toSafeUtmUrl('https://example.com/apply')).toBe(
       'https://example.com/apply?utm_source=internnexus'
     );
   });
 
   it('returns null for non-http(s) or malformed URLs', () => {
-    expect(addUtmParams('javascript:alert(1)')).toBeNull();
-    expect(addUtmParams('data:text/html,hi')).toBeNull();
-    expect(addUtmParams('not a url')).toBeNull();
+    expect(toSafeUtmUrl('javascript:alert(1)')).toBeNull();
+    expect(toSafeUtmUrl('data:text/html,hi')).toBeNull();
+    expect(toSafeUtmUrl('not a url')).toBeNull();
+    expect(toSafeUtmUrl(null)).toBeNull();
   });
 });

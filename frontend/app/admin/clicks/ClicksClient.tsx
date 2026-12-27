@@ -3,30 +3,30 @@
 import { useState } from 'react';
 import { DailyBarChart } from '@/components/admin/charts/DailyBarChart';
 import DayDetailModal from '@/components/admin/DayDetailModal';
-import { Alert, LoadingSpinner, PageHeader } from '@/components/ui';
+import { PageHeader } from '@/components/ui';
 import { AdminCard, AdminTable } from '@/components/admin/ui';
-import { useClicksByUser } from './useClicksByUser';
 import { ClickStatsCards } from './ClickStatsCards';
 import {
-  createTopJobsColumns,
-  createTrafficColumns,
-  createRecentClicksColumns,
-  createTopUsersColumns,
+  RECENT_CLICKS_COLUMNS,
+  TOP_JOBS_COLUMNS,
+  TOP_USERS_COLUMNS,
+  TRAFFIC_COLUMNS,
 } from './columns';
-import type { ClickStats, ClickByDay, ClicksListResponse } from './types';
+import type { ClickByDay, ClicksByUser, ClicksListResponse, ClickStats } from './types';
 
 interface ClicksClientProps {
   readonly clickStats: ClickStats;
   readonly clicksByDay: Array<ClickByDay> | null;
   readonly recentClicks: ClicksListResponse | null;
+  readonly clicksByUser: Array<ClicksByUser> | null;
 }
 
-export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksClientProps) {
-  const {
-    clicksByUser,
-    loading: clicksByUserLoading,
-    error: clicksByUserError,
-  } = useClicksByUser(20);
+export function ClicksClient({
+  clickStats,
+  clicksByDay,
+  recentClicks,
+  clicksByUser,
+}: ClicksClientProps) {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [isDayModalOpen, setIsDayModalOpen] = useState(false);
 
@@ -39,11 +39,6 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
     setIsDayModalOpen(false);
     setSelectedDate(null);
   };
-
-  const topJobsColumns = createTopJobsColumns();
-  const trafficColumns = createTrafficColumns();
-  const recentClicksColumns = createRecentClicksColumns();
-  const topUsersColumns = createTopUsersColumns();
 
   return (
     <div className="space-y-6">
@@ -95,7 +90,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           <AdminTable
             bordered={false}
             dataSource={clickStats.top_jobs}
-            columns={topJobsColumns}
+            columns={TOP_JOBS_COLUMNS}
             rowKey="job_id"
             pagination={false}
             size="small"
@@ -109,7 +104,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
               <AdminTable
                 bordered={false}
                 dataSource={recentClicks.items}
-                columns={recentClicksColumns}
+                columns={RECENT_CLICKS_COLUMNS}
                 rowKey="id"
                 pagination={false}
                 size="small"
@@ -132,25 +127,20 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
       </div>
 
       <AdminCard title="Top users by clicks" flush>
-        {clicksByUserError && (
-          <Alert type="error" className="m-5">
-            {clicksByUserError}
-          </Alert>
-        )}
-        {clicksByUserLoading ? (
-          <div className="flex justify-center py-8">
-            <LoadingSpinner />
-          </div>
-        ) : (
+        {clicksByUser ? (
           <AdminTable
             bordered={false}
             dataSource={clicksByUser}
-            columns={topUsersColumns}
+            columns={TOP_USERS_COLUMNS}
             rowKey={(record) => record.user_id || 'anonymous'}
             pagination={false}
             size="small"
             emptyText="No user click data available"
           />
+        ) : (
+          <p role="alert" className="text-danger-text px-5 py-4 text-sm">
+            User click data could not be loaded.
+          </p>
         )}
       </AdminCard>
 
@@ -159,7 +149,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           <AdminTable
             bordered={false}
             dataSource={clickStats.top_sources || []}
-            columns={trafficColumns}
+            columns={TRAFFIC_COLUMNS}
             rowKey={(record) => `source-${record.value}`}
             pagination={false}
             size="small"
@@ -169,7 +159,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           <AdminTable
             bordered={false}
             dataSource={clickStats.top_mediums || []}
-            columns={trafficColumns}
+            columns={TRAFFIC_COLUMNS}
             rowKey={(record) => `medium-${record.value}`}
             pagination={false}
             size="small"
@@ -179,7 +169,7 @@ export function ClicksClient({ clickStats, clicksByDay, recentClicks }: ClicksCl
           <AdminTable
             bordered={false}
             dataSource={clickStats.top_campaigns || []}
-            columns={trafficColumns}
+            columns={TRAFFIC_COLUMNS}
             rowKey={(record) => `campaign-${record.value}`}
             pagination={false}
             size="small"

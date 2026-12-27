@@ -1,8 +1,77 @@
-import { Loader2, UserCog, ShieldAlert, Ban, RotateCcw } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { Loader2, UserCog, ShieldAlert, Ban, RotateCcw, type LucideIcon } from 'lucide-react';
 import { Button, Alert, IconContainer, Input } from '@/components/ui';
 import { SingleSelect } from '@/components/ui/SingleSelect';
 import { Modal } from '@/components/modals';
 import { type AdminUser } from '@/app/actions/admin';
+
+interface ConfirmUserActionModalProps {
+  readonly isOpen: boolean;
+  readonly onClose: () => void;
+  readonly onConfirm: () => void;
+  readonly icon: LucideIcon;
+  readonly iconColor: 'red' | 'green';
+  readonly title: string;
+  readonly prompt: ReactNode;
+  readonly noticeType: 'warning' | 'info';
+  readonly notice: string;
+  readonly confirmLabel: string;
+  readonly danger?: boolean;
+  readonly isActionLoading: boolean;
+  readonly actionError: string | null;
+}
+
+function ConfirmUserActionModal({
+  isOpen,
+  onClose,
+  onConfirm,
+  icon,
+  iconColor,
+  title,
+  prompt,
+  noticeType,
+  notice,
+  confirmLabel,
+  danger,
+  isActionLoading,
+  actionError,
+}: ConfirmUserActionModalProps) {
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={
+        <div className="flex items-center gap-3">
+          <IconContainer icon={icon} color={iconColor} />
+          <span>{title}</span>
+        </div>
+      }
+      size="md"
+    >
+      <div className="space-y-4">
+        <p className="text-foreground-muted">{prompt}</p>
+
+        <Alert type={noticeType}>{notice}</Alert>
+
+        {actionError && <Alert type="error">{actionError}</Alert>}
+
+        <div className="flex gap-3 pt-4">
+          <Button variant="secondary" onClick={onClose} className="flex-1">
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            onClick={onConfirm}
+            disabled={isActionLoading}
+            className={`flex-1${danger ? 'bg-red-600 hover:bg-red-700' : ''}`}
+          >
+            {isActionLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
 
 interface UserActionModalsProps {
   readonly user: AdminUser;
@@ -113,122 +182,64 @@ export function UserActionModals({
         </div>
       </Modal>
 
-      <Modal
+      <ConfirmUserActionModal
         isOpen={showRevokeAdminModal}
         onClose={onCloseRevokeModal}
-        title={
-          <div className="flex items-center gap-3">
-            <IconContainer icon={ShieldAlert} color="red" />
-            <span>Revoke Admin Access</span>
-          </div>
-        }
-        size="md"
-      >
-        <div className="space-y-4">
-          <p className="text-foreground-muted">
+        onConfirm={onRevokeAdmin}
+        icon={ShieldAlert}
+        iconColor="red"
+        title="Revoke Admin Access"
+        prompt={
+          <>
             Are you sure you want to revoke admin access from <strong>{user.email}</strong>?
-          </p>
+          </>
+        }
+        noticeType="warning"
+        notice="This action will remove all admin privileges from this user. They will no longer be able to access the admin panel."
+        confirmLabel="Revoke Access"
+        danger
+        isActionLoading={isActionLoading}
+        actionError={actionError}
+      />
 
-          <Alert type="warning">
-            This action will remove all admin privileges from this user. They will no longer be able
-            to access the admin panel.
-          </Alert>
-
-          {actionError && <Alert type="error">{actionError}</Alert>}
-
-          <div className="flex gap-3 pt-4">
-            <Button variant="secondary" onClick={onCloseRevokeModal} className="flex-1">
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={onRevokeAdmin}
-              disabled={isActionLoading}
-              className="flex-1 bg-red-600 hover:bg-red-700"
-            >
-              {isActionLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Revoke Access'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal
+      <ConfirmUserActionModal
         isOpen={showDeactivateModal}
         onClose={onCloseDeactivateModal}
-        title={
-          <div className="flex items-center gap-3">
-            <IconContainer icon={Ban} color="red" />
-            <span>Deactivate User</span>
-          </div>
-        }
-        size="md"
-      >
-        <div className="space-y-4">
-          <p className="text-foreground-muted">
+        onConfirm={onDeactivate}
+        icon={Ban}
+        iconColor="red"
+        title="Deactivate User"
+        prompt={
+          <>
             Are you sure you want to deactivate <strong>{user.email}</strong>?
-          </p>
+          </>
+        }
+        noticeType="warning"
+        notice="This will prevent the user from logging in and accessing their account. The user can be reactivated later."
+        confirmLabel="Deactivate"
+        danger
+        isActionLoading={isActionLoading}
+        actionError={actionError}
+      />
 
-          <Alert type="warning">
-            This will prevent the user from logging in and accessing their account. The user can be
-            reactivated later.
-          </Alert>
-
-          {actionError && <Alert type="error">{actionError}</Alert>}
-
-          <div className="flex gap-3 pt-4">
-            <Button variant="secondary" onClick={onCloseDeactivateModal} className="flex-1">
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={onDeactivate}
-              disabled={isActionLoading}
-              className="flex-1 bg-red-600 hover:bg-red-700"
-            >
-              {isActionLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Deactivate'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal
+      <ConfirmUserActionModal
         isOpen={showReactivateModal}
         onClose={onCloseReactivateModal}
-        title={
-          <div className="flex items-center gap-3">
-            <IconContainer icon={RotateCcw} color="green" />
-            <span>Reactivate User</span>
-          </div>
-        }
-        size="md"
-      >
-        <div className="space-y-4">
-          <p className="text-foreground-muted">
+        onConfirm={onReactivate}
+        icon={RotateCcw}
+        iconColor="green"
+        title="Reactivate User"
+        prompt={
+          <>
             Are you sure you want to reactivate <strong>{user.email}</strong>?
-          </p>
-
-          <Alert type="info">
-            This will restore the user&apos;s access to their account. They will be able to log in
-            again.
-          </Alert>
-
-          {actionError && <Alert type="error">{actionError}</Alert>}
-
-          <div className="flex gap-3 pt-4">
-            <Button variant="secondary" onClick={onCloseReactivateModal} className="flex-1">
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={onReactivate}
-              disabled={isActionLoading}
-              className="flex-1"
-            >
-              {isActionLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Reactivate'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+          </>
+        }
+        noticeType="info"
+        notice="This will restore the user's access to their account. They will be able to log in again."
+        confirmLabel="Reactivate"
+        isActionLoading={isActionLoading}
+        actionError={actionError}
+      />
     </>
   );
 }

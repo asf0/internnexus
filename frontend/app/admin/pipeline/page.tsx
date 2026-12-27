@@ -1,5 +1,6 @@
+import { AdminTokenUnavailable } from '@/components/admin/ui';
 import { getBackendToken } from '@/lib/auth.server';
-import { firstParam } from '@/lib/search-params';
+import { firstParam, parsePageParam } from '@/lib/search-params';
 import {
   PaginatedResponseSchema,
   PipelineCommandSchema,
@@ -18,18 +19,12 @@ export default async function PipelineRunsPage({
   searchParams: Promise<{ status?: string | string[]; page?: string | string[] }>;
 }>) {
   const tokenResult = await getBackendToken();
-  if (!tokenResult.ok) {
-    return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Admin token unavailable. Please sign in again.
-      </div>
-    );
-  }
+  if (!tokenResult.ok) return <AdminTokenUnavailable />;
 
   const params = await searchParams;
   const requestedStatus = firstParam(params.status) || '';
   const statusFilter = RUN_STATUSES.has(requestedStatus) ? requestedStatus : '';
-  const currentPage = Math.max(1, Number.parseInt(firstParam(params.page) || '1', 10) || 1);
+  const currentPage = parsePageParam(firstParam(params.page));
   const runsQuery = new URLSearchParams({ page: String(currentPage), page_size: '20' });
   if (statusFilter) runsQuery.set('status', statusFilter);
 

@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { getBackendToken } from './auth.server';
 import { BACKEND_URL } from './config';
 import { getClientForwardHeaders } from './client-forward-headers';
-import { createAuthHeaders } from './http';
 import { parseApiError } from './utils';
 
 export class BackendError extends Error {
@@ -24,15 +23,6 @@ export async function requireBackendToken(): Promise<string> {
     throw new BackendError(401, 'Not authenticated');
   }
   return result.token;
-}
-
-export async function parseBackendError(response: Response): Promise<string> {
-  try {
-    const body = await response.json();
-    return parseApiError(body, '') || `Request failed (${response.status})`;
-  } catch {
-    return `Request failed (${response.status})`;
-  }
 }
 
 export interface BackendFailure {
@@ -90,13 +80,18 @@ export async function requestBackend<T>(
   // and path, so without it all visitors share this container's one bucket
   // per path (e.g. every signed-in homepage render on /users/me/home-state,
   // every match upload on /match). Explicit caller headers win.
-  const extraHeaders = {
-    ...(await getClientForwardHeaders()),
-    ...((init.headers as Record<string, string> | undefined) ?? {}),
-  };
+  const mergedHeaders = new Headers(await getClientForwardHeaders());
+  if (init.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
+  if (token) {
+    mergedHeaders.set('Authorization', `Bearer ${token}`);
+  }
   const response = await fetch(`${BACKEND_URL}${path}`, {
     ...init,
-    headers: token ? createAuthHeaders(token, extraHeaders) : extraHeaders,
+    headers: mergedHeaders,
     cache: 'no-store',
   });
 

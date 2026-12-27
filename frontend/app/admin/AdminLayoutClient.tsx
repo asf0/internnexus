@@ -300,6 +300,7 @@ export default function AdminLayoutClient({
             </div>
             <div className="flex shrink-0 items-center gap-3">
               <AdminDropdown
+                menuLabel="User menu"
                 trigger={
                   <button
                     type="button"

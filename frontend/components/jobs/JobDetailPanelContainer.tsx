@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import JobDetailPanel from './JobDetailPanel';
 import type { JobSummary } from '@/lib/types';
 import type { JobDetailView } from './fetchJobDetail';
@@ -72,10 +72,6 @@ export function JobDetailPanelContainer({
     getServerViewportSnapshot
   );
 
-  const handleClose = useCallback(() => {
-    onClose();
-  }, [onClose]);
-
   const isOpen = job !== null;
   const isMobile = viewport === 'mobile';
   const isDesktop = viewport === 'desktop';
@@ -85,7 +81,7 @@ export function JobDetailPanelContainer({
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        handleClose();
+        onClose();
       }
     };
 
@@ -111,7 +107,7 @@ export function JobDetailPanelContainer({
       document.removeEventListener('keydown', handleEscape);
       document.removeEventListener('keydown', handleTab);
     };
-  }, [handleClose, isOpen]);
+  }, [onClose, isOpen]);
 
   // Only the mobile dialog covers the page, so only it locks the scroll and
   // takes focus, and only on open and close: switching jobs must leave both alone.
@@ -166,11 +162,7 @@ export function JobDetailPanelContainer({
     };
   }, [isOpen]);
 
-  if (!job && !isLoading) {
-    return null;
-  }
-
-  if (viewport === 'unknown') {
+  if (!job || viewport === 'unknown') {
     return null;
   }
 
@@ -179,7 +171,7 @@ export function JobDetailPanelContainer({
       <>
         <div
           className="fixed inset-0 z-40 bg-black/50 lg:hidden"
-          onClick={handleClose}
+          onClick={onClose}
           aria-hidden="true"
         />
         <dialog
@@ -197,7 +189,7 @@ export function JobDetailPanelContainer({
               error={error}
               isUnavailable={isUnavailable}
               onRetry={onRetry}
-              onClose={handleClose}
+              onClose={onClose}
               isApplied={isApplied}
               isAppliedPending={isAppliedPending}
               onToggleApplied={onToggleApplied}
@@ -223,7 +215,7 @@ export function JobDetailPanelContainer({
         error={error}
         isUnavailable={isUnavailable}
         onRetry={onRetry}
-        onClose={handleClose}
+        onClose={onClose}
         isApplied={isApplied}
         isAppliedPending={isAppliedPending}
         onToggleApplied={onToggleApplied}

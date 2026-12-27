@@ -15,7 +15,6 @@ export interface AdminColumn<T> {
   readonly width?: number | string;
   readonly align?: 'left' | 'center' | 'right';
   readonly ellipsis?: boolean;
-  readonly fixed?: 'left' | 'right';
   /** Controls how much space a column receives at responsive breakpoints. */
   readonly priority?: 'primary' | 'secondary' | 'detail';
   /** A shorter, plain-language label for stacked and expanded row details. */
@@ -32,8 +31,6 @@ export interface AdminPagination {
   readonly total?: number;
   readonly buildPageUrl?: (page: number) => string;
   readonly onChange?: (page: number) => void;
-  readonly showSizeChanger?: boolean;
-  readonly showTotal?: (total: number, range: [number, number]) => string;
 }
 
 export type AdminSortOrder = 'asc' | 'desc';
@@ -582,30 +579,17 @@ export function AdminTable<T>({
                       onClick={rowProps.onClick}
                     >
                       {rowSelection && (
-                        <td className={cellPadding}>
-                          <input
-                            type="checkbox"
-                            checked={rowSelection.selectedRowKeys.includes(key)}
-                            onChange={() => handleToggleRow(key)}
-                            onClick={(event) => event.stopPropagation()}
-                            aria-label="Select row"
-                            className={checkboxClass}
-                          />
-                        </td>
+                        <td className={cellPadding}>{selectionControl(key, 'Select row')}</td>
                       )}
-                      {columns.map((col, columnIndex) => {
-                        const value = getCellValue(row, col.dataIndex);
-                        const content = col.render ? col.render(value, row, index) : value;
-                        return (
-                          <td
-                            key={getColumnKey(col, columnIndex)}
-                            className={`${cellPadding} ${alignClass(col.align)} ${col.ellipsis ? 'max-w-[1px] overflow-hidden text-ellipsis whitespace-nowrap' : ''}`}
-                            style={{ width: col.width }}
-                          >
-                            {content as ReactNode}
-                          </td>
-                        );
-                      })}
+                      {columns.map((col, columnIndex) => (
+                        <td
+                          key={getColumnKey(col, columnIndex)}
+                          className={`${cellPadding} ${alignClass(col.align)} ${col.ellipsis ? 'max-w-[1px] overflow-hidden text-ellipsis whitespace-nowrap' : ''}`}
+                          style={{ width: col.width }}
+                        >
+                          {renderCell(col, row, index)}
+                        </td>
+                      ))}
                     </tr>
                   );
                 })

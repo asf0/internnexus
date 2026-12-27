@@ -12,15 +12,12 @@ import { JOB_TYPE_LABEL_MAP, WORK_MODE_LABEL_MAP } from '@/lib/constants';
 import { formatCategoryLabel } from '@/lib/utils';
 import { headers } from 'next/headers';
 import { toSafeJsonLd } from '@/lib/security/jsonld';
-import { cache } from 'react';
 import { buildJobPostingJsonLd } from '@/lib/job-posting-schema';
 import { companySlug, categorySlug } from '@/lib/hub-slugs';
 
 interface JobPageProps {
   params: Promise<{ id: string }>;
 }
-
-const getRelated = cache(fetchRelatedJobs);
 
 export async function generateMetadata({ params }: JobPageProps): Promise<Metadata> {
   const { id } = await params;
@@ -77,7 +74,7 @@ export default async function JobDetailPage({ params }: Readonly<JobPageProps>) 
     notFound();
   }
 
-  const related = await getRelated(id);
+  const related = await fetchRelatedJobs(id);
 
   const jsonLd = buildJobPostingJsonLd(job);
   const breadcrumbJsonLd = breadcrumbListJsonLd([

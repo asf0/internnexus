@@ -1,8 +1,8 @@
 import { Mail, User, Shield, Key, Calendar, CheckCircle } from 'lucide-react';
 import { Badge } from '@/components/ui';
-import { AdminCard } from '@/components/admin/ui';
+import { AdminCard, AdminTime } from '@/components/admin/ui';
 import { type AdminUser } from '@/app/actions/admin';
-import { formatDate, getAdminRoleBadgeVariant } from './types';
+import { getAdminRoleBadgeVariant } from './types';
 
 interface UserOverviewTabProps {
   readonly user: AdminUser;
@@ -68,7 +68,9 @@ export function UserOverviewTab({ user }: UserOverviewTabProps) {
             <Calendar className="h-4 w-4" />
             Created At
           </dt>
-          <dd className="text-foreground">{user.created_at && formatDate(user.created_at)}</dd>
+          <dd className="text-foreground">
+            {user.created_at && <AdminTime value={user.created_at} />}
+          </dd>
         </div>
       </dl>
     </AdminCard>

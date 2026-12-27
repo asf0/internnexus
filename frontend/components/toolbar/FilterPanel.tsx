@@ -6,6 +6,13 @@ import { SingleSelect } from '@/components/ui';
 import { formatCategoryLabel } from '@/lib/utils';
 import { fetchCompanyFilterOptions } from '@/app/actions/jobs';
 import type { FacetItem, MatchFacetsResponse, LocationItem } from '@/lib/types/job';
+import {
+  jobTypeLabelMap,
+  jobTypes,
+  postedWithinOptions,
+  workModeLabelMap,
+  workModes,
+} from './filterLabels';
 
 interface FilterPanelProps {
   readonly isOpen: boolean;
@@ -25,27 +32,6 @@ interface FilterPanelProps {
   readonly onMultiSelectChange: (key: string, values: string[]) => void;
   readonly onFilterChange: (key: string, value: string) => void;
 }
-
-const jobTypes = ['internship', 'full-time', 'part-time'];
-const workModes = ['remote', 'hybrid', 'on-site'];
-
-const jobTypeLabelMap: Record<string, string> = {
-  internship: 'Internship',
-  'full-time': 'Full-time',
-  'part-time': 'Part-time',
-};
-
-const workModeLabelMap: Record<string, string> = {
-  remote: 'Remote',
-  hybrid: 'Hybrid',
-  'on-site': 'On-site',
-};
-
-const postedWithinOptions = [
-  { value: '24h', label: 'Past 24 hours' },
-  { value: '7d', label: 'Past week' },
-  { value: '30d', label: 'Past month' },
-];
 
 /** Facets carry the stored form (`full_time`); the URL and /jobs use `full-time`. */
 function toUrlValues(facets: FacetItem[]): string[] {

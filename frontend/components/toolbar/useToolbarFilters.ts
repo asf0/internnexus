@@ -1,14 +1,6 @@
 'use client';
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-  useTransition,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDebounce } from 'use-debounce';
 
@@ -81,10 +73,7 @@ export function useToolbarFilters() {
   const initialDraft = draftFromSearchParams(searchParams);
   const [draft, setDraft] = useState<ToolbarFilterDraft>(initialDraft);
   const draftRef = useRef(initialDraft);
-  const [searchInput, setSearchInputState] = useReducer(
-    (_current: string, next: string) => next,
-    initialDraft.search
-  );
+  const [searchInput, setSearchInputState] = useState(initialDraft.search);
   const searchInputRef = useRef(initialDraft.search);
   const lastUrlDraftRef = useRef(initialDraft);
   // The query the toolbar last asked for, or the URL's after an outside change.

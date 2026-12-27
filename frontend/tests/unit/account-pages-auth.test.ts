@@ -9,7 +9,7 @@ const redirect = vi.hoisted(() =>
 vi.mock('@/auth', () => ({ auth }));
 vi.mock('next/navigation', () => ({ redirect, notFound: vi.fn() }));
 vi.mock('@/app/actions/user', () => ({
-  getUserProfile: vi.fn(),
+  fetchUserProfile: vi.fn(),
   fetchMCPApiKeys: vi.fn(),
   fetchUserResume: vi.fn(),
   fetchNotifications: vi.fn(),

@@ -71,6 +71,15 @@ async function parseMatchError(response: Response): Promise<string> {
     if (payload && typeof payload.detail === 'string') {
       return payload.detail;
     }
+    if (
+      payload &&
+      payload.detail &&
+      typeof payload.detail === 'object' &&
+      !Array.isArray(payload.detail) &&
+      typeof (payload.detail as { message?: unknown }).message === 'string'
+    ) {
+      return (payload.detail as { message: string }).message;
+    }
     if (payload && Array.isArray(payload.detail)) {
       const messages = payload.detail
         .map((item: { msg?: unknown }) => (typeof item?.msg === 'string' ? item.msg : ''))
@@ -98,65 +107,22 @@ function buildMatchParams(
   return params;
 }
 
-export async function matchResume(formData: FormData): Promise<MatchResponse> {
-  try {
-    const file = formData.get('resume') as File | null;
-    if (!file) {
-      return emptyMatch('Resume file is required.');
-    }
-
-    const tokenResult = await getBackendToken();
-    if (!tokenResult.ok) {
-      return unauthorizedMatch();
-    }
-    const token = tokenResult.token;
-
-    const body = new FormData();
-    body.append('file', file, file.name);
-
-    let response: Response;
-    try {
-      response = await fetchWithTimeout(`${BACKEND_URL}/match`, {
-        method: 'POST',
-        headers: createAuthHeaders(token, await getClientForwardHeaders()),
-        body,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        return emptyMatch('Matching timed out. Please try again.');
-      }
-      return emptyMatch('Unable to reach matching service. Please try again.');
-    }
-
-    if (!response.ok) {
-      if (response.status === 401) {
-        return unauthorizedMatch();
-      }
-      const detail = await parseMatchError(response);
-      return {
-        ...emptyMatch(''),
-        error: detail || `Failed to match resume (HTTP ${response.status}).`,
-      };
-    }
-
-    return MatchResponseSchema.parse(await response.json());
-  } catch {
-    return emptyMatch('Matching service returned an invalid response.');
-  }
-}
-
-export async function matchProfileResume(): Promise<MatchResponse> {
+async function postMatch(
+  path: string,
+  fallbackAction: string,
+  body?: FormData
+): Promise<MatchResponse> {
   const tokenResult = await getBackendToken();
   if (!tokenResult.ok) {
     return unauthorizedMatch();
   }
-  const token = tokenResult.token;
 
   let response: Response;
   try {
-    response = await fetchWithTimeout(`${BACKEND_URL}/match/profile`, {
+    response = await fetchWithTimeout(`${BACKEND_URL}${path}`, {
       method: 'POST',
-      headers: createAuthHeaders(token, await getClientForwardHeaders()),
+      headers: createAuthHeaders(tokenResult.token, await getClientForwardHeaders()),
+      ...(body ? { body } : {}),
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -170,7 +136,7 @@ export async function matchProfileResume(): Promise<MatchResponse> {
       return unauthorizedMatch();
     }
     const detail = await parseMatchError(response);
-    return emptyMatch(detail || `Failed to match profile resume (HTTP ${response.status}).`);
+    return emptyMatch(detail || `${fallbackAction} (HTTP ${response.status}).`);
   }
 
   try {
@@ -178,6 +144,21 @@ export async function matchProfileResume(): Promise<MatchResponse> {
   } catch {
     return emptyMatch('Matching service returned an invalid response.');
   }
+}
+
+export async function matchResume(formData: FormData): Promise<MatchResponse> {
+  const file = formData.get('resume') as File | null;
+  if (!file) {
+    return emptyMatch('Resume file is required.');
+  }
+
+  const body = new FormData();
+  body.append('file', file, file.name);
+  return postMatch('/match', 'Failed to match resume', body);
+}
+
+export async function matchProfileResume(): Promise<MatchResponse> {
+  return postMatch('/match/profile', 'Failed to match profile resume');
 }
 
 export async function fetchMatchPage(

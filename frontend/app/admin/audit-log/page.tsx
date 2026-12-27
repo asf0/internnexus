@@ -1,3 +1,4 @@
+import { AdminTokenUnavailable } from '@/components/admin/ui';
 import { getBackendToken } from '@/lib/auth.server';
 import { fetchAdminData } from '@/lib/admin-api';
 import { isUuid } from '@/lib/admin-utils';
@@ -15,13 +16,7 @@ export default async function AdminAuditLogPage({
   readonly searchParams: Promise<Record<string, SearchParamValue>>;
 }) {
   const tokenResult = await getBackendToken();
-  if (!tokenResult.ok) {
-    return (
-      <div className="border-border text-foreground-secondary rounded border p-4 text-sm">
-        Admin token unavailable. Please sign in again.
-      </div>
-    );
-  }
+  if (!tokenResult.ok) return <AdminTokenUnavailable />;
 
   const params = normalizeSearchParams(await searchParams);
   // Facets only vet the action and target type in the URL, so fetch both at

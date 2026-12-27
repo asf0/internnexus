@@ -1,6 +1,5 @@
 import js from '@eslint/js';
 import nextPlugin from '@next/eslint-plugin-next';
-import prettierConfig from 'eslint-config-prettier';
 import prettierRecommended from 'eslint-plugin-prettier/recommended';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import globals from 'globals';
@@ -28,7 +27,6 @@ const config = [
   ...tseslint.configs.recommended,
   nextPlugin.configs['core-web-vitals'],
   jsxA11y.flatConfigs.recommended,
-  prettierConfig,
   prettierRecommended,
   {
     files: ['**/*.{js,jsx,ts,tsx}'],

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   createAuthHeaders,
   requireBackendToken,
-  parseBackendError,
   requestBackend,
   backendFetch,
   BackendError,
@@ -63,30 +62,50 @@ describe('api.server helpers', () => {
     });
   });
 
-  describe('parseBackendError', () => {
+  describe('requestBackend error parsing', () => {
     it('extracts detail from a JSON error body', async () => {
-      const response = new Response(JSON.stringify({ detail: 'Bad request' }), { status: 400 });
-      await expect(parseBackendError(response)).resolves.toBe('Bad request');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() =>
+          Promise.resolve(new Response(JSON.stringify({ detail: 'Bad request' }), { status: 400 }))
+        )
+      );
+      const res = await requestBackend('/test', {}, undefined, { auth: 'none' });
+      expect(res.failure).toMatchObject({ status: 400, message: 'Bad request' });
     });
 
     it('falls back to status text when body is not JSON', async () => {
-      const response = new Response('plain text', { status: 503 });
-      await expect(parseBackendError(response)).resolves.toBe('Request failed (503)');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve(new Response('plain text', { status: 503 })))
+      );
+      const res = await requestBackend('/test', {}, undefined, { auth: 'none' });
+      expect(res.failure).toEqual({ status: 503, message: 'Request failed (503)' });
     });
 
     it('extracts FastAPI 422 validation error arrays and falls back to status text for empty objects', async () => {
-      const validationRes = new Response(
-        JSON.stringify({
-          detail: [{ loc: ['body', 'apply_url'], msg: 'apply_url must be http or https' }],
-        }),
-        { status: 422 }
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                detail: [{ loc: ['body', 'apply_url'], msg: 'apply_url must be http or https' }],
+              }),
+              { status: 422 }
+            )
+          )
+        )
       );
-      await expect(parseBackendError(validationRes)).resolves.toBe(
-        'apply_url must be http or https'
-      );
+      const validationRes = await requestBackend('/test', {}, undefined, { auth: 'none' });
+      expect(validationRes.failure?.message).toBe('apply_url must be http or https');
 
-      const emptyJsonRes = new Response(JSON.stringify({}), { status: 500 });
-      await expect(parseBackendError(emptyJsonRes)).resolves.toBe('Request failed (500)');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve(new Response(JSON.stringify({}), { status: 500 })))
+      );
+      const emptyJsonRes = await requestBackend('/test', {}, undefined, { auth: 'none' });
+      expect(emptyJsonRes.failure?.message).toBe('Request failed (500)');
     });
   });
 
@@ -94,27 +113,22 @@ describe('api.server helpers', () => {
     it('returns parsed JSON on success', async () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token' });
       const data = { id: '1', title: 'Job' };
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(() =>
-          Promise.resolve(
-            new Response(JSON.stringify(data), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            })
-          )
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
         )
       );
+      vi.stubGlobal('fetch', fetchMock);
 
       const result = await backendFetch<{ id: string; title: string }>('/jobs/1');
       expect(result).toEqual(data);
-      expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining('/jobs/1'),
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer token' },
-          cache: 'no-store',
-        })
-      );
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toContain('/jobs/1');
+      expect(init.cache).toBe('no-store');
+      expect(new Headers(init.headers).get('authorization')).toBe('Bearer token');
     });
 
     it('validates response against a Zod schema', async () => {
@@ -188,25 +202,52 @@ describe('api.server helpers', () => {
 
   describe('requestBackend auth modes', () => {
     it('does not resolve a token for anonymous requests', async () => {
+      const fetchMock = vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })));
+      vi.stubGlobal('fetch', fetchMock);
       await requestBackend('/auth/register', { method: 'POST' }, undefined, { auth: 'none' });
 
       expect(mockedGetBackendToken).not.toHaveBeenCalled();
-      expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining('/auth/register'),
-        expect.objectContaining({ headers: {}, cache: 'no-store' })
-      );
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toContain('/auth/register');
+      expect(init.cache).toBe('no-store');
+      expect(Array.from(new Headers(init.headers).entries())).toEqual([]);
     });
 
     it('uses a single token attempt for optional authentication', async () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token' });
+      const fetchMock = vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })));
+      vi.stubGlobal('fetch', fetchMock);
 
       await requestBackend('/jobs/1/click', {}, undefined, { auth: 'optional' });
 
       expect(mockedGetBackendToken).toHaveBeenCalledWith();
-      expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining('/jobs/1/click'),
-        expect.objectContaining({ headers: { Authorization: 'Bearer token' } })
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toContain('/jobs/1/click');
+      expect(new Headers(init.headers).get('authorization')).toBe('Bearer token');
+    });
+
+    it('preserves Headers instances and tuple arrays passed in init.headers', async () => {
+      const fetchMock = vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await requestBackend(
+        '/test-headers',
+        { headers: new Headers({ 'X-From-Headers': 'yes' }) },
+        undefined,
+        { auth: 'none' }
       );
+      const firstHeaders = new Headers(
+        ((fetchMock.mock.calls[0] as unknown[])[1] as RequestInit).headers
+      );
+      expect(firstHeaders.get('x-from-headers')).toBe('yes');
+
+      await requestBackend('/test-tuples', { headers: [['X-From-Tuple', 'ok']] }, undefined, {
+        auth: 'none',
+      });
+      const secondHeaders = new Headers(
+        ((fetchMock.mock.calls[1] as unknown[])[1] as RequestInit).headers
+      );
+      expect(secondHeaders.get('x-from-tuple')).toBe('ok');
     });
   });
 });
@@ -231,13 +272,12 @@ describe('requestBackend visitor attribution', () => {
 
     await requestBackend('/users/me/home-state');
 
-    expect((fetchMock.mock.calls[0] as unknown[])[1]).toMatchObject({
-      headers: {
-        'CF-Connecting-IP': '198.51.100.9',
-        'User-Agent': 'UA/1',
-        Authorization: 'Bearer tok',
-      },
-    });
+    const sentHeaders = new Headers(
+      ((fetchMock.mock.calls[0] as unknown[])[1] as RequestInit).headers
+    );
+    expect(sentHeaders.get('cf-connecting-ip')).toBe('198.51.100.9');
+    expect(sentHeaders.get('user-agent')).toBe('UA/1');
+    expect(sentHeaders.get('authorization')).toBe('Bearer tok');
   });
 
   it('lets explicit caller headers win over the forwarded ones', async () => {
@@ -251,13 +291,12 @@ describe('requestBackend visitor attribution', () => {
       { auth: 'none' }
     );
 
-    expect((fetchMock.mock.calls[0] as unknown[])[1]).toMatchObject({
-      headers: {
-        'CF-Connecting-IP': '198.51.100.9',
-        'User-Agent': 'Mine',
-        'Content-Type': 'application/json',
-      },
-    });
+    const sentHeaders = new Headers(
+      ((fetchMock.mock.calls[0] as unknown[])[1] as RequestInit).headers
+    );
+    expect(sentHeaders.get('cf-connecting-ip')).toBe('198.51.100.9');
+    expect(sentHeaders.get('user-agent')).toBe('Mine');
+    expect(sentHeaders.get('content-type')).toBe('application/json');
   });
 });
 

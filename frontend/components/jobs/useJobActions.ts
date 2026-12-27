@@ -2,10 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { markApplied, saveJob, unmarkApplied, unsaveJob } from '@/app/actions/user';
-import { trackJobClick } from '@/app/actions/jobs';
-import { openPlaceholderWindow, withUtmSource } from '@/lib/apply-window';
-import { dismissSignInPrompt, shouldShowSignInPrompt } from '@/lib/signin-prompt';
-import { toSafeHttpUrl } from '@/lib/utils';
+import { useJobApply } from './useJobApply';
 
 interface UseJobActionsProps {
   readonly isAuthenticated: boolean;
@@ -37,16 +34,21 @@ export function useJobActions({
     if (syncedKeys.appliedKey !== appliedKey) setAppliedJobIds(new Set(initialAppliedJobIds));
   }
 
-  const [isSignInPromptOpen, setIsSignInPromptOpen] = useState(false);
   const [actionToast, setActionToast] = useState<JobActionToast | null>(null);
   const [pendingSaveJobIds, setPendingSaveJobIds] = useState<Set<string>>(new Set());
   const [pendingAppliedJobIds, setPendingAppliedJobIds] = useState<Set<string>>(new Set());
-
   const [saveAuthModalOpen, setSaveAuthModalOpen] = useState(false);
-  const [pendingSaveJobId, setPendingSaveJobId] = useState<string | null>(null);
-  const [pendingSaveState, setPendingSaveState] = useState<boolean | null>(null);
-
   const [pendingAppliedConfirmJobId, setPendingAppliedConfirmJobId] = useState<string | null>(null);
+
+  const {
+    isSignInPromptOpen,
+    dismissSignInPrompt,
+    applyToJob: handleApply,
+  } = useJobApply({
+    isAuthenticated,
+    onToast: setActionToast,
+    onAuthenticatedOpened: setPendingAppliedConfirmJobId,
+  });
 
   const setPendingForJob = useCallback(
     (
@@ -67,8 +69,6 @@ export function useJobActions({
   const handleToggleSave = useCallback(
     async (jobId: string, shouldSave: boolean) => {
       if (!isAuthenticated) {
-        setPendingSaveJobId(jobId);
-        setPendingSaveState(shouldSave);
         setSaveAuthModalOpen(true);
         return;
       }
@@ -162,69 +162,6 @@ export function useJobActions({
     [handleToggleApplied]
   );
 
-  const promptAppliedConfirmation = useCallback((jobId: string) => {
-    setPendingAppliedConfirmJobId(jobId);
-  }, []);
-
-  const openApplyUrl = useCallback((url: string, targetWindow?: Window | null) => {
-    const safeUrl = toSafeHttpUrl(url);
-    if (!safeUrl) {
-      setActionToast({ type: 'error', message: 'This apply link is invalid or unsupported.' });
-      if (targetWindow && !targetWindow.closed) targetWindow.close();
-      return false;
-    }
-
-    if (targetWindow && !targetWindow.closed) {
-      targetWindow.location.href = safeUrl;
-      return true;
-    }
-
-    // No usable placeholder tab: the browser blocked the popup. Do not retry
-    // with window.open(..., 'noopener'), which always returns null.
-    setActionToast({
-      type: 'warning',
-      message: 'Popup blocked. Please allow popups for this site, then try Apply again.',
-    });
-    return false;
-  }, []);
-
-  const dismissSignInPromptNow = useCallback(() => {
-    dismissSignInPrompt();
-    setIsSignInPromptOpen(false);
-  }, []);
-
-  const handleApply = useCallback(
-    async (jobId: string, applyUrl: string) => {
-      if (!isAuthenticated) {
-        // Anonymous visitors go straight to the employer; sign-in is only
-        // offered afterwards. Tracking is fire-and-forget (the backend
-        // accepts anonymous clicks).
-        // Placeholder first: window.open with noopener always returns null,
-        // which would be misread as a blocked popup.
-        if (!toSafeHttpUrl(applyUrl)) {
-          setActionToast({ type: 'error', message: 'This apply link is invalid or unsupported.' });
-          return;
-        }
-        if (!openApplyUrl(withUtmSource(applyUrl), openPlaceholderWindow())) return;
-        trackJobClick(jobId).catch(() => {});
-        if (shouldShowSignInPrompt()) setIsSignInPromptOpen(true);
-        return;
-      }
-      // Open the tab synchronously: awaiting the tracking call first would lose
-      // the user activation and get the popup blocked (notably in Safari).
-      const applyWindow = openPlaceholderWindow();
-      let targetUrl = applyUrl;
-      try {
-        const result = await trackJobClick(jobId);
-        if (!('error' in result)) targetUrl = result.apply_url;
-      } catch {
-        // Tracking must never block the apply; use the original URL.
-      }
-      if (openApplyUrl(targetUrl, applyWindow)) promptAppliedConfirmation(jobId);
-    },
-    [isAuthenticated, openApplyUrl, promptAppliedConfirmation]
-  );
-
   useEffect(() => {
     if (!actionToast) return;
     const timeoutId = window.setTimeout(() => setActionToast(null), 5000);
@@ -240,14 +177,10 @@ export function useJobActions({
     saveAuthModalOpen,
     actionToast,
     pendingAppliedConfirmJobId,
-    pendingSaveJobId,
-    pendingSaveState,
     setSavedJobIds,
     setAppliedJobIds,
-    dismissSignInPrompt: dismissSignInPromptNow,
+    dismissSignInPrompt,
     setSaveAuthModalOpen,
-    setPendingSaveJobId,
-    setPendingSaveState,
     setActionToast,
     setPendingAppliedConfirmJobId,
     handleToggleSave,

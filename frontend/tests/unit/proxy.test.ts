@@ -20,7 +20,7 @@ vi.mock('@/lib/backend-token', () => ({
 }));
 
 import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
-import { buildCsp, config, middleware } from '@/proxy';
+import { buildCsp, config, proxy } from '@/proxy';
 
 type Handler = (req: unknown) => Promise<Response>;
 
@@ -51,7 +51,7 @@ const run = (
   cookies: Record<string, string> = {},
   headersInit?: HeadersInit,
   method = 'GET'
-) => (middleware as unknown as Handler)(request(pathname, loggedIn, cookies, headersInit, method));
+) => (proxy as unknown as Handler)(request(pathname, loggedIn, cookies, headersInit, method));
 
 beforeEach(() => {
   vi.stubEnv('AUTH_SECRET', 'test-auth-secret-that-is-at-least-32-chars');

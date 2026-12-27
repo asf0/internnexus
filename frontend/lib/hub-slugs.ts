@@ -12,7 +12,7 @@ export function toHubSlug(value: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, SLUG_SEPARATOR)
-    .replace(new RegExp(`^${SLUG_SEPARATOR}+|${SLUG_SEPARATOR}+$`, 'g'), '');
+    .replace(/^-+|-+$/g, '');
 }
 
 /**

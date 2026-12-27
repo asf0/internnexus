@@ -185,41 +185,10 @@ export const MCPApiKeySchema = z.object({
 export const CreatedMCPApiKeySchema = MCPApiKeySchema.extend({ secret: z.string() });
 
 // ============================================================================
-// Auth schemas
-// ============================================================================
-
-export const AuthResponseSchema = z.object({
-  access_token: z.string(),
-  token_type: z.string(),
-  user: z.object({
-    id: z.string(),
-    email: z.string(),
-    name: z.string().nullable(),
-    image: z.string().nullable(),
-  }),
-});
-
-// ============================================================================
 // Admin schemas
 // ============================================================================
 
-export const AdminJobSchema = z.object({
-  id: z.string(),
-  source: z.string(),
-  title: z.string(),
-  company: z.string(),
-  location: z.string(),
-  city: z.string().nullable(),
-  state: z.string().nullable(),
-  country: z.string().nullable(),
-  apply_url: z.string(),
-  description_html: z.string(),
-  description_truncated: z.boolean().default(false),
-  job_category: z.string().nullable(),
-  job_type: z.string().nullable(),
-  work_mode: z.string().nullable(),
-  posted_at: z.string().nullable(),
-  is_active: z.boolean(),
+export const AdminJobSchema = JobDetailSchema.extend({
   click_count: z.number(),
   created_at: z.string().nullable(),
 });
@@ -292,8 +261,6 @@ export const BulkActionResponseSchema = z.object({
   action: z.string(),
 });
 
-export const CreateJobResponseSchema = AdminJobSchema;
-
 export const CurrentAdminInfoSchema = z.object({
   id: z.string(),
   role: z.enum(['admin', 'super_admin']),
@@ -319,6 +286,11 @@ export const JobStatsSchema = z.object({
   jobs_by_category: z.record(z.string(), z.number()),
 });
 
+const ClickBreakdownItemSchema = z.object({
+  value: z.string(),
+  click_count: z.number(),
+});
+
 export const ClickStatsSchema = z.object({
   total_clicks: z.number(),
   clicks_today: z.number(),
@@ -330,30 +302,10 @@ export const ClickStatsSchema = z.object({
   unique_jobs_total: z.number(),
   clicks_last_24h: z.number(),
   avg_clicks_per_day_30d: z.number(),
-  top_sources: z.array(
-    z.object({
-      value: z.string(),
-      click_count: z.number(),
-    })
-  ),
-  top_mediums: z.array(
-    z.object({
-      value: z.string(),
-      click_count: z.number(),
-    })
-  ),
-  top_campaigns: z.array(
-    z.object({
-      value: z.string(),
-      click_count: z.number(),
-    })
-  ),
-  clicks_by_hour_today: z.array(
-    z.object({
-      hour: z.number(),
-      clicks: z.number(),
-    })
-  ),
+  top_sources: z.array(ClickBreakdownItemSchema),
+  top_mediums: z.array(ClickBreakdownItemSchema),
+  top_campaigns: z.array(ClickBreakdownItemSchema),
+  clicks_by_hour_today: z.array(HourlyClicksSchema),
   daily_breakdown_14d: z.array(
     z.object({
       date: z.string(),
@@ -559,4 +511,60 @@ export const AdminMcpKeySchema = z.object({
   status: z.enum(['active', 'revoked', 'expired']),
   calls_30d: z.number(),
   failed_30d: z.number(),
+});
+
+export const McpUsageStatsSchema = z.object({
+  total_calls: z.number(),
+  calls_today: z.number(),
+  calls_this_week: z.number(),
+  calls_this_month: z.number(),
+  success_rate: z.number(),
+  average_duration_ms: z.number(),
+  unique_users: z.number(),
+  unique_keys: z.number(),
+  search_count: z.number(),
+  average_search_result_count: z.number(),
+});
+
+export const McpToolUsageSchema = z.object({
+  tool_name: z.string(),
+  total_calls: z.number(),
+  successful_calls: z.number(),
+  failed_calls: z.number(),
+  success_rate: z.number(),
+  average_duration_ms: z.number(),
+  average_result_count: z.number().nullable(),
+});
+
+export const McpDailyUsageSchema = z.object({
+  date: z.string(),
+  total_calls: z.number(),
+  successful_calls: z.number(),
+  failed_calls: z.number(),
+  unique_users: z.number(),
+});
+
+export const McpUsageEventSchema = z.object({
+  id: z.string(),
+  user_id: z.string().nullable(),
+  mcp_key_id: z.string().nullable(),
+  user_email: z.string().nullable().optional(),
+  mcp_key_name: z.string().nullable().optional(),
+  mcp_key_prefix: z.string().nullable().optional(),
+  tool_name: z.string(),
+  called_at: z.string(),
+  success: z.boolean(),
+  duration_ms: z.number(),
+  job_id: z.string().nullable(),
+  result_count: z.number().nullable(),
+  error_category: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+});
+
+export const McpUsageEventsResponseSchema = z.object({
+  items: z.array(McpUsageEventSchema),
+  total: z.number(),
+  page: z.number(),
+  page_size: z.number(),
+  total_pages: z.number(),
 });

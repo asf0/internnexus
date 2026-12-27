@@ -1,7 +1,6 @@
-import { AdminCard, AdminTable } from '@/components/admin/ui';
+import { AdminCard, AdminTable, AdminTime } from '@/components/admin/ui';
 import type { AdminColumn } from '@/components/admin/ui';
 import { type PaginatedResponse, type UserClick } from '@/app/actions/admin';
-import { formatDate } from './types';
 
 interface UserClicksTabProps {
   readonly clicksData: PaginatedResponse<UserClick> | null;
@@ -32,7 +31,7 @@ const clickColumns: AdminColumn<UserClick>[] = [
     key: 'clicked_at',
     width: 180,
     priority: 'secondary',
-    render: (date: string) => formatDate(date),
+    render: (date: string) => <AdminTime value={date} />,
   },
 ];
 

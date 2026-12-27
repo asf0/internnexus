@@ -1,8 +1,15 @@
+import { z } from 'zod';
+import { AdminTokenUnavailable } from '@/components/admin/ui';
 import { getBackendToken } from '@/lib/auth.server';
-import { normalizeSearchParams } from '@/lib/search-params';
+import { normalizeSearchParams, parsePageParam } from '@/lib/search-params';
 import { fetchAdminData } from '@/lib/admin-api';
+import {
+  McpDailyUsageSchema,
+  McpToolUsageSchema,
+  McpUsageEventsResponseSchema,
+  McpUsageStatsSchema,
+} from '@/lib/schemas';
 import McpUsageClient from './McpUsageClient';
-import type { McpDailyUsage, McpToolUsage, McpUsageEventsResponse, McpUsageStats } from './types';
 
 type SearchParams = {
   readonly tool?: string | string[];
@@ -18,16 +25,10 @@ export default async function McpUsagePage({
   readonly searchParams: Promise<SearchParams>;
 }) {
   const tokenResult = await getBackendToken();
-  if (!tokenResult.ok) {
-    return (
-      <div role="alert" className="rounded border border-red-800 p-4 text-sm text-red-300">
-        Admin token unavailable. Please sign in again.
-      </div>
-    );
-  }
+  if (!tokenResult.ok) return <AdminTokenUnavailable />;
 
   const params = normalizeSearchParams(await searchParams);
-  const page = Math.max(1, Number.parseInt(params.page || '1', 10) || 1);
+  const page = parsePageParam(params.page);
   const eventQuery = new URLSearchParams({ page: String(page), page_size: '50' });
   if (params.tool) eventQuery.set('tool', params.tool);
   if (params.status) eventQuery.set('status', params.status);
@@ -35,10 +36,13 @@ export default async function McpUsagePage({
   if (params.date_to) eventQuery.set('date_to', params.date_to);
 
   const [stats, tools, daily, events] = await Promise.all([
-    fetchAdminData<McpUsageStats>('/admin/mcp-usage/stats'),
-    fetchAdminData<McpToolUsage[]>('/admin/mcp-usage/tools'),
-    fetchAdminData<McpDailyUsage[]>('/admin/mcp-usage/daily?days=30'),
-    fetchAdminData<McpUsageEventsResponse>(`/admin/mcp-usage/events?${eventQuery.toString()}`),
+    fetchAdminData('/admin/mcp-usage/stats', McpUsageStatsSchema),
+    fetchAdminData('/admin/mcp-usage/tools', z.array(McpToolUsageSchema)),
+    fetchAdminData('/admin/mcp-usage/daily?days=30', z.array(McpDailyUsageSchema)),
+    fetchAdminData(
+      `/admin/mcp-usage/events?${eventQuery.toString()}`,
+      McpUsageEventsResponseSchema
+    ),
   ]);
 
   if (!stats) {

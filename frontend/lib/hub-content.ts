@@ -67,10 +67,6 @@ export function topLocations(locations: readonly LocationItem[], limit = 3): Tal
     .map((l) => ({ value: l.label, count: l.count }));
 }
 
-export function topLocationLabels(locations: readonly LocationItem[], limit = 3): string[] {
-  return topLocations(locations, limit).map((t) => t.value);
-}
-
 export function joinList(items: readonly string[]): string {
   if (items.length <= 1) return items.join('');
   if (items.length === 2) return `${items[0]} and ${items[1]}`;
@@ -151,17 +147,14 @@ export function buildCompanyHubSection(company: string, args: BuildArgs): HubSec
   const { total, sample, locations } = args;
   if (total <= 0) return null;
   const complete = isComplete(total, sample);
-  const cats = tally(
-    sample.map((j) => j.job_category),
-    6
-  );
-  const places = topLocations(locations);
-  const mode = workModePhrase(sample, complete);
   // Exhaustive wording only when every job is categorised and all categories are named.
   const allCats = tally(
     sample.map((j) => j.job_category),
     Number.POSITIVE_INFINITY
   );
+  const cats = allCats.slice(0, 6);
+  const places = topLocations(locations);
+  const mode = workModePhrase(sample, complete);
   const fullyCategorised = complete && sample.every((j) => j.job_category);
   const catLabels = (n: number) =>
     joinList(cats.slice(0, n).map((c) => formatCategoryLabel(c.value)));

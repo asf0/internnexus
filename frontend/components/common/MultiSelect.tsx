@@ -17,6 +17,7 @@ import {
 
 /** Rendered rows; past this the list asks the visitor to type instead. */
 const MAX_ROWS = 100;
+const optionCollator = new Intl.Collator();
 
 interface MultiSelectProps {
   readonly options: string[];
@@ -38,6 +39,7 @@ export default function MultiSelect({
   loading = false,
 }: MultiSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
   const [search, setSearch] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -50,16 +52,22 @@ export default function MultiSelect({
     triggerRef,
   });
 
+  if (isOpen && !hasOpened) {
+    setHasOpened(true);
+  }
+
   const getLabel = (option: string) => labelMap?.[option] || option;
 
-  // Sorted apart from the filter below: with ~9,000 companies the sort is too
-  // slow to repeat for every keystroke and toggle.
+  // Sorted lazily on first open and apart from the filter below: with ~9,000
+  // companies the sort is too slow to run while closed or on every keystroke.
   const sortedOptions = useMemo(() => {
+    if (!hasOpened) return [];
     const label = (option: string) => labelMap?.[option] || option;
-    return [...options].sort((a, b) => label(a).localeCompare(label(b)));
-  }, [options, labelMap]);
+    return [...options].sort((a, b) => optionCollator.compare(label(a), label(b)));
+  }, [hasOpened, options, labelMap]);
 
   const { rows, matchCount } = useMemo(() => {
+    if (!isOpen) return { rows: [] as string[], matchCount: 0 };
     const query = search.toLowerCase();
     const matching = sortedOptions.filter((option) =>
       (labelMap?.[option] || option).toLowerCase().includes(query)
@@ -72,7 +80,7 @@ export default function MultiSelect({
       rows: [...checked, ...unchecked.slice(0, Math.max(0, MAX_ROWS - checked.length))],
       matchCount: matching.length,
     };
-  }, [sortedOptions, labelMap, search, selected]);
+  }, [isOpen, sortedOptions, labelMap, search, selected]);
   const isTruncated = rows.length < matchCount;
 
   // A deselected row can fall outside the cap and unmount. If the keyboard was

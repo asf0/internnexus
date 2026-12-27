@@ -2,46 +2,28 @@ import type { z } from 'zod';
 import type {
   AdminBoardSchema,
   AdminDailyActivitySchema,
+  AdminJobSchema,
   AdminMcpKeySchema,
   AdminOverviewSchema,
+  AdminUserSchema,
   AuditLogEntrySchema,
   AuditLogFacetsSchema,
   BoardSourceStatsSchema,
   BoardStatsSchema,
+  ClicksByUserSchema,
+  DayClickStatsSchema,
+  HourlyClicksSchema,
+  MaintenanceStatusSchema,
   PipelineCommandSchema,
+  PipelineRunSchema,
+  PipelineRunsListResponseSchema,
+  PipelineStatsSchema,
+  TopJobByClicksSchema,
+  UserClickSchema,
 } from '@/lib/schemas';
 
-export interface AdminJob {
-  id: string;
-  source: string;
-  title: string;
-  company: string;
-  location: string;
-  city: string | null;
-  state: string | null;
-  country: string | null;
-  apply_url: string;
-  description_html: string;
-  description_truncated: boolean;
-  job_category: string | null;
-  job_type: string | null;
-  work_mode: string | null;
-  posted_at: string | null;
-  is_active: boolean;
-  click_count: number;
-  created_at: string | null;
-}
-
-export interface AdminUser {
-  id: string;
-  email: string;
-  name: string | null;
-  is_active: boolean;
-  created_at: string;
-  admin_role: string | null;
-  provider: string | null;
-  notes: string | null;
-}
+export type AdminJob = z.infer<typeof AdminJobSchema>;
+export type AdminUser = z.infer<typeof AdminUserSchema>;
 
 export interface PaginatedResponse<T> {
   items: T[];
@@ -74,17 +56,7 @@ export interface UsersListParams {
   sortOrder?: 'asc' | 'desc';
 }
 
-export interface UserClick {
-  id: string;
-  job_id: string;
-  job_title: string;
-  company: string;
-  apply_url: string | null;
-  clicked_at: string;
-  utm_source: string;
-  utm_medium: string | null;
-  utm_campaign: string | null;
-}
+export type UserClick = z.infer<typeof UserClickSchema>;
 
 export interface CreateJobRequest {
   title: string;
@@ -98,41 +70,11 @@ export interface CreateJobRequest {
   posted_at?: string;
 }
 
-export interface ClicksByUser {
-  user_id: string | null;
-  email: string | null;
-  name: string | null;
-  click_count: number;
-}
-
-export interface HourlyClicks {
-  hour: number;
-  clicks: number;
-}
-
-export interface TopJobByClicks {
-  job_id: string;
-  title: string;
-  company: string;
-  apply_url: string | null;
-  click_count: number;
-}
-
-export interface DayClickStats {
-  date: string;
-  total_clicks: number;
-  unique_jobs: number;
-  unique_users: number;
-  anonymous_clicks: number;
-  clicks_by_hour: HourlyClicks[];
-  top_jobs: TopJobByClicks[];
-}
-
-export interface AdminMaintenanceStatus {
-  readonly enabled: boolean;
-  readonly message?: string | null;
-  readonly updated_at?: string | null;
-}
+export type ClicksByUser = z.infer<typeof ClicksByUserSchema>;
+export type HourlyClicks = z.infer<typeof HourlyClicksSchema>;
+export type TopJobByClicks = z.infer<typeof TopJobByClicksSchema>;
+export type DayClickStats = z.infer<typeof DayClickStatsSchema>;
+export type AdminMaintenanceStatus = Readonly<z.infer<typeof MaintenanceStatusSchema>>;
 
 export type AdminOverview = z.infer<typeof AdminOverviewSchema>;
 export type AdminDailyActivity = z.infer<typeof AdminDailyActivitySchema>;
@@ -140,6 +82,9 @@ export type BoardStats = z.infer<typeof BoardStatsSchema>;
 export type BoardSourceStats = z.infer<typeof BoardSourceStatsSchema>;
 export type AdminBoard = z.infer<typeof AdminBoardSchema>;
 export type PipelineCommand = z.infer<typeof PipelineCommandSchema>;
+export type PipelineRun = z.infer<typeof PipelineRunSchema>;
+export type PipelineStats = z.infer<typeof PipelineStatsSchema>;
+export type PipelineRunsListResponse = z.infer<typeof PipelineRunsListResponseSchema>;
 export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
 export type AuditLogFacets = z.infer<typeof AuditLogFacetsSchema>;
 export type AdminMcpKey = z.infer<typeof AdminMcpKeySchema>;

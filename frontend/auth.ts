@@ -2,6 +2,7 @@ import NextAuth from 'next-auth';
 import GitHub from 'next-auth/providers/github';
 import Google from 'next-auth/providers/google';
 import type { DefaultSession } from 'next-auth';
+import type { JWT } from 'next-auth/jwt';
 import { SESSION_MAX_AGE_SECONDS, SESSION_UPDATE_AGE_SECONDS } from '@/lib/constants';
 import { BACKEND_URL as backendBaseUrl } from '@/lib/config';
 import { getClientForwardHeaders } from '@/lib/client-forward-headers';
@@ -21,15 +22,6 @@ if (!authSecret && process.env.NEXT_PHASE !== 'phase-production-build') {
 }
 
 export type OAuthProviderName = 'github' | 'google';
-
-type AuthToken = {
-  backendToken?: string;
-  /** Expiry (epoch seconds) of backendToken, decoded from its payload. */
-  backendTokenExp?: number;
-  id?: string;
-  name?: string | null;
-  picture?: string | null;
-};
 
 const MAX_NAME_LENGTH = 100;
 
@@ -61,7 +53,7 @@ const enabledOAuthProviders = getEnabledOAuthProviderNames();
  * trimmed, length-capped display name is accepted; the avatar is never taken
  * from the client.
  */
-export function updateSessionToken(token: AuthToken, session: unknown) {
+export function updateSessionToken(token: Pick<JWT, 'name'>, session: unknown) {
   if (!session || typeof session !== 'object') return;
   if (!('name' in session)) return;
   const name = (session as { name?: unknown }).name;
@@ -175,7 +167,7 @@ function exchangeOnce(account: OAuthAccount): Exchange {
   return exchange;
 }
 
-async function attachOAuthToken(token: AuthToken, account: OAuthAccount): Promise<void> {
+async function attachOAuthToken(token: JWT, account: OAuthAccount): Promise<void> {
   try {
     const { accessToken, userId } = await exchangeOnce(account);
     token.backendToken = accessToken;
@@ -188,16 +180,19 @@ async function attachOAuthToken(token: AuthToken, account: OAuthAccount): Promis
   }
 }
 
-// Extend the session type with the backend identity kept in the encrypted Auth.js JWT.
+// Extend the session and JWT types with the backend identity kept in the encrypted Auth.js JWT.
 declare module 'next-auth' {
   interface Session {
     user: {
       id?: string;
     } & DefaultSession['user'];
   }
+}
 
+declare module 'next-auth/jwt' {
   interface JWT {
     backendToken?: string; // Our backend JWT token
+    /** Expiry (epoch seconds) of backendToken, decoded from its payload. */
     backendTokenExp?: number;
     id?: string;
   }
@@ -253,15 +248,14 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
 
       // Also covers sessions issued before the expiry was recorded.
-      const authToken = token as AuthToken;
-      if (authToken.backendToken && (account || !authToken.backendTokenExp)) {
-        authToken.backendTokenExp = decodeJwtExp(authToken.backendToken);
+      if (token.backendToken && (account || !token.backendTokenExp)) {
+        token.backendTokenExp = decodeJwtExp(token.backendToken);
       }
 
       // The backend JWT (24h) can expire while the rolling Auth.js session is
       // still valid; every backend call would then 401 while the user still
       // looks signed in. Returning null makes Auth.js clear the session cookie.
-      if (isBackendTokenExpired(authToken)) {
+      if (isBackendTokenExpired(token)) {
         return null;
       }
 
@@ -269,10 +263,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
     async session({ session, token }) {
       // Only expose user ID - backendToken stays in server-side JWT only
-      session.user.id = token.id as string;
-      session.user.name = (token.name as string) ?? null;
-      session.user.email = (token.email as string) ?? null;
-      session.user.image = (token.picture as string) ?? null;
+      session.user.id = token.id ?? '';
+      session.user.name = token.name ?? null;
+      session.user.email = token.email ?? '';
+      session.user.image = token.picture ?? null;
       return session;
     },
   },

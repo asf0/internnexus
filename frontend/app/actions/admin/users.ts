@@ -1,11 +1,6 @@
 'use server';
 
-import {
-  AdminUserSchema,
-  CurrentAdminInfoSchema,
-  PaginatedResponseSchema,
-  UserClickSchema,
-} from '@/lib/schemas';
+import { AdminUserSchema, PaginatedResponseSchema, UserClickSchema } from '@/lib/schemas';
 import { fetchAdminEndpoint, fetchAdminText } from '@/lib/admin-api';
 import { isUuid } from '@/lib/utils';
 import type { AdminUser, PaginatedResponse, UserClick, UsersListParams } from './types';
@@ -96,15 +91,6 @@ export async function reactivateUser(
   );
   if ('error' in result) return { success: false, error: result.error };
   return { success: true };
-}
-
-export async function fetchCurrentAdmin() {
-  return fetchAdminEndpoint<{ id: string; role: 'admin' | 'super_admin' }>(
-    '/admin/me',
-    { cache: 'no-store' },
-    CurrentAdminInfoSchema,
-    'Failed to fetch admin info'
-  );
 }
 
 export async function deleteUser(userId: string): Promise<{ success: boolean; error?: string }> {

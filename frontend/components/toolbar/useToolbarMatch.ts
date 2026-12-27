@@ -211,6 +211,5 @@ export function useToolbarMatch() {
     handleProfileResumeMatch,
     handleResumeFormSubmit,
     clearMatches,
-    applyMatchResponse,
   };
 }

@@ -11,7 +11,6 @@ export function buildJobFilterParams(filters: JobFilters): URLSearchParams {
   if (filters.job_type) params.set('job_type', filters.job_type);
   if (filters.work_mode) params.set('work_mode', filters.work_mode);
   if (filters.posted_within) params.set('posted_within', filters.posted_within);
-  if (filters.match_ids) params.set('match_ids', filters.match_ids);
   if (filters.saved_only) params.set('saved_only', filters.saved_only);
   params.set('page_size', filters.page_size?.toString() || DEFAULT_PAGE_SIZE.toString());
   return params;

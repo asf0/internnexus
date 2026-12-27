@@ -36,8 +36,7 @@ function formatNotificationPayload(payload: Record<string, unknown>): string {
     .map(([key, value]) => `${key}: ${String(value)}`);
   if (parts.length > 0) return parts.join(' | ');
 
-  const fallback = JSON.stringify(payload);
-  return fallback.length > 140 ? `${fallback.slice(0, 140)}...` : fallback;
+  return JSON.stringify(payload);
 }
 
 function formatNotificationType(type: string): string {
@@ -59,11 +58,10 @@ export default function ProfileExtras({
   initialResume,
   resumeLoadError,
   initialNotifications,
-  initialSavedJobs,
+  initialSavedJobs: savedJobs,
 }: Readonly<ProfileExtrasProps>) {
   const [resume, setResume] = useState<UserResume | null>(initialResume);
   const [notifications, setNotifications] = useState<NotificationItem[]>(initialNotifications);
-  const [savedJobs] = useState<SavedJobRecord[]>(initialSavedJobs);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'error' | 'success' | 'info';
