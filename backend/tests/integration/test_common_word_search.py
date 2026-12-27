@@ -212,6 +212,7 @@ async def test_title_searches_use_the_title_index(service, jobs, db_session) -> 
 @pytest.mark.parametrize(("query", "expected"), [("search=manager", True), ("job_type=internship", False)])
 async def test_the_location_facet_is_planned_for_text_search_too(client, monkeypatch, query, expected) -> None:
     from app.api import jobs as jobs_api
+    from app.services.jobs import search as search_service_module
 
     asked: list[bool] = []
 
@@ -219,7 +220,7 @@ async def test_the_location_facet_is_planned_for_text_search_too(client, monkeyp
         asked.append(text_search)
         return heavy_query_session(factory, text_search=text_search)
 
-    monkeypatch.setattr(jobs_api, "heavy_query_session", recording)
+    monkeypatch.setattr(search_service_module, "heavy_query_session", recording)
     monkeypatch.setattr(jobs_api, "get_search_cache_store", InMemoryCacheService)
 
     assert (await client.get(f"/jobs/filters/locations?{query}")).status_code == 200
