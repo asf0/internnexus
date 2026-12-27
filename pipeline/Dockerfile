@@ -20,9 +20,6 @@ RUN cd pipeline && uv sync --frozen --no-dev --no-editable
 
 FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS runtime
 
-ARG VCS_REF=unknown
-LABEL org.opencontainers.image.revision=$VCS_REF
-
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /app/data \
@@ -38,3 +35,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app
 USER appuser
 CMD ["internnexus-pipeline", "-c"]
+
+# Keep the per-commit revision out of RUN cache keys.
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF
