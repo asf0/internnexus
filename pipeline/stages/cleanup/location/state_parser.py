@@ -11,9 +11,11 @@ from pipeline.stages.cleanup.location.constants import (
     CANADIAN_PROVINCES,
     COUNTRY_AUSTRALIA,
     COUNTRY_CANADA,
+    COUNTRY_FRANCE,
     COUNTRY_GERMANY,
     COUNTRY_INDIA,
     COUNTRY_NAMES_AS_STATES,
+    COUNTRY_UNITED_KINGDOM,
     COUNTRY_UNITED_STATES,
     FRENCH_REGIONS,
     GERMAN_STATES,
@@ -26,6 +28,20 @@ from pipeline.stages.cleanup.location.constants import (
     UK_REGIONS,
     US_STATES_FULL,
 )
+
+_STATE_TO_COUNTRY: dict[str, str] = {
+    **{state: COUNTRY_CANADA for state in CANADIAN_PROVINCES},
+    **{state: COUNTRY_UNITED_STATES for state in US_STATES_FULL},
+    **{state: COUNTRY_INDIA for state in INDIAN_STATES},
+    **{state: COUNTRY_AUSTRALIA for state in AUSTRALIAN_STATES},
+    **{state: COUNTRY_GERMANY for state in GERMAN_STATES},
+    **{state: COUNTRY_UNITED_KINGDOM for state in UK_REGIONS},
+    **{state: COUNTRY_FRANCE for state in FRENCH_REGIONS},
+    **{state: "Italy" for state in ITALIAN_REGIONS},
+    **{state: "Spain" for state in SPANISH_REGIONS},
+    **{state: "Mexico" for state in MEXICAN_STATES},
+    **{state: "Brazil" for state in BRAZILIAN_STATES},
+}
 
 
 #: Countries whose two-letter region codes can be expanded. Other countries'
@@ -83,22 +99,7 @@ def _match_full_state_name(text_clean: str) -> str | None:
     if not text_clean or len(text_clean) <= 2:
         return None
 
-    text_lower = text_clean.lower()
-    all_known_states = (
-        CANADIAN_PROVINCES
-        | INDIAN_STATES
-        | AUSTRALIAN_STATES
-        | GERMAN_STATES
-        | UK_REGIONS
-        | US_STATES_FULL
-        | FRENCH_REGIONS
-        | ITALIAN_REGIONS
-        | SPANISH_REGIONS
-        | MEXICAN_STATES
-        | BRAZILIAN_STATES
-    )
-
-    if text_lower in all_known_states:
+    if text_clean.lower() in _STATE_TO_COUNTRY:
         return text_clean.title()
     return None
 
@@ -133,25 +134,7 @@ def infer_country_from_state(state: str | None) -> str | None:
     """Infer country from state/province name."""
     if not state:
         return None
-
-    state_lower = state.lower()
-
-    if state_lower in CANADIAN_PROVINCES:
-        return COUNTRY_CANADA
-
-    if state_lower in US_STATES_FULL:
-        return COUNTRY_UNITED_STATES
-
-    if state_lower in INDIAN_STATES:
-        return COUNTRY_INDIA
-
-    if state_lower in AUSTRALIAN_STATES:
-        return COUNTRY_AUSTRALIA
-
-    if state_lower in GERMAN_STATES:
-        return COUNTRY_GERMANY
-
-    return None
+    return _STATE_TO_COUNTRY.get(state.lower())
 
 
 def normalize_state_name(state: str | None) -> str | None:

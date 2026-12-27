@@ -60,7 +60,7 @@ def test_extract_canonical_category_rejects_unmappable_text():
 
 
 def test_map_category_strict_handles_common_short_aliases():
-    assert _map_category_strict("sre") == "software_engineering"
+    assert _map_category_strict("sre") == "devops"
     assert _map_category_strict("hrbp") == "hr"
     assert _map_category_strict("welder") == "skilled_trades"
     assert _map_category_strict("roofing") == "construction"
@@ -97,7 +97,7 @@ def test_map_category_strict_handles_recent_long_tail_aliases():
 def test_map_category_strict_handles_latest_run_tail_aliases():
     assert _map_category_strict("government_sales") == "sales"
     assert _map_category_strict("global_account_executive") == "sales"
-    assert _map_category_strict("graphic_designer") == "marketing"
+    assert _map_category_strict("graphic_designer") == "product_design"
     assert _map_category_strict("media_management") == "marketing"
     assert _map_category_strict("medical_director_veterinarian") == "healthcare"
     assert _map_category_strict("proposal_coordinator") == "project_management"

@@ -57,15 +57,15 @@ class SingletonManager[T]:
 
     async def aclose(self) -> None:
         """Await cleanup of the current instance and any background closes."""
-        if self._instance is not _UNSET:
-            instance = cast(T, self._instance)
-            if self._aclose is not None:
-                await self._aclose(instance)
-            self._instance = _UNSET
-
-        if self._close_tasks:
-            tasks = tuple(self._close_tasks)
-            await asyncio.gather(*tasks)
+        instance = self._instance
+        self._instance = _UNSET
+        try:
+            if instance is not _UNSET and self._aclose is not None:
+                await self._aclose(cast(T, instance))
+        finally:
+            if self._close_tasks:
+                tasks = tuple(self._close_tasks)
+                await asyncio.gather(*tasks)
 
     def _background_close_done(self, task: asyncio.Task[None]) -> None:
         self._close_tasks.discard(task)

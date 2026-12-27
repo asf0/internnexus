@@ -176,3 +176,40 @@ def test_log_unmapped_category_is_resilient_to_permission_errors(tmp_path, monke
 
     assert "Failed to write unmapped category" in caplog.text
     assert "Permission denied" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_batch_rejection_does_not_pollute_unmapped_with_sibling_canonical_categories(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    raw_batch = json.dumps(
+        [
+            {"id": "0", "category": "software_engineering"},
+            {"id": "1", "category": "sales"},
+            {"id": "2", "category": "unknown"},
+        ]
+    )
+    from pipeline.stages.classification.response_parser import _extract_batch_categories
+
+    classifier = JobClassifier(model="dummy", base_url="http://localhost:8080/v1")
+
+    async def _batch(jobs):
+        return _extract_batch_categories(raw_batch, len(jobs))
+
+    monkeypatch.setattr(classifier._client, "classify_prompt_batch_with_reasons", _batch)
+
+    results = await classifier.classify_batch_with_reasons(
+        [("SWE", "Code"), ("AE", "Sell"), ("Mystery", "Stuff")]
+    )
+
+    assert results == [
+        ("software_engineering", "ok"),
+        ("sales", "ok"),
+        (None, "no_mappable_token"),
+    ]
+    assert not (tmp_path / "unmapped_categories.json").exists()
+    events_path = _rejection_log_path(tmp_path)
+    assert events_path.exists()
+    events = [json.loads(line) for line in events_path.read_text().splitlines() if line]
+    assert len(events) == 1
+    assert events[0]["title"] == "Mystery"

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -32,6 +34,13 @@ logger = logging.getLogger(__name__)
 PARALLEL_BATCHES = 8
 PROGRESS_LOG_EVERY_BATCHES = 5
 MAX_RETRY_QUEUE_MULTIPLIER = 5
+
+
+@dataclass
+class _EmbeddingCounters:
+    success: int = 0
+    errors: int = 0
+    skipped: int = 0
 
 
 async def generate_embeddings(
@@ -117,7 +126,7 @@ async def _run_embedding_pipeline(
 
     effective_parallel_batches = _bounded_parallelism(parallel_batches)
     semaphore = asyncio.Semaphore(effective_parallel_batches)
-    total_success, total_errors, total_skipped = 0, 0, 0
+    counters = _EmbeddingCounters()
     retry_queue: list[tuple[UUID, str, str, int]] = []
 
     completed = False
@@ -128,6 +137,8 @@ async def _run_embedding_pipeline(
             batch_extra["stop_event"] = stop_event
         if quiet_when_empty:
             batch_extra["quiet_when_empty"] = True
+        if "counters" in inspect.signature(_process_batches).parameters:
+            batch_extra["counters"] = counters
         result = await _process_batches(
             db,
             semaphore,
@@ -137,49 +148,51 @@ async def _run_embedding_pipeline(
             pending_estimate=initial_count,
             **batch_extra,
         )
-        total_success, total_errors, total_skipped, retry_queue, _ = result
+        counters.success, counters.errors, counters.skipped, retry_queue, cancelled = result
 
-        if retry_queue and stop_event is not None and stop_event.is_set():
+        if cancelled:
+            logger.warning("Embedding batches were cancelled; skipping retry queue")
+        elif retry_queue and stop_event is not None and stop_event.is_set():
             # Stopped on request: the failed jobs are still unembedded and are
             # picked up by the next sweep or the embed step.
             logger.info("Embedding sweep stopped on request; deferring %d retry(ies)", len(retry_queue))
         elif retry_queue:
-            total_success, total_errors, total_skipped = await _handle_retries(
+            counters.success, counters.errors, counters.skipped = await _handle_retries(
                 retry_queue,
                 embedder,
                 db,
                 semaphore,
                 batch_size,
                 effective_parallel_batches,
-                total_success,
-                total_errors,
-                total_skipped,
+                counters.success,
+                counters.errors,
+                counters.skipped,
             )
-        completed = True
+        completed = not cancelled
 
     except asyncio.CancelledError:
         logger.warning("Embedding generation cancelled. Saving progress...")
         raise
     finally:
         if completed and log_exact_remaining:
-            await _log_final_stats(db, total_success, total_errors, total_skipped)
+            await _log_final_stats(db, counters.success, counters.errors, counters.skipped)
         elif completed:
-            if total_success or total_errors or total_skipped:
+            if counters.success or counters.errors or counters.skipped:
                 logger.info(
                     "Background embedding sweep complete: %d success, %d errors, %d skipped",
-                    total_success,
-                    total_errors,
-                    total_skipped,
+                    counters.success,
+                    counters.errors,
+                    counters.skipped,
                 )
         else:
             # Failing or cancelled: don't spend minutes on the exact count
             # before surfacing the error (e.g. a rejected API key).
-            _log_progress(initial_count, total_success, total_errors, total_skipped)
+            _log_progress(initial_count, counters.success, counters.errors, counters.skipped)
 
-        if total_errors > 0:
+        if counters.errors > 0:
             logger.info(f"Failed jobs logged to: {_get_failed_jobs_log_path()}")
 
-    return total_success, total_errors
+    return counters.success, counters.errors
 
 
 def _bounded_parallelism(parallel_batches: int) -> int:
@@ -242,6 +255,7 @@ async def _process_batches(
     pending_estimate: int | None = None,
     stop_event: asyncio.Event | None = None,
     quiet_when_empty: bool = False,
+    counters: _EmbeddingCounters | None = None,
 ) -> tuple[int, int, int, list[tuple[UUID, str, str, int]], bool]:
     """Process all batches of jobs in a rolling window.
 
@@ -298,6 +312,10 @@ async def _process_batches(
             total_success, total_errors, total_skipped = _accumulate_results(
                 results, total_success, total_errors, total_skipped, retry_queue, batch_size
             )
+            if counters is not None:
+                counters.success = total_success
+                counters.errors = total_errors
+                counters.skipped = total_skipped
             if not stopping and len(retry_queue) >= retry_queue_limit:
                 logger.warning(
                     "Stopping embedding collection early because retry queue reached %d jobs; "
@@ -374,9 +392,7 @@ def _accumulate_results(
             retry_queue.extend(
                 (job_id, error_type, message, 0) for job_id, error_type, message in retryable_items
             )
-            # Some batch implementations report every failed attempt as an
-            # error. Retryable attempts are pending work, not final failures.
-            total_errors += max(len(permanent_ids), errors - len(retryable_items))
+            total_errors += errors + len(permanent_ids)
     return total_success, total_errors, total_skipped
 
 

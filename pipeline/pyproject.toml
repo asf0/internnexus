@@ -64,11 +64,10 @@ packages = [
 [tool.setuptools.package-data]
 "pipeline" = [
     "pipeline.yaml",
-    "data/*.json",
-    "data/*/*.json",
-    "stages/cleanup/location/data/*.json",
-    "stages/cleanup/data/*.json",
-    "data/*.jsonl",
+    "data/category_mapping.json",
+    "data/companies.json",
+    "stages/cleanup/data/cleanup_overrides.json",
+    "stages/cleanup/location/data/location_constants.json",
 ]
 
 [tool.ruff]

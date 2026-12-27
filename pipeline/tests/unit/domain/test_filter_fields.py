@@ -43,7 +43,11 @@ def test_job_type_from_title(title, stored, expected) -> None:
         ("Engineer", "Remote - US", "hybrid", "hybrid"),
         ("Engineer", "Hybrid, London", None, "hybrid"),
         ("Engineer, on-site", "London", None, "on_site"),
+        ("Engineer", "On-site, New York", None, "on_site"),
+        ("In-office Engineer", "New York", None, "on_site"),
+        ("Onsite Engineer", "New York", None, "on_site"),
         ("Engineer", "In-Office: London", None, "on_site"),
+        ("Nonremote Engineer", "New York", None, None),
         ("Remote Sensing Scientist", "Boulder", None, None),
         ("Engineer", "", None, None),
     ],
@@ -62,6 +66,29 @@ def test_rules_are_stable_when_applied_to_their_own_result() -> None:
 def test_the_adapters_and_the_stored_columns_share_one_intern_rule() -> None:
     from pipeline.stages.ingest.sources import utils
 
-    for title in ("Data Intern", "Intern Accountmanager", "Accountant", "Summer Internships", "intern_2027"):
+    for title in (
+        "Data Intern",
+        "Intern Accountmanager",
+        "Accountant",
+        "Summer Internships",
+        "intern_2027",
+        "Software Internhip",
+    ):
         for field, stored in (("Full-time", "full_time"), (None, None)):
             assert utils.resolve_job_type(title, field) == job_type_from_title(title, stored), title
+    assert job_type_from_title("Software Internhip", None) is None
+
+
+def test_the_adapters_and_the_stored_columns_share_one_work_mode_rule() -> None:
+    from pipeline.stages.ingest.sources import utils
+
+    cases = [
+        ("Engineer", "On-site, New York"),
+        ("In-office Engineer", "New York"),
+        ("Onsite Engineer", "New York"),
+        ("Nonremote Engineer", "New York"),
+        ("Work remotely", "Anywhere"),
+        ("Remote Sensing Scientist", "Boulder, CO"),
+    ]
+    for title, location in cases:
+        assert utils.detect_work_mode_from_text(title, location) == work_mode_from_text(title, location, None)

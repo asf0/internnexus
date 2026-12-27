@@ -45,9 +45,14 @@ class TestCliLazyExports:
             "run_pipeline",
         }
 
-    def test_each_submodule_is_accessible(self) -> None:
+    def test_each_submodule_is_accessible_via_getattr(self) -> None:
         for name in pipeline.cli.__all__:
-            mod = importlib.import_module(f"pipeline.cli.{name}")
+            mod = getattr(pipeline.cli, name)
             assert mod is not None
             assert hasattr(mod, "__name__")
-            assert mod.__name__.startswith("pipeline.cli.")
+            assert mod.__name__ == f"pipeline.cli.{name}"
+            assert pipeline.cli.__getattr__(name) is mod
+
+    def test_no_false_positive_exports(self) -> None:
+        with __import__("pytest").raises(AttributeError):
+            getattr(pipeline.cli, "nonexistent_export")

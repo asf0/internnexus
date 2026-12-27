@@ -88,10 +88,10 @@ async def test_failed_command_records_run_id_and_restores_options(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_later_full_runs_merge_into_an_earlier_full_run(monkeypatch) -> None:
+async def test_later_full_runs_merge_into_an_earlier_succeeded_full_run(monkeypatch) -> None:
     queue = [
         _command(step="embed"),
-        _command(step=None, test_mode=True),
+        _command(step=None),
         _command(step=None),
         _command(step="classify"),
         _command(dry_run=True),
@@ -106,8 +106,6 @@ async def test_later_full_runs_merge_into_an_earlier_full_run(monkeypatch) -> No
     async def _run(runner, command, _logger):
         ran.append((command.step, command.dry_run))
         runner.last_command_run_id = "run-1"
-        if command.step is None and command.test_mode:
-            raise RuntimeError("boom")  # a failed ingest still counts as the ingest
 
     async def _completed(command_id, outcome, run_id, claimed_at=None):
         merged.append((outcome["merged"], run_id))
@@ -118,9 +116,73 @@ async def test_later_full_runs_merge_into_an_earlier_full_run(monkeypatch) -> No
 
     result = await services.run_pending_commands(SimpleNamespace(), _LOG)
 
-    assert result == (5, True, 1)
+    assert result == (5, True, 0)
     assert ran == [("embed", False), (None, False), ("classify", False), (None, True)]
     assert merged == [(True, "run-1")]
+
+
+@pytest.mark.asyncio
+async def test_later_full_run_is_released_not_merged_when_earlier_full_run_failed(monkeypatch) -> None:
+    first_full = _command(step=None)
+    second_full = _command(step=None, started_at="claim-2")
+    queue = [first_full, second_full]
+    released = []
+
+    async def _claim():
+        return queue.pop(0) if queue else None
+
+    async def _run(runner, _command, _logger):
+        runner.last_command_run_id = "failed-run-1"
+        raise RuntimeError("boom")
+
+    completed = AsyncMock(side_effect=AssertionError("must not mark second full run completed"))
+    monkeypatch.setattr(services, "claim_next_pending_command", _claim)
+    monkeypatch.setattr(services, "run_pipeline_command", _run)
+    monkeypatch.setattr(services, "mark_command_completed", completed)
+    monkeypatch.setattr(services, "release_command", AsyncMock(side_effect=lambda cid, cat=None: released.append((cid, cat))))
+
+    result = await services.run_pending_commands(SimpleNamespace(), _LOG)
+
+    assert result == (1, True, 1)
+    assert released == [(second_full.id, "claim-2")]
+    completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_opts", "second_opts"),
+    [
+        ({"process_all": False}, {"process_all": True}),
+        ({"test_mode": True}, {"test_mode": False}),
+        ({"limit": 10}, {"limit": None}),
+        ({"limit": 10}, {"limit": 50}),
+    ],
+)
+async def test_narrower_full_run_does_not_swallow_broader_queued_full_run(
+    monkeypatch, first_opts, second_opts
+) -> None:
+    first_full = _command(step=None, **first_opts)
+    second_full = _command(step=None, **second_opts)
+    queue = [first_full, second_full]
+    released = []
+
+    async def _claim():
+        return queue.pop(0) if queue else None
+
+    async def _run(runner, _command, _logger):
+        runner.last_command_run_id = "run-1"
+
+    completed = AsyncMock(side_effect=AssertionError("narrower run must not merge broader run"))
+    monkeypatch.setattr(services, "claim_next_pending_command", _claim)
+    monkeypatch.setattr(services, "run_pipeline_command", _run)
+    monkeypatch.setattr(services, "mark_command_completed", completed)
+    monkeypatch.setattr(services, "release_command", AsyncMock(side_effect=lambda cid, _cat=None: released.append(cid)))
+
+    result = await services.run_pending_commands(SimpleNamespace(), _LOG)
+
+    assert result == (1, True, 0)
+    assert released == [second_full.id]
+    completed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -251,3 +313,63 @@ async def test_ingest_step_refuses_while_another_run_is_live(busy_run_lock) -> N
 
     with pytest.raises(AnotherRunActiveError):
         await services.run_selected_step(runner, SimpleNamespace(step="ingest", delete_inactive=False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_step", ["delete_inactive", "discover", "unknown_step"])
+async def test_run_selected_step_rejects_invalid_or_unsupported_steps_before_locks(busy_run_lock, bad_step) -> None:
+    runner = SimpleNamespace(dry_run=False)
+
+    with pytest.raises(ValueError):
+        await services.run_selected_step(
+            runner, SimpleNamespace(step=bad_step, delete_inactive=False, test=False, limit=None)
+        )
+
+    assert busy_run_lock == []
+
+
+@pytest.mark.asyncio
+async def test_continuous_loop_marks_stuck_running_row_failed_when_abandoning(monkeypatch) -> None:
+    from pipeline.infra.models import PipelineRunStatus
+
+    stuck_id = uuid4()
+    stuck_status = PipelineRunStatus.running
+    marked_failed: list[tuple] = []
+    sleeps = 0
+
+    class _Runner:
+        config = SimpleNamespace(pipeline=SimpleNamespace(backoff_on_error=1, max_backoff_multiplier=1))
+        resume_run_id = None
+
+        async def run(self):
+            raise RuntimeError("stuck in running")
+
+    async def _get_incomplete():
+        if stuck_status == PipelineRunStatus.running:
+            return SimpleNamespace(id=stuck_id, status=stuck_status)
+        return None
+
+    async def _mark_failed(run_id, reason):
+        nonlocal stuck_status
+        marked_failed.append((run_id, reason))
+        stuck_status = PipelineRunStatus.failed
+
+    async def _sleep(_seconds):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= services.MAX_CONSECUTIVE_RESUMES + 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(services, "claim_next_pending_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(services, "cleanup_resources", AsyncMock())
+    monkeypatch.setattr(services, "mark_unresumable_run_failed", _mark_failed)
+    monkeypatch.setattr(services.asyncio, "sleep", _sleep)
+
+    with pytest.raises(KeyboardInterrupt):
+        await services.run_continuous_loop(
+            runner=_Runner(), interval=1, get_incomplete_run=_get_incomplete, logger=_LOG
+        )
+
+    assert len(marked_failed) == 1
+    assert marked_failed[0][0] == stuck_id
+    assert stuck_status == PipelineRunStatus.failed

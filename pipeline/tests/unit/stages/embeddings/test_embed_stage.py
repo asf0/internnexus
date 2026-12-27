@@ -358,3 +358,84 @@ async def test_generate_embeddings_forwards_stop_event_only_when_given(monkeypat
     await embed_stage.generate_embeddings(stop_event=stop)
 
     assert calls == [{}, {"stop_event": stop}]
+
+
+@pytest.mark.asyncio
+async def test_mid_run_error_logs_partial_progress_and_failed_log_path(monkeypatch, caplog):
+    fetch, _ = _id_source(2, batch_size=10)
+    progress: list[tuple] = []
+
+    async def _estimate(_db):
+        return 100
+
+    async def _batch(_sem, _job_ids, _embedder, batch_num, retry_attempt=0):
+        if batch_num == 1:
+            return BatchResult(10, 2, 1, [])
+        raise EmbeddingAuthError("401")
+
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", _estimate)
+    monkeypatch.setattr(embed_stage, "_fetch_job_ids_batch", fetch)
+    monkeypatch.setattr(embed_stage, "_process_with_semaphore", _batch)
+    monkeypatch.setattr(embed_stage, "_bounded_parallelism", lambda _n: 1)
+    monkeypatch.setattr(embed_stage, "_log_progress", lambda *args: progress.append(args))
+    monkeypatch.setattr(embed_stage, "_get_failed_jobs_log_path", lambda: "/tmp/failed_jobs.jsonl")
+
+    with caplog.at_level("INFO"):
+        with pytest.raises(EmbeddingAuthError):
+            await embed_stage._run_embedding_pipeline(object(), object(), batch_size=10, parallel_batches=1)
+
+    assert progress == [(100, 10, 2, 1)]
+    assert "Failed jobs logged to: /tmp/failed_jobs.jsonl" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batches_skip_retries_and_exact_count(monkeypatch):
+    async def _estimate(_db):
+        return 10
+
+    async def _batches(*_args, **_kwargs):
+        return 3, 0, 0, [(uuid.uuid4(), "rate_limit", "429", 0)], True
+
+    async def _forbidden(*_args, **_kwargs):
+        raise AssertionError("must not run after cancelled batches")
+
+    monkeypatch.setattr(embed_stage, "_get_pending_count_estimate", _estimate)
+    monkeypatch.setattr(embed_stage, "_process_batches", _batches)
+    monkeypatch.setattr(embed_stage, "_handle_retries", _forbidden)
+    monkeypatch.setattr(embed_stage, "_log_final_stats", _forbidden)
+    monkeypatch.setattr(embed_stage, "_bounded_parallelism", lambda n: n)
+
+    success, errors = await embed_stage._run_embedding_pipeline(object(), object(), batch_size=10, parallel_batches=1)
+    assert (success, errors) == (3, 0)
+
+
+def test_accumulate_results_keeps_permanent_and_db_errors_alongside_retryable_failures():
+    from internnexus_core.embedding import RateLimitError
+
+    retry_queue: list = []
+    batch = BatchResult(
+        5,
+        2,
+        0,
+        [(uuid.uuid4(), RateLimitError("429")), (uuid.uuid4(), RateLimitError("429"))],
+    )
+    success, errors, skipped = embed_stage._accumulate_results([batch], 0, 0, 0, retry_queue, 10)
+    assert (success, errors, skipped) == (5, 2, 0)
+    assert len(retry_queue) == 2
+
+
+def test_batch_embedder_logs_skipped_entries_directly_via_skipped_logger(monkeypatch):
+    from pipeline.stages.embeddings import batch_embedder
+
+    assert not hasattr(batch_embedder, "_append_jsonl_batch")
+    logged: list[list[dict]] = []
+    monkeypatch.setattr(batch_embedder._skipped_logger, "log_many", lambda entries: logged.append(list(entries)))
+    job = SimpleNamespace(id=uuid.uuid4(), company="Acme", title="Intern", description_text="short")
+
+    jobs_in_db, texts, skipped = batch_embedder._prepare_job_texts([job])  # type: ignore[list-item]
+
+    assert jobs_in_db == []
+    assert texts == []
+    assert len(skipped) == 1
+    assert len(logged) == 1
+    assert logged[0][0]["reason"] == "too_short"

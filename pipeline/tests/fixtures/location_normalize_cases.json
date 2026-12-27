@@ -318,9 +318,9 @@
     {
       "input": "Paris, Ile-de-France, France",
       "expected": {
-        "full": "Paris, France",
+        "full": "Paris, Ile-de-France, France",
         "city": "Paris",
-        "state": null,
+        "state": "Ile-de-France",
         "country": "France",
         "all_cities": "Paris",
         "is_remote": false,

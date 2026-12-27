@@ -32,6 +32,8 @@ class LeverClient(PipelineATSClient):
         return {"mode": "json"}
 
     def _extract_jobs(self, payload: Any) -> list[dict[str, Any]]:
+        if not isinstance(payload, list):
+            raise ValueError(f"Expected JSON list from Lever API, got {type(payload).__name__}")
         return payload
 
     def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:

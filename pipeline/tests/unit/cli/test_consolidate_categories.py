@@ -307,3 +307,58 @@ async def test_main_list_canonical_does_not_open_db_session(monkeypatch):
 
     result = await cc.main(argv=[])
     assert result == 0
+
+
+# ---------------------------------------------------------------------------
+# analyze_consolidation & apply_consolidation (mixed-case normalization)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_analyze_consolidation_marks_mixed_case_categories_for_change(monkeypatch):
+    fake_session = AsyncMock()
+    monkeypatch.setattr(
+        cc,
+        "get_category_stats",
+        AsyncMock(return_value={"Finance": 5, "Software_Engineering": 3, "finance": 10}),
+    )
+    monkeypatch.setattr(cc, "get_total_jobs", AsyncMock(return_value=18))
+    monkeypatch.setattr(cc, "get_null_count", AsyncMock(return_value=0))
+
+    analysis = await cc.analyze_consolidation(fake_session)
+
+    assert analysis["already_canonical"] == 10
+    assert analysis["will_change"] == 8
+    assert analysis["changes"]["Finance"] == {"action": "change", "count": 5, "canonical": "finance"}
+    assert analysis["changes"]["Software_Engineering"] == {
+        "action": "change",
+        "count": 3,
+        "canonical": "software_engineering",
+    }
+    assert analysis["changes"]["finance"] == {"action": "keep", "count": 10, "canonical": "finance"}
+
+
+@pytest.mark.asyncio
+async def test_apply_consolidation_updates_mixed_case_categories(monkeypatch):
+    fake_session = AsyncMock()
+    stats_calls = [
+        {"Finance": 5, "Software_Engineering": 3, "finance": 10},
+        {"finance": 15, "software_engineering": 3},
+    ]
+    monkeypatch.setattr(cc, "get_category_stats", AsyncMock(side_effect=stats_calls))
+    updated: list[tuple[str, str | None]] = []
+
+    async def fake_consolidate(_session, original_cat, canonical, total, _batch_size, _total_processed):
+        updated.append((original_cat, canonical))
+        return total
+
+    monkeypatch.setattr(cc, "_consolidate_category", fake_consolidate)
+
+    result = await cc.apply_consolidation(fake_session, batch_size=100)
+
+    assert updated == [
+        ("Finance", "finance"),
+        ("Software_Engineering", "software_engineering"),
+    ]
+    assert result["total_processed"] == 8
+    assert result["updated_counts"] == {"finance": 5, "software_engineering": 3}

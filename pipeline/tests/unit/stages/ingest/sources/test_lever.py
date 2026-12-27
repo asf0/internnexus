@@ -60,3 +60,10 @@ def test_lever_normalizer_populates_posted_at_from_created_at() -> None:
     assert jobs[0].posted_at.year == 2023
     assert jobs[0].source == "lever"
     assert jobs[0].company == "example"
+
+
+def test_lever_rejects_unexpected_non_list_json_payload() -> None:
+    client = object.__new__(LeverClient)
+
+    with pytest.raises(ValueError, match="Expected JSON list"):
+        client._extract_jobs({"ok": False, "error": "rate limit"})

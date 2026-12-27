@@ -127,9 +127,22 @@ class TestWheelContents:
     def test_package_data_in_wheel(self, wheel_path: Path, wheel_names: set[str]) -> None:
         expected = [
             "pipeline/pipeline.yaml",
+            "pipeline/data/category_mapping.json",
+            "pipeline/data/companies.json",
+            "pipeline/stages/cleanup/data/cleanup_overrides.json",
+            "pipeline/stages/cleanup/location/data/location_constants.json",
         ]
         missing = [e for e in expected if e not in wheel_names]
         assert missing == [], f"Package data missing from wheel: {missing}"
+
+    def test_no_runtime_artifacts_in_wheel(self, wheel_path: Path, wheel_names: set[str]) -> None:
+        allowed_data = {
+            "pipeline/data/category_mapping.json",
+            "pipeline/data/companies.json",
+        }
+        data_files = {n for n in wheel_names if n.startswith("pipeline/data/")}
+        unexpected = sorted(data_files - allowed_data)
+        assert unexpected == [], f"Unexpected runtime/stale data files bundled in wheel: {unexpected}"
 
     def test_source_modules_in_wheel(self, wheel_path: Path, wheel_names: set[str]) -> None:
         missing: list[str] = []

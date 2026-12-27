@@ -128,3 +128,35 @@ async def test_auth_error_during_retries_stops_instead_of_logging_jobs(monkeypat
 def test_retry_after_is_honoured_up_to_a_ceiling(retry_after, delay):
     queue = [(uuid4(), "rate_limit", f"rate limited. Retry-After: {retry_after}", 0)]
     assert retry_handler._retry_delay(queue, 1, lambda: 0.0) == delay
+
+
+@pytest.mark.asyncio
+async def test_retry_queue_preserves_permanent_errors_when_later_batches_have_retryable_failures(monkeypatch):
+    from internnexus_core.embedding import RateLimitError
+
+    ids = [uuid4(), uuid4(), uuid4(), uuid4()]
+    outcomes = iter(
+        [
+            (0, 2, 0, []),
+            (0, 0, 0, [(ids[2], RateLimitError("429")), (ids[3], RateLimitError("429"))]),
+            (2, 0, 0, []),
+        ]
+    )
+
+    async def fake_sleep(_d):
+        return None
+
+    async def fake_process(*_a, **_k):
+        return next(outcomes)
+
+    monkeypatch.setattr(retry_handler, "_process_with_semaphore", fake_process)
+    success, errors, skipped, remaining = await retry_handler._process_retry_queue(
+        [(i, "rate_limit", "429", 0) for i in ids],
+        embedder=object(),
+        db=object(),
+        semaphore=asyncio.Semaphore(1),
+        batch_size=2,
+        sleep=fake_sleep,
+    )
+
+    assert (success, errors, skipped, remaining) == (2, 2, 0, [])

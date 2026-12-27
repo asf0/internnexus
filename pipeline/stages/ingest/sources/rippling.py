@@ -95,8 +95,19 @@ class RipplingClient(PipelineATSClient):
             else:
                 to_fetch.append(item)
 
+        def normalize_item(item: dict[str, Any], detail: dict[str, Any]) -> JobSchema | None:
+            try:
+                return self._normalize_job(company_slug, item, detail)
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                logger.warning("Skipping malformed rippling posting for %s: %s", company_slug, exc)
+                return None
+
         try:
-            details = self._fetch_details(to_fetch, lambda item: f"{self._jobs_url(company_slug)}/{quote(str(item['uuid']), safe='')}")
+            details = self._fetch_details(
+                to_fetch,
+                lambda item: f"{self._jobs_url(company_slug)}/{quote(str(item['uuid']), safe='')}",
+                normalize_item=normalize_item,
+            )
         except Exception:
             if not unchanged:
                 raise
@@ -105,16 +116,10 @@ class RipplingClient(PipelineATSClient):
             details.failed = len(to_fetch)
             details.failed_items.extend(to_fetch)
 
-        normalized: list[JobSchema] = []
-        for item, detail in details:
-            try:
-                normalized.append(self._normalize_job(company_slug, item, detail))
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed rippling posting for %s: %s", company_slug, exc)
-
-        if not unchanged:
-            return self._board_jobs(details, normalized)
+        normalized = [job for _, job in details]
         failed = frozenset(str(item["uuid"]) for item in details.failed_items)
+        if not unchanged and not failed:
+            return normalized
         return ListedJobs(normalized, unchanged_posting_ids=frozenset(unchanged), failed_posting_ids=failed)
 
     def _normalize_job(self, company_slug: str, item: dict[str, Any], detail: dict[str, Any]) -> JobSchema:

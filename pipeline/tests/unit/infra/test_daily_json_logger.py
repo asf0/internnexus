@@ -62,3 +62,34 @@ def test_log_files_are_owner_only(tmp_path) -> None:
     logger.log({"id": 1})
 
     assert stat.S_IMODE(logger.path_for().stat().st_mode) == 0o600
+
+
+def test_fchmod_error_closes_descriptor_without_leaking(tmp_path, monkeypatch) -> None:
+    import os
+
+    errors: list[Exception] = []
+    opened_fds: list[int] = []
+    real_open = os.open
+
+    def tracking_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened_fds.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "fchmod", lambda _fd, _mode: (_ for _ in ()).throw(PermissionError("fchmod blocked")))
+
+    logger = DailyJsonLogger(tmp_path, "events", on_error=errors.append)
+    logger.log({"id": 1})
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], PermissionError)
+    assert len(opened_fds) == 1
+    # Descriptor must already be closed (os.fstat raises OSError EBADF).
+    try:
+        os.fstat(opened_fds[0])
+    except OSError:
+        pass
+    else:
+        os.close(opened_fds[0])
+        raise AssertionError("file descriptor leaked after fchmod failure")

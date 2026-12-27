@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import logging
-import re
 from typing import Any, ClassVar
+
+from internnexus_core.text import _strip_tags
 
 from pipeline.stages.ingest.sources.client_base import PipelineATSClient
 from pipeline.stages.ingest.sources.utils import (
@@ -15,9 +17,6 @@ from pipeline.stages.ingest.sources.utils import (
 from pipeline.domain import JobSchema
 
 logger = logging.getLogger(__name__)
-
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
-_HTML_ENTITY_RE = re.compile(r"&[a-z]+;")
 
 
 class GreenhouseClient(PipelineATSClient):
@@ -72,9 +71,7 @@ class GreenhouseClient(PipelineATSClient):
         """Check if content is effectively empty (no real text after stripping HTML)."""
         if not content or not content.strip():
             return True
-        text = _HTML_TAG_RE.sub("", content)
-        text = _HTML_ENTITY_RE.sub("", text)
-        text = text.strip()
+        text = html.unescape(_strip_tags(html.unescape(content))).strip()
         return len(text) < 10
 
     def _normalize_jobs(self, company_slug: str, jobs: list[dict[str, Any]]) -> list[JobSchema]:

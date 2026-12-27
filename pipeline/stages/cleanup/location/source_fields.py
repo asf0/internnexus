@@ -101,7 +101,7 @@ def _drop_city(city: str, state: str | None, country: str) -> bool:
     )
 
 
-_STATE_CODE_SUFFIX = re.compile(r"\s+\([A-Z]{2,3}\)$")
+_STATE_CODE_SUFFIX = re.compile(r"\s+\([A-Z]{2,3}\)$", re.IGNORECASE)
 
 
 def _normalize_state(state: str, country: str) -> str | None:

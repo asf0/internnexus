@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import math
 from time import monotonic
 from typing import Any, NoReturn
 
@@ -99,7 +100,9 @@ MIN_OUTAGE_SECONDS = 180.0
 def _capped_retry_after(exc: BaseException) -> float | None:
     """The delay the provider asked for, up to a ceiling: it may ask for hours."""
     retry_after = getattr(exc, "retry_after", None)
-    return None if retry_after is None else min(MAX_RETRY_AFTER_SECONDS, retry_after)
+    if retry_after is None or not math.isfinite(retry_after) or retry_after <= 0:
+        return None
+    return min(MAX_RETRY_AFTER_SECONDS, retry_after)
 
 
 def _is_retryable_exception(exc: BaseException) -> bool:
@@ -387,7 +390,7 @@ class ClassificationClient:
         except RequestRejectedError:
             self._consecutive_failures = 0  # the endpoint is up and answering
             raise
-        except ClassificationAuthError as exc:
+        except (ClassificationAuthError, ClassificationUnavailableError) as exc:
             self.stop_error = self.stop_error or exc
             raise
         except Exception:
@@ -429,7 +432,9 @@ class ClassificationClient:
             retry_after = None
             if exc.response and "retry-after" in exc.response.headers:
                 try:
-                    retry_after = float(exc.response.headers["retry-after"])
+                    parsed = float(exc.response.headers["retry-after"])
+                    if math.isfinite(parsed) and parsed > 0:
+                        retry_after = parsed
                 except (ValueError, TypeError):
                     pass
             raise RateLimitError(
@@ -438,7 +443,7 @@ class ClassificationClient:
             ) from exc
         # Gateways and moderation layers also answer 403 to a single prompt, so
         # it means bad credentials only when the check job gets one too.
-        if status_code in (400, 403, 413, 422) and not title.startswith("batch:"):
+        if status_code in (400, 403, 413, 422) and not title.startswith("batch:") and title != _CHECK_LABEL:
             self._refusals_in_a_row += 1
         if status_code == 401 or (status_code == 403 and title == _CHECK_LABEL):
             # No response body: a gateway may echo the presented credential, and
@@ -446,6 +451,10 @@ class ClassificationClient:
             hint = "check CLASSIFICATION_API_KEY" if self._headers else "no CLASSIFICATION_API_KEY is set"
             raise ClassificationAuthError(
                 f"Classification endpoint rejected the request ({status_code}): {hint}"
+            ) from exc
+        if status_code in (400, 413, 422) and title == _CHECK_LABEL:
+            raise ClassificationUnavailableError(
+                f"Classification endpoint refused check request ({status_code}): {detail}"
             ) from exc
         if status_code == 403:
             # No response body here either: it is logged.

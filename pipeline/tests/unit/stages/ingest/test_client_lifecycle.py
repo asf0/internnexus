@@ -26,6 +26,9 @@ class _FakeClient:
     def close(self) -> None:
         self.closed = True
 
+    def clear_known_postings(self) -> None:
+        return None
+
     def fetch_jobs(self, slug: str):
         return [
             JobSchema(
@@ -257,3 +260,91 @@ async def test_partial_bootstrap_board_makes_its_source_incomplete(monkeypatch):
 
     assert result.source_complete["greenhouse"] is False
     assert result.boards_incomplete == 1
+
+
+@pytest.mark.asyncio
+async def test_streamed_ingest_closes_clients_if_is_bootstrap_complete_raises(monkeypatch):
+    clients: list[_FakeClient] = []
+
+    def _client_factory(*_args, **_kwargs):
+        client = _FakeClient()
+        clients.append(client)
+        return client
+
+    for attr in (
+        "GreenhouseClient",
+        "LeverClient",
+        "AshbyClient",
+        "RecruiteeClient",
+        "WorkableClient",
+        "RipplingClient",
+        "SmartRecruitersClient",
+    ):
+        monkeypatch.setattr(pipeline, attr, _client_factory)
+    monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_roster_slugs", lambda _k: [])
+
+    async def _boom(_db):
+        raise RuntimeError("db error during bootstrap check")
+
+    monkeypatch.setattr(pipeline, "is_bootstrap_complete", _boom)
+
+    with pytest.raises(RuntimeError, match="db error during bootstrap check"):
+        await pipeline.fetch_and_ingest_streamed(
+            cast(AsyncSession, object()),
+            chunk_size=10,
+            upsert_batch_size=10,
+            api_fetch_concurrency=1,
+            not_found_cooldown_hours=1,
+            sync_id=uuid4(),
+        )
+
+    assert len(clients) == 7
+    assert all(client.closed for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_streamed_ingest_commits_bootstrap_read_before_http_fetches(monkeypatch):
+    events: list[str] = []
+
+    async def _bootstrap_incomplete(_db):
+        events.append("bootstrap_query")
+        return False
+
+    async def _commit():
+        events.append("commit")
+
+    async def _stream(**kwargs):
+        if kwargs["source_name"] == "Greenhouse":
+            events.append("fetch_started")
+        return
+        yield
+
+    monkeypatch.setattr(pipeline, "GreenhouseClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "LeverClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "AshbyClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "RecruiteeClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "WorkableClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "RipplingClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "SmartRecruitersClient", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(pipeline, "get_greenhouse_slugs", lambda: ["acme"])
+    monkeypatch.setattr(pipeline, "get_lever_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_lever_eu_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_ashby_slugs", lambda: [])
+    monkeypatch.setattr(pipeline, "get_roster_slugs", lambda _k: [])
+    monkeypatch.setattr(pipeline, "is_bootstrap_complete", _bootstrap_incomplete)
+    monkeypatch.setattr(pipeline, "fetch_source_jobs_streamed", _stream)
+
+    await pipeline.fetch_and_ingest_streamed(
+        cast(AsyncSession, SimpleNamespace(commit=_commit)),
+        chunk_size=10,
+        upsert_batch_size=10,
+        api_fetch_concurrency=1,
+        not_found_cooldown_hours=1,
+        sync_id=uuid4(),
+    )
+
+    assert events == ["bootstrap_query", "commit", "fetch_started"]

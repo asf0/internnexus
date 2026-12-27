@@ -67,8 +67,9 @@ async def check_embedding_service() -> HealthCheckResult:
     settings = get_settings()
     base_url = settings.openai_base_url.rstrip("/")
     embeddings_url = f"{base_url}/embeddings" if base_url.endswith("/v1") else f"{base_url}/v1/embeddings"
+    timeout = float(get_config().health_check.timeout)
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
                 embeddings_url,
                 json={

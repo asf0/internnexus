@@ -665,3 +665,74 @@ async def test_load_settled_dormant_boards_filters_nonempty_settled_and_old_chan
     assert "job_board_snapshots.changed_at < %(changed_at_1)s" in sql
     assert "NOT (EXISTS" in sql
     assert "job_board_memberships" in sql
+
+
+@pytest.mark.asyncio
+async def test_iter_settled_member_jobs_closes_stream_on_early_exit() -> None:
+    closed = False
+
+    class _FakeStreamResult:
+        def __aiter__(self):
+            self._rows = iter(
+                [
+                    ("co1", "https://example.com/1", None, "Title 1"),
+                    ("co2", "https://example.com/2", None, "Title 2"),
+                ]
+            )
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._rows)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def close(self):
+            nonlocal closed
+            closed = True
+
+    class _StreamSession:
+        async def stream(self, _stmt):
+            return _FakeStreamResult()
+
+    gen = board_snapshots.iter_settled_member_jobs(_StreamSession(), "greenhouse")  # type: ignore[arg-type]
+    first = await gen.__anext__()
+    assert first[0] == "co1"
+    await gen.aclose()
+    assert closed is True
+
+
+@pytest.mark.asyncio
+async def test_reconcile_preserved_early_return_reports_unsettled(monkeypatch) -> None:
+    job1 = _job("https://example.com/jobs/1")
+    job2 = _job("https://example.com/jobs/2")
+    fp1 = fingerprint_for(job1)
+    fp2 = fingerprint_for(job2)
+    snapshot = build_board_snapshot([job1])
+    old_manifest = {fp1: snapshot.manifest[fp1], fp2: "pending:oldhash"}
+    current = SimpleNamespace(
+        board_hash="old_board_hash",
+        manifest=old_manifest,
+        last_verified_at=datetime.now(timezone.utc) - timedelta(hours=1),
+    )
+
+    monkeypatch.setattr(board_snapshots, "load_snapshot", lambda *_a, **_k: _async_val(current))
+    monkeypatch.setattr(board_snapshots, "load_manifest", _manifest_of(current))
+
+    session = _Session()
+    stats = await board_snapshots._reconcile_board_once(
+        session,  # type: ignore[arg-type]
+        "greenhouse",
+        "example",
+        snapshot,
+        verified=False,
+        preserve_missing=True,
+        carry_limit=None,
+    )
+
+    assert stats.settled is False
+    assert stats.snapshot_changed is False
+
+
+async def _async_val(value):
+    return value

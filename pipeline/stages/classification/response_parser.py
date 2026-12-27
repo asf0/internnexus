@@ -145,7 +145,7 @@ def _batch_result(category: str | None, raw_output: str) -> tuple[str | None, st
     canonical = _map_category_strict(category)
     if canonical:
         return canonical, "ok", raw_output
-    return None, "no_mappable_token", raw_output
+    return None, "no_mappable_token", json.dumps({"category": category})
 
 
 def _extract_canonical_category(raw_output: str) -> tuple[str | None, str]:

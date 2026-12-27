@@ -44,6 +44,8 @@ def get_canonical_category(category: str | None, _log_unmapped: bool = True) -> 
     normalized_category = _strip_region_suffix(category.lower().strip())
     if normalized_category in INVALID_CATEGORIES:
         return None
+    if normalized_category in CATEGORY_MAPPING:
+        return CATEGORY_MAPPING[normalized_category]
     mapped = _direct_or_family_category(normalized_category)
     if mapped is not None:
         return mapped

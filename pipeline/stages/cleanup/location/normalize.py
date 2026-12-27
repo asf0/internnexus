@@ -182,18 +182,17 @@ def _parse_one_part(first_part: str, country: str | None) -> tuple[str | None, s
     if city_state:
         potential_city, state_abbr = city_state
         if not is_fake_city(potential_city):
-            city = potential_city
             if country and ISO2_COUNTRIES.get(state_abbr.upper()) == country:
                 # "Berlin Germany DE": the code repeats the country.
-                return city, None, country
+                return potential_city, None, country
             if country and infer_country_from_city(potential_city.rsplit(maxsplit=1)[0]) == country:
                 # "Perth Australia WA": the country follows one of its cities.
-                return city, expand_state_abbreviation(state_abbr, country), country
+                return potential_city, expand_state_abbreviation(state_abbr, country), country
             # Any other country found here is part of the city's name ("Lebanon NH").
-            state = expand_state_abbreviation(state_abbr, _guessed_state_hint(potential_city))
-            if country:
-                country = infer_country_from_state(state) or country
-        return city, state, country
+            expanded = expand_state_abbreviation(state_abbr, _guessed_state_hint(potential_city))
+            if expanded is not None:
+                resolved_country = (infer_country_from_state(expanded) or country) if country else country
+                return potential_city, expanded, resolved_country
 
     inferred_country = infer_country_from_city(first_part)
     if inferred_country:
@@ -239,14 +238,16 @@ def _parse_two_parts(first: str, second: str, country: str | None) -> tuple[str 
     # A part that is the country itself ("Mexico", "DE") is not a state.
     second_is_country = second_country is not None and _names_country(second, second_country)
     second_state = None if second_is_country else extract_state(second, state_hint)
+    first_state_country = infer_country_from_state(first_state) if first_state else None
+    second_state_country = infer_country_from_state(second_state) if second_state else None
     if (
         first_state
         and second_state
         and first_state != second_state
-        and infer_country_from_state(first_state) == infer_country_from_state(second_state)
+        and first_state_country == second_state_country
     ):
         # Two states of one country ("California, Texas"): no single city.
-        return None, None, infer_country_from_state(first_state) or country
+        return None, None, first_state_country or country
 
     if is_street_address(first):
         city = extract_city_from_street_address(first)
@@ -285,7 +286,7 @@ def _parse_three_or_more(parts: list[str], country: str | None) -> tuple[str | N
 
     city = parts[0] if not is_fake_city(parts[0]) else None
     potential_state = extract_state(parts[1], state_hint)
-    if potential_state and city and potential_state.lower() == city.lower():
+    if potential_state and city and potential_state.lower() == city.lower() and city.lower() != "new york":
         state = None
     else:
         state = potential_state

@@ -154,6 +154,10 @@ def _job_with_url(url: str) -> JobSchema:
         "//example.com/job",
         "example.com/job",
         "/jobs/123",
+        "https://",
+        "http://",
+        "https:/relative",
+        "http:///path",
         " javascript:alert(1) ",
     ],
 )

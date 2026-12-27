@@ -63,6 +63,7 @@ class JobSchema(BaseModel):
             raise ValueError("apply_url must not be empty")
         # The frontend renders this as a link: a javascript:, data: or file: URL
         # from a hostile or compromised board would run in a visitor's browser.
-        if urlsplit(normalized).scheme.lower() not in _APPLY_URL_SCHEMES:
+        parts = urlsplit(normalized)
+        if parts.scheme.lower() not in _APPLY_URL_SCHEMES or not parts.netloc:
             raise ValueError("apply_url must be an http(s) URL")
         return normalized

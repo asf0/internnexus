@@ -77,7 +77,7 @@ async def analyze_consolidation(session: AsyncSession) -> dict:
         if canonical is None:
             new_nulls += count
             changes[original_cat] = {"action": "set_null", "count": count}
-        elif canonical == original_cat.lower():
+        elif canonical == original_cat:
             already_canonical += count
             changes[original_cat] = {"action": "keep", "count": count, "canonical": canonical}
         else:
@@ -108,7 +108,7 @@ async def apply_consolidation(session: AsyncSession, batch_size: int = 1000) -> 
 
     for original_cat in stats_before:
         canonical = get_canonical_category(original_cat)
-        if canonical is not None and canonical == original_cat.lower():
+        if canonical is not None and canonical == original_cat:
             continue
         changed = await _consolidate_category(session, original_cat, canonical, stats_before[original_cat], batch_size, total_processed)
         total_processed += changed

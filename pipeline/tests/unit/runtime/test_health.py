@@ -268,3 +268,22 @@ async def test_job_api_check_skips_unconfigured_urls(monkeypatch: pytest.MonkeyP
         "greenhouse", "lever", "lever_eu", "ashby", "recruitee", "workable", "rippling", "smartrecruiters",
         "simplify_new_grad",
     }
+
+
+async def test_check_embedding_service_uses_configured_health_check_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_timeouts: list[object] = []
+
+    def _fake_client(**kwargs: object) -> _Client:
+        seen_timeouts.append(kwargs.get("timeout"))
+        return _Client([0.1] * 4)
+
+    monkeypatch.setattr(health, "get_settings", lambda: _settings(4))
+    monkeypatch.setattr(health, "get_config", lambda: SimpleNamespace(health_check=SimpleNamespace(timeout=25)))
+    monkeypatch.setattr(health.httpx, "AsyncClient", _fake_client)
+
+    result = await health.check_embedding_service()
+
+    assert result.healthy is True
+    assert seen_timeouts == [25.0]
