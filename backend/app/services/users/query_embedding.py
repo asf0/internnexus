@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 
 from internnexus_core.embedding import (
-    OPENAI_COMPATIBLE_PROVIDER,
     EmbeddingConfig,
     EmbeddingError,
     RateLimitError,
@@ -22,7 +21,6 @@ from app.infra.config import get_settings
 __all__ = [
     "EmbeddingConfig",
     "EmbeddingError",
-    "OPENAI_COMPATIBLE_PROVIDER",
     "QueryEmbeddingService",
     "RateLimitError",
     "_is_retryable_exception",

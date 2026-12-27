@@ -245,18 +245,7 @@ class BaseATSClient:
             headers_out = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in _WIRE_HEADERS]
             return httpx.Response(status, headers=headers_out, content=b"".join(chunks), request=response.request)
 
-    def _get_json(self, url: str, params: Mapping[str, Any] | None = None) -> Any:
-        pacer = self._pacer
-
-        def request_json() -> Any:
-            pacer.wait_turn()
-            response = self._fetch(url, params)
-            if response.status_code == 429:
-                pacer.record_throttle(retry_after_seconds(response))
-            response.raise_for_status()
-            pacer.record_success()
-            return _decode_json_response(response)
-
+    def _run_with_retry[T](self, url: str, fn: Callable[[], T]) -> T:
         def log_retry(retry_state: RetryCallState) -> None:
             exc = retry_state.outcome.exception() if retry_state.outcome else None
             logger.debug(
@@ -273,7 +262,21 @@ class BaseATSClient:
             before_sleep=log_retry,
             sleep=self._retry_sleep,
             reraise=True,
-        )(request_json)
+        )(fn)
+
+    def _get_json(self, url: str, params: Mapping[str, Any] | None = None) -> Any:
+        pacer = self._pacer
+
+        def request_json() -> Any:
+            pacer.wait_turn()
+            response = self._fetch(url, params)
+            if response.status_code == 429:
+                pacer.record_throttle(retry_after_seconds(response))
+            response.raise_for_status()
+            pacer.record_success()
+            return _decode_json_response(response)
+
+        return self._run_with_retry(url, request_json)
 
     def _get_json_conditional(
         self,
@@ -309,23 +312,7 @@ class BaseATSClient:
                 return True, None, new_etag or etag, digest
             return False, pydantic_core.from_json(content), new_etag, digest
 
-        def log_retry(retry_state: RetryCallState) -> None:
-            exc = retry_state.outcome.exception() if retry_state.outcome else None
-            logger.debug(
-                "Retrying ATS request to %s after %s (attempt %d)",
-                url,
-                exc or "unknown error",
-                retry_state.attempt_number,
-            )
-
-        return Retrying(
-            stop=_stop,
-            wait=_wait,
-            retry=retry_if_exception(is_retryable_ats_error),
-            before_sleep=log_retry,
-            sleep=self._retry_sleep,
-            reraise=True,
-        )(request_conditional)
+        return self._run_with_retry(url, request_conditional)
 
     def _retry_sleep(self, seconds: float) -> None:
         time.sleep(seconds)

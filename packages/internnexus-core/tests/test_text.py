@@ -46,15 +46,17 @@ class TestCleanTextForEmbedding:
         assert len(result) == 100
 
     def test_mixed_text_uses_ascii_limit(self):
-        text = "English text with a few unicode chars: café résumé"
+        text = "English text with a few unicode chars: café résumé and more trailing ASCII words"
         result = clean_text_for_embedding(text, max_chars_ascii=50, max_chars_unicode=10)
-        assert len(result) <= 50
+        assert len(result) == 50
+        assert result == text[:50]
 
     def test_removes_markdown_code_fences(self):
-        text = "```python\ndef hello():\n    print('hi')\n```"
+        text = "```python\ndef hello():\n    print('hi')\n```\n```\nplain\n``````"
         result = clean_text_for_embedding(text)
         assert "```" not in result
         assert "def hello()" in result
+        assert "plain" in result
 
 
 def test_job_embedding_text_puts_title_before_description():

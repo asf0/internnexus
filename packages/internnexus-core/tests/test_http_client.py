@@ -24,13 +24,33 @@ class TestHttpClientDefaults:
         assert client.timeout.write == 30.0
         assert client.timeout.pool == 30.0
 
-    def test_get_http_client_connection_limits(self):
-        from internnexus_core import http_client as http_client_mod
-        import inspect
+    @pytest.mark.asyncio
+    async def test_get_http_client_connection_limits(self, monkeypatch: pytest.MonkeyPatch):
+        import httpx
 
-        source = inspect.getsource(http_client_mod)
-        assert "max_connections=100" in source
-        assert "max_keepalive_connections=20" in source
+        from internnexus_core import http_client as http_client_mod
+
+        captured_limits: list[httpx.Limits] = []
+        real_async_client = httpx.AsyncClient
+
+        def _capture_client(*args, **kwargs):
+            captured_limits.append(kwargs["limits"])
+            return real_async_client(*args, **kwargs)
+
+        await http_client_mod.close_http_client()
+        monkeypatch.setattr(http_client_mod.httpx, "AsyncClient", _capture_client)
+        try:
+            client = http_client_mod.get_http_client()
+            assert isinstance(client, real_async_client)
+            assert captured_limits == [
+                httpx.Limits(
+                    max_connections=100,
+                    max_keepalive_connections=20,
+                    keepalive_expiry=30.0,
+                )
+            ]
+        finally:
+            await http_client_mod.close_http_client()
 
     def test_get_http_client_is_singleton(self):
         from internnexus_core.http_client import get_http_client
