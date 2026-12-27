@@ -137,9 +137,19 @@ class SmartRecruitersClient(PipelineATSClient):
                 unchanged.add(str(posting["id"]))
             else:
                 to_fetch.append(posting)
+
+        def normalize(detail: dict[str, Any]) -> JobSchema | None:
+            try:
+                return self._normalize_job(company_slug, detail)
+            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
+                logger.warning("Skipping malformed smartrecruiters posting for %s: %s", company_slug, exc)
+                return None
+
         try:
             details = self._fetch_details(
-                to_fetch, lambda posting: f"{self._jobs_url(company_slug)}/{quote(str(posting['id']), safe='')}"
+                to_fetch,
+                lambda posting: f"{self._jobs_url(company_slug)}/{quote(str(posting['id']), safe='')}",
+                normalize=normalize,
             )
         except Exception:
             if not unchanged:
@@ -153,12 +163,7 @@ class SmartRecruitersClient(PipelineATSClient):
             details = DetailResults()
             details.failed = len(to_fetch)
             details.failed_items.extend(to_fetch)
-        normalized: list[JobSchema] = []
-        for _posting, detail in details:
-            try:
-                normalized.append(self._normalize_job(company_slug, detail))
-            except Exception as exc:  # noqa: BLE001  # one malformed posting must not fail the whole board
-                logger.warning("Skipping malformed smartrecruiters posting for %s: %s", company_slug, exc)
+        normalized = [job for _, job in details]
         failed = frozenset(str(posting["id"]) for posting in details.failed_items)
         if not unchanged and not failed:
             return normalized

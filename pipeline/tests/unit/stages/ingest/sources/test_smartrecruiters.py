@@ -372,3 +372,65 @@ def test_smartrecruiters_intern_title_wins_over_the_employment_type() -> None:
     detail = {**_detail("1"), "typeOfEmployment": {"label": "Full-time"}}
 
     assert client._normalize_job("Acme", detail).job_type == "internship"
+
+
+def test_detail_window_refills_while_first_request_is_pending(monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pipeline.stages.ingest.sources import client_base
+
+    release_first = Event()
+    submitted = normalized = peak = 0
+
+    class TrackingExecutor(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            nonlocal submitted, peak
+            submitted += 1
+            peak = max(peak, submitted - normalized)
+            return super().submit(*args, **kwargs)
+
+    class Client(SmartRecruitersClient):
+        detail_concurrency = 2
+
+        def _list_postings(self, company_slug):
+            return [{"id": str(i)} for i in range(40)]
+
+        def _get_json(self, url):
+            posting_id = url.rsplit("/", 1)[1]
+            if posting_id == "0":
+                assert release_first.wait(timeout=5)
+            return _detail(posting_id)
+
+        def _normalize_job(self, company_slug, detail):
+            nonlocal normalized
+            normalized += 1
+            if detail["id"] == "5":
+                release_first.set()
+            return super()._normalize_job(company_slug, detail)
+
+    monkeypatch.setattr(client_base, "ThreadPoolExecutor", TrackingExecutor)
+    with Client() as client:
+        jobs = client.fetch_jobs("Acme")
+    assert [job.title for job in jobs] == [f"Intern {i}" for i in range(40)]
+    assert peak == 2 * Client.detail_concurrency
+
+
+def test_malformed_and_gone_details_are_skipped_across_windows(fake_http) -> None:
+    def router(url, params):
+        if url == BASE:
+            return 200, {"totalFound": 40, "content": [_listed(str(i)) for i in range(40)]}
+        posting_id = url.rsplit("/", 1)[1]
+        if posting_id in {"1", "18"}:
+            return 410, {}
+        if posting_id == "30":
+            return 200, {"name": 42}
+        if posting_id == "38":
+            return 403, {}
+        return 200, _detail(posting_id)
+
+    fake_http(router)
+    with SmartRecruitersClient() as client:
+        jobs = client.fetch_jobs("Acme")
+    assert [job.title for job in jobs] == [f"Intern {i}" for i in range(40) if i not in {1, 18, 30, 38}]
+    assert failed_posting_ids(jobs) == frozenset({"38"})
