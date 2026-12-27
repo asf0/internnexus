@@ -20,7 +20,6 @@ from app.schemas.mappers import enum_to_str, job_to_match_result
 from app.schemas.matching import MatchResponse, MatchResult, MatchSummaryResponse
 from app.services.matching.cache import MatchCacheService
 from app.services.jobs.posted_within import DEFAULT_JOB_POSTED_WITHIN_DAYS
-from app.services.matching.filters import apply_default_recency_filter
 from app.services.matching.scoring import (
     clamp_01,
     explain_match,
@@ -113,8 +112,13 @@ async def rank_matches(
             detail="Matching query failed. Please try again later.",
         ) from exc
 
+    # Keep the vector pool unchanged. Filtering in SQL before LIMIT would
+    # backfill old candidates and could change the ranking and fallback.
+    cutoff = _recency_cutoff()
     ranked_rows: list[tuple[float, Job, dict[str, float]]] = []
     for job, semantic in candidate_rows:
+        if job.posted_at is not None and job.posted_at < cutoff:
+            continue
         semantic_score = clamp_01(semantic)
         skill_title = skill_title_score(signals.tokens, job.title, job.description_text)
         work_mode = work_mode_score(enum_to_str(job.work_mode), signals)
@@ -141,7 +145,7 @@ async def rank_matches(
 
     ranked_rows.sort(key=lambda item: item[0], reverse=True)
     ranked_rows, filtered_rows, used_fallback = select_ranked_rows(
-        ranked_rows, min_score, settings.match_fallback_count
+        ranked_rows, min_score, settings.match_fallback_count, cutoff=cutoff
     )
 
     if ranked_rows:
@@ -159,7 +163,8 @@ async def rank_matches(
         )
     else:
         logger.info(
-            "Match scoring: candidates=0 reranked=0 threshold=%.3f passed=0 fallback=False",
+            "Match scoring: candidates=%s reranked=0 threshold=%.3f passed=0 fallback=False",
+            len(candidate_rows),
             min_score,
         )
 
@@ -176,10 +181,16 @@ async def rank_matches(
     )
 
 
+def _recency_cutoff() -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=DEFAULT_JOB_POSTED_WITHIN_DAYS)
+
+
 def select_ranked_rows(
     ranked_rows: list[tuple[float, Job, dict[str, float]]],
     min_score: float,
     fallback_count: int,
+    *,
+    cutoff: datetime | None = None,
 ) -> tuple[list[tuple[float, Job, dict[str, float]]], list[tuple[float, Job, dict[str, float]]], bool]:
     """Apply the recency window, then the score threshold, then the fallback.
 
@@ -188,7 +199,7 @@ def select_ranked_rows(
     (with or without ``fallback=True``) even though recent jobs existed.
     Returns (recent rows, rows to return, whether the fallback was used).
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=DEFAULT_JOB_POSTED_WITHIN_DAYS)
+    cutoff = cutoff or _recency_cutoff()
     recent = [item for item in ranked_rows if item[1].posted_at is None or item[1].posted_at >= cutoff]
     passed = [item for item in recent if item[0] >= min_score]
     if passed or not recent:
@@ -244,7 +255,6 @@ async def build_match_response(
 ) -> MatchResponse:
     session_id = str(uuid.uuid4())
     matches, used_fallback = await rank_matches(db, resume_embedding, resume_text, min_score)
-    matches = apply_default_recency_filter(matches)
     total_matches = len(matches)
 
     cache_success = False
