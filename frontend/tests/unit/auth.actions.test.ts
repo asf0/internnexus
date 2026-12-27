@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   requestBackend: vi.fn(),
@@ -26,6 +26,10 @@ describe('logoutUser', () => {
     mocks.signOut.mockReset();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('revokes the backend session before clearing Auth.js', async () => {
     mocks.requestBackend.mockResolvedValue({ data: undefined });
 
@@ -37,17 +41,28 @@ describe('logoutUser', () => {
     );
   });
 
-  it.each([503, 429])(
-    'still clears the local session when revocation returns %i',
-    async (status) => {
+  it.each([
+    [503, true],
+    [429, true],
+    [401, false],
+  ])(
+    'still clears the local session when revocation returns %i (logs error: %s)',
+    async (status, shouldLog) => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       mocks.requestBackend.mockResolvedValue({ failure: { status, message: 'Unavailable' } });
 
       await expect(logoutUser()).resolves.toEqual({ success: true });
       expect(mocks.signOut).toHaveBeenCalledWith({ redirect: false });
+      if (shouldLog) {
+        expect(errorSpy).toHaveBeenCalledWith('Backend logout failed:', status, 'Unavailable');
+      } else {
+        expect(errorSpy).not.toHaveBeenCalled();
+      }
     }
   );
 
   it('still clears the local session when the backend call throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.requestBackend.mockRejectedValue(new Error('network down'));
 
     await expect(logoutUser()).resolves.toEqual({ success: true });
@@ -55,16 +70,10 @@ describe('logoutUser', () => {
   });
 
   it('reports failure only when clearing the local session fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.requestBackend.mockResolvedValue({ data: undefined });
     mocks.signOut.mockRejectedValue(new Error('boom'));
 
     await expect(logoutUser()).resolves.toMatchObject({ success: false });
-  });
-
-  it('clears an already-invalid session after a backend 401', async () => {
-    mocks.requestBackend.mockResolvedValue({ failure: { status: 401, message: 'Invalid' } });
-
-    await expect(logoutUser()).resolves.toEqual({ success: true });
-    expect(mocks.signOut).toHaveBeenCalledOnce();
   });
 });

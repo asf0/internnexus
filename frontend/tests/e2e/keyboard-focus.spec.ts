@@ -36,6 +36,7 @@ test.describe('representative keyboard and focus behavior', () => {
     await company.focus();
     await company.press('Enter');
     await expect(page.getByPlaceholder('Search...').first()).toBeFocused();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Northstar Labs' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(company).toHaveAttribute('aria-expanded', 'false');
   });

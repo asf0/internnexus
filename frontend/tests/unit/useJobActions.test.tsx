@@ -191,12 +191,25 @@ describe('useJobActions', () => {
     });
 
     it('does not delay the apply when tracking rejects', async () => {
-      const { openSpy, hook } = setup();
-      actions.trackJobClick.mockRejectedValue(new Error('offline'));
+      const { openSpy, placeholder, hook } = setup();
+      let rejectTrack!: (reason?: unknown) => void;
+      actions.trackJobClick.mockReturnValue(
+        new Promise<never>((_resolve, reject) => {
+          rejectTrack = reject;
+        })
+      );
+
       await act(async () => {
         await hook.result.current.handleApply(jobId, 'https://example.com/raw');
       });
+      // Navigation and sign-in prompt happen immediately while tracking is still pending.
       expect(openSpy).toHaveBeenCalledOnce();
+      expect(placeholder.location.href).toBe('https://example.com/raw?utm_source=internnexus');
+      expect(hook.result.current.isSignInPromptOpen).toBe(true);
+
+      // Rejecting the background click-tracking call must not produce an unhandled rejection.
+      rejectTrack(new Error('offline'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     it('shows the popup-blocked toast once, without tracking, when the placeholder is null', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { cleanup, renderHook, act } from '@testing-library/react';
 import { useMatchState } from '@/lib/hooks/useMatchState';
+import { clearStoredMatch } from '@/lib/match-storage';
 import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@/lib/constants';
 import type { MatchResponse } from '@/lib/types/job';
 
@@ -27,6 +28,11 @@ describe('useMatchState', () => {
     vi.clearAllMocks();
     localStorageMock.getItem.mockReturnValue(null);
     sessionStorageMock.getItem.mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearStoredMatch();
   });
 
   it('initializes with empty state when storage is empty', () => {
@@ -111,6 +117,9 @@ describe('useMatchState', () => {
     // Assert
     expect(localStorageMock.removeItem).toHaveBeenCalledWith(LOCAL_STORAGE_KEYS.MATCH_SCORES);
     expect(sessionStorageMock.removeItem).toHaveBeenCalledWith(SESSION_STORAGE_KEYS.MATCH_SESSION);
+    // Only the currently mounted hook should respond to the local update event
+    // (1 read on mount + 1 read from clearStoredMatch, not accumulated from earlier tests).
+    expect(localStorageMock.getItem).toHaveBeenCalledTimes(2);
   });
 
   it('getMatchPercentage returns correct score', () => {

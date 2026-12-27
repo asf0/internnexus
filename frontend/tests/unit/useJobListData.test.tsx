@@ -215,6 +215,7 @@ describe('useJobListData', () => {
       rerender();
 
       expect(mocks.fetchMatchPage).toHaveBeenCalledTimes(1);
+      expect(result.current.jobs.map((j: { id: string }) => j.id)).toEqual(['a', 'b']);
       expect(result.current.total).toBe(45);
     });
 

@@ -17,29 +17,29 @@ describe('Button', () => {
     expect(screen.getByRole('button', { name: 'Click me' })).toBeDefined();
   });
 
-  it('renders with different variants', () => {
-    const { rerender } = render(<Button variant="primary">Primary</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
-
-    rerender(<Button variant="secondary">Secondary</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
-
-    rerender(<Button variant="outline">Outline</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
-
-    rerender(<Button variant="ghost">Ghost</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
+  it.each([
+    ['primary', ['bg-accent', 'text-on-accent', 'border-transparent']],
+    ['secondary', ['bg-surface', 'border-border']],
+    ['outline', ['bg-transparent', 'border-border']],
+    ['ghost', ['bg-transparent', 'border-transparent']],
+  ] as const)('applies %s variant styling', (variant, expectedClasses) => {
+    render(<Button variant={variant}>{variant}</Button>);
+    const button = screen.getByRole('button', { name: variant });
+    for (const cls of expectedClasses) {
+      expect(button).toHaveClass(cls);
+    }
   });
 
-  it('renders with different sizes', () => {
-    const { rerender } = render(<Button size="sm">Small</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
-
-    rerender(<Button size="md">Medium</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
-
-    rerender(<Button size="lg">Large</Button>);
-    expect(screen.getByRole('button')).toBeDefined();
+  it.each([
+    ['sm', ['px-3', 'py-1.5', 'text-sm']],
+    ['md', ['px-4', 'py-2.5', 'text-sm']],
+    ['lg', ['px-6', 'py-3', 'text-base']],
+  ] as const)('applies %s size styling', (size, expectedClasses) => {
+    render(<Button size={size}>{size}</Button>);
+    const button = screen.getByRole('button', { name: size });
+    for (const cls of expectedClasses) {
+      expect(button).toHaveClass(cls);
+    }
   });
 
   it('calls onClick when clicked', async () => {
@@ -81,15 +81,18 @@ describe('Button', () => {
   });
 
   it('renders as different element with asChild', () => {
-    // Arrange
     render(
-      <Button asChild>
-        <a href="/test">Link Button</a>
+      <Button asChild variant="secondary" size="lg">
+        <a href="/test" className="child-link">
+          Link Button
+        </a>
       </Button>
     );
 
-    // Assert
-    expect(screen.getByRole('link', { name: 'Link Button' })).toBeDefined();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    const link = screen.getByRole('link', { name: 'Link Button' });
+    expect(link).toHaveAttribute('href', '/test');
+    expect(link).toHaveClass('bg-surface', 'px-6', 'child-link');
   });
 
   it('forwards extra props and composes onClick when asChild is true', async () => {

@@ -93,10 +93,6 @@ createServer((request, response) => {
       page_size: 20,
     });
   }
-  if (url.pathname.startsWith('/jobs/')) {
-    const job = jobs.find((candidate) => `/jobs/${candidate.id}` === url.pathname);
-    return job ? send(response, 200, job) : send(response, 404, { detail: 'Job not found' });
-  }
   if (url.pathname === '/jobs/filters/companies') {
     return send(response, 200, ['Cedar Analytics', 'Northstar Labs']);
   }
@@ -107,6 +103,10 @@ createServer((request, response) => {
     return send(response, 200, [
       { value: 'US', label: 'United States', count: 2, type: 'country' },
     ]);
+  }
+  if (url.pathname.startsWith('/jobs/')) {
+    const job = jobs.find((candidate) => `/jobs/${candidate.id}` === url.pathname);
+    return job ? send(response, 200, job) : send(response, 404, { detail: 'Job not found' });
   }
   if (url.pathname === '/users/me/home-state') {
     return send(response, 200, { unread_count: 0, saved_job_ids: [], applied_job_ids: [] });

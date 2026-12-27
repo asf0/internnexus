@@ -11,6 +11,12 @@ import {
 
 vi.mock('next/headers', () => ({ headers: vi.fn() }));
 
+const json = (body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
 beforeEach(() => {
   vi.mocked(headers).mockReset();
   vi.mocked(headers).mockResolvedValue(new Headers() as never);
@@ -23,15 +29,7 @@ afterEach(() => {
 describe('job API', () => {
   it('returns validated job-list data', async () => {
     const payload = { items: [], total: 0, page: 1, page_size: 20 };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify(payload), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(payload)));
 
     await expect(fetchJobs()).resolves.toEqual(payload);
   });
@@ -44,13 +42,7 @@ describe('job API', () => {
 
   it('caches facet lists instead of refetching them on every render', async () => {
     // A fresh Response per call: a body can only be consumed once.
-    const fetchMock = vi.fn().mockImplementation(
-      async () =>
-        new Response(JSON.stringify(['Acme']), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-    );
+    const fetchMock = vi.fn().mockImplementation(async () => json(['Acme']));
     vi.stubGlobal('fetch', fetchMock);
 
     await fetchCompanies();
@@ -64,12 +56,6 @@ describe('job API', () => {
 });
 
 describe('bounded fetch caching', () => {
-  const json = (body: unknown) =>
-    new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-
   it('keeps the job list out of the unbounded Next data cache', async () => {
     const fetchMock = vi
       .fn()
@@ -127,11 +113,6 @@ describe('bounded fetch caching', () => {
 });
 
 describe('visitor attribution', () => {
-  const json = (body: unknown) =>
-    new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
   const fromVisitor = () =>
     vi
       .mocked(headers)
@@ -211,15 +192,9 @@ describe('visitor attribution', () => {
 });
 
 describe('sitemap job IDs', () => {
-  const sitemapResponse = (body: unknown) =>
-    new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-
   it('fetches a slice in a single request', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      sitemapResponse({
+      json({
         items: [{ id: '00000000-0000-0000-0000-000000000001', posted_at: '2026-07-03T00:00:00Z' }],
         total: 245644,
       })
@@ -232,13 +207,12 @@ describe('sitemap job IDs', () => {
     expect(result.items).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining('/jobs/sitemap-ids?limit=50000&offset=100000'),
-      ...([] as unknown[])
+      expect.stringContaining('/jobs/sitemap-ids?limit=50000&offset=100000')
     );
   });
 
   it('defaults offset to zero', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(sitemapResponse({ items: [], total: 0 }));
+    const fetchMock = vi.fn().mockResolvedValue(json({ items: [], total: 0 }));
     vi.stubGlobal('fetch', fetchMock);
 
     await fetchSitemapJobIds({ limit: 0 });
@@ -247,7 +221,7 @@ describe('sitemap job IDs', () => {
   });
 
   it('does not opt out of the data cache, so the sitemap route stays static', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(sitemapResponse({ items: [], total: 0 }));
+    const fetchMock = vi.fn().mockResolvedValue(json({ items: [], total: 0 }));
     vi.stubGlobal('fetch', fetchMock);
 
     await fetchSitemapJobIds({ limit: 10 });
@@ -268,7 +242,7 @@ describe('sitemap job IDs', () => {
   });
 
   it('rejects a response that does not match the schema', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sitemapResponse({ items: [{}], total: 1 })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ items: [{}], total: 1 })));
 
     await expect(fetchSitemapJobIds({ limit: 1 })).rejects.toThrow();
   });

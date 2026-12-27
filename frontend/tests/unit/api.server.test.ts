@@ -119,13 +119,12 @@ describe('api.server helpers', () => {
 
     it('validates response against a Zod schema', async () => {
       mockedGetBackendToken.mockResolvedValue({ ok: true, token: 'token' });
-      const schema = z.object({ id: z.string() });
-      const safeParseSpy = vi.spyOn(schema, 'safeParse');
+      const schema = z.object({ id: z.string(), count: z.coerce.number() });
       vi.stubGlobal(
         'fetch',
         vi.fn(() =>
           Promise.resolve(
-            new Response(JSON.stringify({ id: '1' }), {
+            new Response(JSON.stringify({ id: '1', count: '42', extra: 'ignored' }), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             })
@@ -133,8 +132,8 @@ describe('api.server helpers', () => {
         )
       );
 
-      await backendFetch('/jobs/1', {}, schema);
-      expect(safeParseSpy).toHaveBeenCalledWith({ id: '1' });
+      const result = await backendFetch('/jobs/1', {}, schema);
+      expect(result).toEqual({ id: '1', count: 42 });
     });
 
     it('accepts a successful 204 response without parsing JSON', async () => {

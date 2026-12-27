@@ -2,10 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { ErrorFallback } from '@/components/common/ErrorFallback';
 
+const realLocation = window.location;
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
 });
 
 beforeEach(() => {
@@ -33,9 +36,9 @@ describe('ErrorFallback', () => {
   });
 
   it('navigates home when the home button is clicked', () => {
-    const assign = vi.fn();
     Object.defineProperty(window, 'location', {
-      value: { href: '', assign },
+      configurable: true,
+      value: { href: '' },
       writable: true,
     });
 
@@ -50,6 +53,10 @@ describe('ErrorFallback', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Admin dashboard' }));
     expect(window.location.href).toBe('/admin');
+  });
+
+  it('restores window.location for subsequent tests', () => {
+    expect(window.location).toBe(realLocation);
   });
 
   it('shows the digest in non-production environments', () => {

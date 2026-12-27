@@ -11,7 +11,7 @@ const options = ['remote', 'hybrid', 'onsite'];
 const labelMap = { remote: 'Remote', hybrid: 'Hybrid', onsite: 'On-site' };
 
 describe('MultiSelect', () => {
-  it('renders the trigger button with listbox semantics', () => {
+  it('renders the trigger button with menu semantics', () => {
     render(
       <MultiSelect
         options={options}
@@ -83,10 +83,11 @@ describe('MultiSelect', () => {
 
     const trigger = screen.getByRole('button', { name: /select locations/i });
     await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Search...')).toHaveFocus();
 
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
   });
 
