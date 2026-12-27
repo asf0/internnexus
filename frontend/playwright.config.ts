@@ -18,9 +18,9 @@ export default defineConfig({
   },
   use: {
     baseURL: `http://127.0.0.1:${frontendPort}`,
-    trace: 'retain-on-failure',
+    trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     colorScheme: 'light',
   },
   projects: [
