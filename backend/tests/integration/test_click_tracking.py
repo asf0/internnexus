@@ -39,9 +39,9 @@ class TestClickTrackingAndAdminRoutes:
     ) -> None:
         user = await sign_in_user(client, email_prefix="clicker", name="Click User")
         job = _make_job(title="Backend Intern")
+        job_id = job.id
         db_session.add(job)
         await db_session.commit()
-        job_id = job.id
 
         anon_resp = await client.post(
             f"/jobs/{job_id}/click",
@@ -103,9 +103,9 @@ class TestClickTrackingAndAdminRoutes:
         clicker = await sign_in_user(client, email_prefix="clicker", name="Clicker")
         job_a = _make_job(title="Role Alpha", company="AlphaCo")
         job_b = _make_job(title="Role Beta", company="BetaCo")
+        job_a_id, job_b_id = job_a.id, job_b.id
         db_session.add_all([job_a, job_b])
         await db_session.commit()
-        job_a_id, job_b_id = job_a.id, job_b.id
 
         for medium in ("card", "detail", "search"):
             resp = await client.post(
@@ -149,9 +149,9 @@ class TestClickTrackingAndAdminRoutes:
         )
         clicker = await sign_in_user(client, email_prefix="statsuser")
         job = _make_job(title="Stats Role", company="StatsCo")
+        job_id = job.id
         db_session.add(job)
         await db_session.commit()
-        job_id = job.id
 
         before = (await client.get("/admin/clicks/stats", headers=admin.headers)).json()
 
