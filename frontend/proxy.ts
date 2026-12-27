@@ -10,6 +10,12 @@ import {
   MAINTENANCE_PREVIEW_COOKIE,
   type MaintenanceStatus,
 } from '@/lib/maintenance.server';
+import {
+  appendVaryHeader,
+  isMarkdownNegotiablePath,
+  toMarkdownInternalPath,
+  wantsMarkdown,
+} from '@/lib/markdown-negotiation';
 
 const isDev = process.env.NODE_ENV !== 'production';
 const MAINTENANCE_RETRY_AFTER_SECONDS = '300';
@@ -210,9 +216,29 @@ export const middleware = auth(async (req) => {
     return response;
   }
 
+  const negotiable = isMarkdownNegotiablePath(nextUrl.pathname);
+  const methodAllowsMarkdown = !req.method || req.method === 'GET' || req.method === 'HEAD';
+  const isRscRequest = req.headers.has('rsc') || req.headers.has('next-router-prefetch');
+  if (
+    negotiable &&
+    methodAllowsMarkdown &&
+    !isRscRequest &&
+    wantsMarkdown(req.headers.get('accept'))
+  ) {
+    const rewriteUrl = new URL(nextUrl.toString());
+    rewriteUrl.pathname = toMarkdownInternalPath(nextUrl.pathname);
+    const response = NextResponse.rewrite(rewriteUrl);
+    response.headers.set('Vary', appendVaryHeader(response.headers.get('Vary'), 'Accept'));
+    if (adminPreview) response.headers.set('Cache-Control', 'private, no-store');
+    return applySecurityHeaders(response, nonce);
+  }
+
   const response = NextResponse.next({
     request: { headers: requestHeaders },
   });
+  if (negotiable) {
+    response.headers.set('Vary', appendVaryHeader(response.headers.get('Vary'), 'Accept'));
+  }
   if (adminPreview) {
     // Never let a shared cache store the admin's view of the closed site.
     response.headers.set('Cache-Control', 'private, no-store');

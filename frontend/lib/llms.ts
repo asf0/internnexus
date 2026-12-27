@@ -36,6 +36,7 @@ InternNexus aggregates active internships and entry-level roles directly from co
 - [Sitemap Index](${origin}/sitemap.xml): XML sitemap index (also at \`${origin}/sitemap-index.xml\`) listing the static/hub sitemap (\`${origin}/sitemap/hubs.xml\`) and chunked active job sitemaps (\`${origin}/sitemap/0.xml\`, \`${origin}/sitemap/1.xml\`, ...).
 - [Robots Policy](${origin}/robots.txt): Crawler rules and complete list of sitemap URLs.
 - Individual job detail pages live at \`${origin}/jobs/{uuid}\` and embed \`schema.org/JobPosting\` JSON-LD.
+- Public pages support Markdown content negotiation: send \`Accept: text/markdown\` to receive a clean Markdown representation instead of HTML.
 
 ## MCP Server (For AI Agents)
 
