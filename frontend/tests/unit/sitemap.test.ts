@@ -38,7 +38,19 @@ describe('sitemap ids', () => {
 
   it('resolves every listed id, and nothing else', () => {
     for (const id of sitemapIds(120000)) expect(resolveSitemapId(id)).not.toBeNull();
-    for (const bad of ['', 'abc', '-1', '1.5', '1e3', 'jobs']) {
+    for (const bad of [
+      '',
+      'abc',
+      '-1',
+      '1.5',
+      '1e3',
+      'jobs',
+      '00',
+      '01',
+      '000',
+      '9007199254740991',
+      String(Math.floor(Number.MAX_SAFE_INTEGER / URLS_PER_SITEMAP) + 1),
+    ]) {
       expect(resolveSitemapId(bad)).toBeNull();
     }
   });

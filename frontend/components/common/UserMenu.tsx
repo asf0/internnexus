@@ -40,6 +40,7 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
   // Only the auto-opened modal shows the refusal; reopening it by hand starts clean.
   const [modalError, setModalError] = useState<string | undefined>(undefined);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const hasAutoOpened = useRef(false);
   const menuId = useId();
   const router = useRouter();
@@ -70,16 +71,24 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
     return () => document.removeEventListener('keydown', closeOnEscape);
   }, [isOpen]);
   const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
     setLogoutError(null);
-    const result = await logoutUser();
-    if (!result.success) {
-      setLogoutError(result.error);
-      return;
-    }
+    try {
+      const result = await logoutUser();
+      if (!result.success) {
+        setLogoutError(result.error);
+        return;
+      }
 
-    setIsOpen(false);
-    router.push('/');
-    router.refresh();
+      setIsOpen(false);
+      router.push('/');
+      router.refresh();
+    } catch {
+      setLogoutError('Failed to sign out. Please try again.');
+    } finally {
+      setIsLoggingOut(false);
+    }
   };
 
   if (!user) {
@@ -142,9 +151,10 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
         <>
           <button
             type="button"
-            className="fixed inset-0 z-10"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="fixed inset-0 z-[59]"
             onClick={() => setIsOpen(false)}
-            aria-label="Close user menu"
           />
           <div
             id={menuId}
@@ -218,8 +228,9 @@ export default function UserMenu({ user, unreadCount = 0 }: UserMenuProps) {
               <button
                 type="button"
                 role="menuitem"
+                disabled={isLoggingOut}
                 onClick={handleLogout}
-                className="text-danger hover:bg-surface-subtle flex w-full items-center gap-3 px-4 py-2 text-sm transition-colors"
+                className="text-danger hover:bg-surface-subtle flex w-full items-center gap-3 px-4 py-2 text-sm transition-colors disabled:opacity-50"
               >
                 <LogOut className="h-4 w-4" />
                 Sign out

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ProfileExtras from '@/components/profile/ProfileExtras';
+import { uploadUserResume } from '@/app/actions/user';
 
 const offline = vi.hoisted(() => () => vi.fn().mockRejectedValue(new Error('network down')));
 vi.mock('@/app/actions/user', () => ({
@@ -114,5 +115,35 @@ describe('ProfileExtras', () => {
 
     expect(await screen.findByText(expected)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove Resume' })).toBeEnabled();
+  });
+
+  it('renders error alert styling for server errors without "failed"/"error" and clears Selected filename', async () => {
+    vi.mocked(uploadUserResume).mockResolvedValueOnce({
+      success: false,
+      error: 'Only PDF and TXT files are accepted',
+    });
+
+    render(<ProfileExtras initialResume={null} initialNotifications={[]} initialSavedJobs={[]} />);
+
+    const fileInput = screen.getByLabelText(/Upload Resume/i);
+    const file = new File(['hello'], 'bad.docx', { type: 'application/octet-stream' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    const alertText = await screen.findByText('Only PDF and TXT files are accepted');
+    expect(alertText.closest('div.border')?.className).toContain('bg-red-50');
+    expect(screen.queryByText(/Selected: bad\.docx/)).not.toBeInTheDocument();
+  });
+
+  it('renders info alert styling while a resume upload is in progress', () => {
+    vi.mocked(uploadUserResume).mockReturnValueOnce(new Promise(() => {}));
+
+    render(<ProfileExtras initialResume={null} initialNotifications={[]} initialSavedJobs={[]} />);
+
+    const fileInput = screen.getByLabelText(/Upload Resume/i);
+    const file = new File(['hello'], 'cv.pdf', { type: 'application/pdf' });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    const progress = screen.getByText('Uploading resume and generating embedding...');
+    expect(progress.closest('div.border')?.className).toContain('bg-blue-50');
   });
 });

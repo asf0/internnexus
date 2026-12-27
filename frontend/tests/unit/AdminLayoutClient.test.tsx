@@ -94,16 +94,20 @@ describe('AdminLayoutClient', () => {
     expect(screen.queryByText('Access Denied')).toBeNull();
   });
 
-  it('opens and closes the mobile navigation drawer', () => {
+  it('opens and closes the mobile navigation drawer and exposes a single View site link per layout', () => {
     render(
       <AdminLayoutClient user={{ id: 'user-1', email: 'ada@example.com' }} isAdmin={true}>
         <main>Admin body</main>
       </AdminLayoutClient>
     );
 
+    // Desktop has exactly one "View site" link (in the sidebar, not duplicated in the header).
+    expect(screen.getAllByRole('link', { name: 'View site' })).toHaveLength(1);
+
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
     const drawer = screen.getByRole('dialog', { name: 'Admin navigation menu' });
     expect(within(drawer).getByRole('link', { name: 'Boards' })).toBeDefined();
+    expect(within(drawer).getByRole('link', { name: 'View site' })).toHaveAttribute('href', '/');
     expect(screen.getAllByLabelText('Admin navigation')).toHaveLength(2);
 
     fireEvent.keyDown(document, { key: 'Escape' });

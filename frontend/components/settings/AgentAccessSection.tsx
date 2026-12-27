@@ -1,8 +1,8 @@
 'use client';
 
 import { formatDisplayDate } from '@/lib/format-date';
-import { useState } from 'react';
-import { Bot, Copy, KeyRound, Loader2, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bot, Check, Copy, KeyRound, Loader2, Trash2 } from 'lucide-react';
 import { createMCPApiKey, revokeMCPApiKey } from '@/app/actions/user';
 import { Alert, Button, Card, CardContent, Input, Select } from '@/components/ui';
 import type { MCPApiKey } from '@/lib/types/user';
@@ -18,14 +18,47 @@ export function AgentAccessSection({ initialKeys, mcpEndpoint }: AgentAccessSect
   const [name, setName] = useState('My AI agent');
   const [days, setDays] = useState(90);
   const [secret, setSecret] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copySecret = async () => {
+    if (!secret) return;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (!navigator.clipboard?.writeText) {
+      setCopyState('failed');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopyState('copied');
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyState('idle');
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      setCopyState('failed');
+    }
+  };
 
   const createKey = async () => {
     if (!name.trim()) return;
     setBusy(true);
     setError(null);
     setSecret(null);
+    setCopyState('idle');
     try {
       const result = await createMCPApiKey(name.trim(), days);
       if (result.success && result.data) {
@@ -82,10 +115,23 @@ export function AgentAccessSection({ initialKeys, mcpEndpoint }: AgentAccessSect
               <p className="font-medium">Copy this key now. It will not be shown again.</p>
               <div className="mt-2 flex items-center gap-2">
                 <code className="min-w-0 flex-1 text-xs break-all">{secret}</code>
-                <Button variant="secondary" onClick={() => navigator.clipboard.writeText(secret)}>
-                  <Copy className="h-4 w-4" /> Copy
+                <Button variant="secondary" onClick={copySecret}>
+                  {copyState === 'copied' ? (
+                    <>
+                      <Check className="h-4 w-4" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" /> Copy
+                    </>
+                  )}
                 </Button>
               </div>
+              {copyState === 'failed' && (
+                <p className="mt-2 text-xs">
+                  Unable to copy automatically. Please select and copy the key manually.
+                </p>
+              )}
             </Alert>
           )}
           <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_150px_auto]">

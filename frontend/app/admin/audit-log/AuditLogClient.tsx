@@ -80,14 +80,17 @@ function MetadataList({ metadata }: { readonly metadata: Record<string, unknown>
   if (entries.length === 0) return <span className="text-foreground-muted">—</span>;
   return (
     <dl className="space-y-0.5 text-xs">
-      {entries.map(([key, value]) => (
-        <div key={key} className="flex min-w-0 gap-1.5">
-          <dt className="text-foreground-muted shrink-0">{humanize(key)}:</dt>
-          <dd className="text-foreground-secondary truncate" title={String(value)}>
-            {typeof value === 'object' ? JSON.stringify(value) : String(value)}
-          </dd>
-        </div>
-      ))}
+      {entries.map(([key, value]) => {
+        const formatted = typeof value === 'object' ? JSON.stringify(value) : String(value);
+        return (
+          <div key={key} className="flex min-w-0 gap-1.5">
+            <dt className="text-foreground-muted shrink-0">{humanize(key)}:</dt>
+            <dd className="text-foreground-secondary truncate" title={formatted}>
+              {formatted}
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -176,13 +179,21 @@ export default function AuditLogClient({
     },
   ];
 
+  const actionValues = facets?.actions ?? [];
   const actionOptions = [
     { value: '', label: 'All actions' },
-    ...(facets?.actions ?? []).map((action) => ({ value: action, label: actionLabel(action) })),
+    ...actionValues.map((action) => ({ value: action, label: actionLabel(action) })),
+    ...(filters.action && !actionValues.includes(filters.action)
+      ? [{ value: filters.action, label: actionLabel(filters.action) }]
+      : []),
   ];
+  const targetValues = facets?.target_types ?? [];
   const targetOptions = [
     { value: '', label: 'All targets' },
-    ...(facets?.target_types ?? []).map((type) => ({ value: type, label: humanize(type) })),
+    ...targetValues.map((type) => ({ value: type, label: humanize(type) })),
+    ...(filters.targetType && !targetValues.includes(filters.targetType)
+      ? [{ value: filters.targetType, label: humanize(filters.targetType) }]
+      : []),
   ];
   const filtered = Boolean(
     filters.action ||

@@ -233,4 +233,24 @@ describe('McpKeysClient', () => {
     );
     expect(screen.queryByRole('button', { name: /Revoke/ })).toBeNull();
   });
+
+  it('recovers cleanly and re-enables Revoke when revokeMcpKey rejects', async () => {
+    revokeMcpKey.mockRejectedValueOnce(new Error('network down'));
+    render(
+      <AdminToastProvider>
+        <McpKeysClient
+          keys={{ items: [key({})], total: 1, page: 1, page_size: 20, total_pages: 1 }}
+          filters={{ search: '', status: '', page: 1 }}
+          pageSize={20}
+        />
+      </AdminToastProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Revoke/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke key' }));
+
+    expect(await screen.findByText('The key could not be revoked')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('button', { name: /Revoke/ })).toBeEnabled();
+  });
 });

@@ -35,7 +35,7 @@ export async function fetchUsers(params: UsersListParams = {}) {
 }
 
 export async function fetchUser(userId: string) {
-  if (!isUuid(userId)) return { error: 'User not found' };
+  if (!isUuid(userId)) return { error: 'User not found', status: 404 };
   return fetchAdminEndpoint<AdminUser>(
     `/admin/users/${userId}`,
     { cache: 'no-store' },

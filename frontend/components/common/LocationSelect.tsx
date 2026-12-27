@@ -30,7 +30,7 @@ export default function LocationSelect({
 }: LocationSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [path, setPath] = useState<LocationItem[]>([]);
+  const [pathKeys, setPathKeys] = useState<string[]>([]);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
@@ -43,15 +43,21 @@ export default function LocationSelect({
 
   useEffect(() => {
     if (isOpen) return;
-    setPath([]);
+    setPathKeys([]);
     setSearch('');
   }, [isOpen]);
 
-  const currentItems = useMemo(() => {
-    if (path.length === 0) return locations;
-    const current = path.at(-1)!;
-    return current.children || [];
-  }, [path, locations]);
+  const { resolvedPath, currentItems } = useMemo(() => {
+    const nodes: LocationItem[] = [];
+    let items = locations;
+    for (const key of pathKeys) {
+      const match = items.find((item) => item.value === key);
+      if (!match || !match.children || match.children.length === 0) break;
+      nodes.push(match);
+      items = match.children;
+    }
+    return { resolvedPath: nodes, currentItems: items };
+  }, [pathKeys, locations]);
 
   const filteredItems = useMemo(() => {
     if (!search) return currentItems;
@@ -60,20 +66,20 @@ export default function LocationSelect({
 
   const drillDown = (item: LocationItem) => {
     if (item.children && item.children.length > 0) {
-      setPath([...path, item]);
+      setPathKeys([...resolvedPath.map((node) => node.value), item.value]);
       setSearch('');
     }
   };
 
   const goBack = () => {
-    setPath(path.slice(0, -1));
+    setPathKeys(resolvedPath.slice(0, -1).map((node) => node.value));
     setSearch('');
   };
 
   const getBackLabel = () => {
-    if (path.length === 0) return null;
-    if (path.length === 1) return 'Countries';
-    return path.at(-2)!.label;
+    if (resolvedPath.length === 0) return null;
+    if (resolvedPath.length === 1) return 'Countries';
+    return resolvedPath.at(-2)!.label;
   };
 
   const toggleSelect = (value: string) => {
@@ -96,8 +102,8 @@ export default function LocationSelect({
   };
 
   const getCurrentLevelLabel = () => {
-    if (path.length === 0) return 'Countries';
-    const current = path.at(-1)!;
+    if (resolvedPath.length === 0) return 'Countries';
+    const current = resolvedPath.at(-1)!;
     return current.label;
   };
 
@@ -145,7 +151,7 @@ export default function LocationSelect({
       {isOpen && (
         <SelectPopoverPanel>
           <div className="border-border border-b p-2">
-            {path.length > 0 && (
+            {resolvedPath.length > 0 && (
               <button
                 type="button"
                 onClick={goBack}

@@ -41,7 +41,7 @@ export async function fetchJobs(params: JobsListParams = {}) {
 }
 
 export async function fetchJob(jobId: string) {
-  if (!isUuid(jobId)) return { error: 'Job not found' };
+  if (!isUuid(jobId)) return { error: 'Job not found', status: 404 };
   return fetchAdminEndpoint<AdminJob>(
     `/admin/jobs/${jobId}`,
     { cache: 'no-store' },

@@ -50,6 +50,10 @@ function isToolbarFilterKey(key: string): key is ToolbarFilterKey {
   return (CONTROLLED_KEYS as readonly string[]).includes(key);
 }
 
+function draftsEqual(a: ToolbarFilterDraft, b: ToolbarFilterDraft): boolean {
+  return CONTROLLED_KEYS.every((key) => a[key] === b[key]);
+}
+
 function buildQueryStringFromDraft(draft: ToolbarFilterDraft, baseQuery: string): string {
   const params = new URLSearchParams(baseQuery);
 
@@ -82,6 +86,7 @@ export function useToolbarFilters() {
     initialDraft.search
   );
   const searchInputRef = useRef(initialDraft.search);
+  const lastUrlDraftRef = useRef(initialDraft);
   // The query the toolbar last asked for, or the URL's after an outside change.
   const baseQueryRef = useRef(searchParamsString);
   const locallyPushedQueriesRef = useRef(new Set<string>());
@@ -167,9 +172,22 @@ export function useToolbarFilters() {
   );
 
   useEffect(() => {
+    const nextUrlDraft = draftFromSearchParams(new URLSearchParams(searchParamsString));
+    const prevUrlDraft = lastUrlDraftRef.current;
+    lastUrlDraftRef.current = nextUrlDraft;
+
     const isOwnPush = locallyPushedQueriesRef.current.has(searchParamsString);
     // An older push of ours landed while a newer one is still pending.
     if (isOwnPush && searchParamsString !== baseQueryRef.current) return;
+
+    // Non-filter URL updates (e.g., ?selected= from clicking a job card) must
+    // not wipe in-progress search input or drop pending filter transitions.
+    if (!isOwnPush && draftsEqual(prevUrlDraft, nextUrlDraft)) {
+      if (locallyPushedQueriesRef.current.size === 0) {
+        baseQueryRef.current = searchParamsString;
+      }
+      return;
+    }
 
     // Nothing is pending any more; pushes that never landed must not be
     // mistaken for ours if the visitor reaches the same URL another way.
@@ -177,9 +195,8 @@ export function useToolbarFilters() {
     baseQueryRef.current = searchParamsString;
     if (isOwnPush) return;
 
-    const nextDraft = draftFromSearchParams(new URLSearchParams(searchParamsString));
-    setDraftState(nextDraft);
-    setSearchInput(nextDraft.search);
+    setDraftState(nextUrlDraft);
+    setSearchInput(nextUrlDraft.search);
   }, [searchParamsString, setDraftState, setSearchInput]);
 
   useEffect(() => {
@@ -215,6 +232,7 @@ export function useToolbarFilters() {
       jobTypes: currentJobTypes,
       workModes: currentWorkModes,
       postedWithin: currentPostedWithin,
+      savedOnly: currentSavedOnly,
       search: draft.search,
     }),
     [
@@ -224,6 +242,7 @@ export function useToolbarFilters() {
       currentJobTypes,
       currentWorkModes,
       currentPostedWithin,
+      currentSavedOnly,
       draft.search,
     ]
   );

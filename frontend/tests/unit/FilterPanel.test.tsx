@@ -105,4 +105,16 @@ describe('FilterPanel company list', () => {
     expect(rows()[0]).toBe('Company 1999');
     expect(compare).not.toHaveBeenCalled();
   });
+
+  it('clears company loading state when switched to matched mode mid-fetch', async () => {
+    mocks.fetchCompanyFilterOptions.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    const { rerender } = renderPanel({ isMatched: false });
+
+    rerender({ isMatched: true, facets: { ...facets, companies: [] } });
+
+    await user.click(screen.getByRole('button', { name: 'Company' }));
+    expect(screen.getByText('No results found')).toBeInTheDocument();
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+  });
 });

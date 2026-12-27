@@ -86,9 +86,11 @@ interface JobDetailClientProps {
   readonly jobId: string;
   /** Loaded on the server; null when the job could not be loaded. */
   readonly initialJob: AdminJob | null;
+  /** Non-404 backend/auth error message when loading the job failed. */
+  readonly loadError?: string;
 }
 
-export default function JobDetailClient({ jobId, initialJob }: JobDetailClientProps) {
+export default function JobDetailClient({ jobId, initialJob, loadError }: JobDetailClientProps) {
   const router = useRouter();
   const message = useAdminMessage();
 
@@ -197,6 +199,26 @@ export default function JobDetailClient({ jobId, initialJob }: JobDetailClientPr
   };
 
   if (!job || !form) {
+    if (loadError) {
+      return (
+        <AdminResult
+          status="500"
+          title="Unable to load job"
+          subTitle={loadError}
+          extra={
+            <div className="flex items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => router.refresh()}>
+                Retry
+              </Button>
+              <Button variant="secondary" onClick={() => router.push('/admin/jobs')}>
+                Back to jobs
+              </Button>
+            </div>
+          }
+        />
+      );
+    }
+
     return (
       <AdminResult
         status="404"
@@ -267,7 +289,7 @@ export default function JobDetailClient({ jobId, initialJob }: JobDetailClientPr
         <Stat label="Posted">
           <AdminTime value={job.posted_at} fallback="Unknown" />
         </Stat>
-        <Stat label="First seen">
+        <Stat label="Last seen">
           <AdminTime value={job.created_at} fallback="Unknown" />
         </Stat>
         <Stat label="Location detail">
@@ -376,7 +398,7 @@ export default function JobDetailClient({ jobId, initialJob }: JobDetailClientPr
           {job.is_active ? (
             <AdminPopconfirm
               title="Deactivate this job?"
-              description="It disappears from the site and search. The pipeline reactivates it if its board posts a changed version."
+              description="It disappears from the site and search. The pipeline will not reactivate it until an admin reactivates it."
               onConfirm={handleDeactivate}
               okText="Deactivate"
               cancelText="Cancel"

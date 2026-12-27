@@ -112,4 +112,37 @@ describe('SettingsForm', () => {
     expect(await screen.findByText(/failed to save profile changes/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /save all changes/i })).toBeEnabled();
   });
+
+  it('does not mark the form dirty on mount when persisted fields contain surrounding whitespace', () => {
+    render(<SettingsForm profile={{ ...profile, name: ' Existing Name ', bio: '   ' }} />);
+
+    expect(screen.getByRole('button', { name: /save all changes/i })).toBeDisabled();
+    expect(screen.getByText('All changes are saved.')).toBeInTheDocument();
+  });
+
+  it('allows saving unrelated fields when legacy grandfathered phone or URL values are unchanged', async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsForm
+        profile={{
+          ...profile,
+          phone: '1'.repeat(500),
+          linkedin_url: `https://linkedin.com/in/${'x'.repeat(2500)}`,
+          portfolio_url: `https://example.com/${'y'.repeat(2500)}`,
+        }}
+      />
+    );
+
+    const nameInput = screen.getByLabelText('Full Name');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Updated Name');
+    await user.click(screen.getByRole('button', { name: /save all changes/i }));
+
+    await waitFor(() => expect(mocks.updateUserProfile).toHaveBeenCalledOnce());
+    const submitted = mocks.updateUserProfile.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(submitted.name).toBe('Updated Name');
+    expect('phone' in submitted).toBe(false);
+    expect('linkedin_url' in submitted).toBe(false);
+    expect('portfolio_url' in submitted).toBe(false);
+  });
 });

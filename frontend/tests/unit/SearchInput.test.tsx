@@ -36,4 +36,18 @@ describe('SearchInput', () => {
 
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
   });
+
+  it('does not toggle tips into a hidden-expanded state while filters are open', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<SearchInput {...defaultProps} showFilters />);
+
+    const tipsBtn = screen.getByRole('button', { name: 'Search tips' });
+    await user.click(tipsBtn);
+
+    expect(tipsBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+
+    rerender(<SearchInput {...defaultProps} showFilters={false} />);
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+  });
 });

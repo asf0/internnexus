@@ -92,6 +92,34 @@ describe('Button', () => {
     expect(screen.getByRole('link', { name: 'Link Button' })).toBeDefined();
   });
 
+  it('forwards extra props and composes onClick when asChild is true', async () => {
+    const user = userEvent.setup();
+    const buttonClick = vi.fn();
+    const childClick = vi.fn();
+
+    render(
+      <Button asChild aria-label="Custom link" data-testid="as-child-link" onClick={buttonClick}>
+        <a
+          href="#test"
+          onClick={(e) => {
+            e.preventDefault();
+            childClick();
+          }}
+        >
+          Link Button
+        </a>
+      </Button>
+    );
+
+    const link = screen.getByTestId('as-child-link');
+    expect(link).toHaveAttribute('aria-label', 'Custom link');
+    expect(link).not.toHaveAttribute('type');
+
+    await user.click(link);
+    expect(childClick).toHaveBeenCalledTimes(1);
+    expect(buttonClick).toHaveBeenCalledTimes(1);
+  });
+
   it('applies custom className', () => {
     // Arrange
     render(<Button className="custom-class">Custom</Button>);

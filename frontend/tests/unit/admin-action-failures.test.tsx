@@ -98,6 +98,29 @@ describe('JobDetailClient', () => {
     expect(screen.getByRole('button', { name: 'Delete permanently' })).toBeEnabled();
     expect(router.replace).not.toHaveBeenCalled();
   });
+
+  it('labels created_at as Last seen and describes admin_hidden_at accurately on deactivate', () => {
+    show(true);
+    expect(screen.getByText('Last seen')).toBeInTheDocument();
+    expect(screen.queryByText('First seen')).not.toBeInTheDocument();
+
+    click('Deactivate');
+    expect(
+      screen.getByText(/will not reactivate it until an admin reactivates it/i)
+    ).toBeInTheDocument();
+  });
+
+  it('renders a retryable load error instead of a 404 when loadError is provided', () => {
+    render(
+      <AdminToastProvider>
+        <JobDetailClient jobId="j" initialJob={null} loadError="Backend unavailable" />
+      </AdminToastProvider>
+    );
+    expect(screen.getByText('Unable to load job')).toBeInTheDocument();
+    expect(screen.getByText('Backend unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('Job not found')).not.toBeInTheDocument();
+  });
 });
 
 describe('UserDetailClient', () => {
@@ -166,10 +189,55 @@ describe('UserDetailClient', () => {
     expect(await screen.findByText(/Failed to load/)).toBeInTheDocument();
   });
 
-  it('surfaces error responses returned when loading click history', async () => {
-    actions.getUserClicks.mockResolvedValue({ error: 'Failed to fetch user clicks' });
+  it('surfaces error responses returned when loading click history and preserves page on failure', async () => {
+    actions.getUserClicks
+      .mockResolvedValueOnce({
+        data: {
+          items: [
+            {
+              id: 'c1',
+              job_id: 'j1',
+              job_title: 'Intern',
+              company: 'Acme',
+              apply_url: null,
+              clicked_at: '2026-12-01T00:00:00Z',
+              utm_source: 'site',
+              utm_medium: null,
+              utm_campaign: null,
+            },
+          ],
+          total: 25,
+          page: 1,
+          page_size: 10,
+          total_pages: 3,
+        },
+      })
+      .mockResolvedValueOnce({ error: 'Failed to fetch user clicks' });
+
     show();
     fireEvent.click(screen.getByRole('tab', { name: /Click History/ }));
+    expect(await screen.findByText('Page 1 of 3')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByText('Failed to fetch user clicks')).toBeInTheDocument();
+    // Pagination indicator must stay on page 1 after page 2 fails to load.
+    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument();
+  });
+
+  it('renders a retryable load error instead of a 404 when loadError is provided', () => {
+    render(
+      <AdminToastProvider>
+        <UserDetailClient
+          userId="u"
+          initialUser={null}
+          currentAdmin={null}
+          loadError="Not authenticated"
+        />
+      </AdminToastProvider>
+    );
+    expect(screen.getByText('Unable to load user')).toBeInTheDocument();
+    expect(screen.getByText('Not authenticated')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('User Not Found')).not.toBeInTheDocument();
   });
 });

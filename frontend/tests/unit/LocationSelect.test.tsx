@@ -88,6 +88,23 @@ describe('LocationSelect', () => {
 
     await user.click(screen.getByRole('button', { name: 'Browse Brazil' }));
     expect(screen.getByRole('menuitemcheckbox', { name: /Sao Paulo/ })).toBeInTheDocument();
+    expect(screen.getByText('(7)')).toBeInTheDocument();
+
+    rerender(
+      <LocationSelect
+        locations={[
+          {
+            ...locations[0],
+            count: 2,
+            children: [{ ...locations[0].children![0], count: 2 }],
+          },
+        ]}
+        selected={[]}
+        onChange={vi.fn()}
+        placeholder="Location"
+      />
+    );
+    expect(screen.getByText('(2)')).toBeInTheDocument();
   });
 
   it('focuses search when opened and closes with Escape', async () => {

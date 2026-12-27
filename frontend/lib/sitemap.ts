@@ -111,10 +111,11 @@ export function resolveSitemapId(
   id: string
 ): { kind: 'hubs' } | { kind: 'jobs'; offset: number; limit: number } | null {
   if (id === HUBS_SITEMAP_ID) return { kind: 'hubs' };
-  if (!/^\d+$/.test(id)) return null;
+  if (!/^(?:0|[1-9]\d*)$/.test(id)) return null;
   const chunk = Number(id);
-  if (!Number.isSafeInteger(chunk)) return null;
-  return { kind: 'jobs', offset: chunk * URLS_PER_SITEMAP, limit: URLS_PER_SITEMAP };
+  const offset = chunk * URLS_PER_SITEMAP;
+  if (!Number.isSafeInteger(offset)) return null;
+  return { kind: 'jobs', offset, limit: URLS_PER_SITEMAP };
 }
 
 /**

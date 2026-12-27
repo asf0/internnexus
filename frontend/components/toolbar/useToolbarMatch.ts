@@ -47,6 +47,7 @@ export function useToolbarMatch() {
       jobTypes: string[];
       workModes: string[];
       postedWithin: string;
+      savedOnly: boolean;
     },
     isMatched: boolean
   ) => {
@@ -67,6 +68,7 @@ export function useToolbarMatch() {
       job_type: debouncedFilters.jobTypes.join('|'),
       work_mode: debouncedFilters.workModes.join('|'),
       posted_within: debouncedFilters.postedWithin,
+      saved_only: debouncedFilters.savedOnly ? 'true' : undefined,
     });
 
     if (lastFetchedFiltersRef.current === filterKey) return;
@@ -83,6 +85,7 @@ export function useToolbarMatch() {
         job_type: debouncedFilters.jobTypes.join('|'),
         work_mode: debouncedFilters.workModes.join('|'),
         posted_within: debouncedFilters.postedWithin,
+        saved_only: debouncedFilters.savedOnly ? 'true' : undefined,
       });
       if (request === latestFacetRequest.current) setFacets(data);
     } catch {

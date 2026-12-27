@@ -24,7 +24,7 @@ export function createTopJobsColumns(): AdminColumn<ClickStats['top_jobs'][numbe
       key: 'click_count',
       priority: 'secondary',
       render: (count: number) => (
-        <span className="text-accent font-semibold">{count.toLocaleString()}</span>
+        <span className="text-accent font-semibold">{count.toLocaleString('en-US')}</span>
       ),
     },
   ];
@@ -47,7 +47,7 @@ export function createTrafficColumns(): AdminColumn<{ value: string; click_count
       width: 120,
       priority: 'secondary',
       render: (count: number) => (
-        <span className="text-accent font-semibold">{count.toLocaleString()}</span>
+        <span className="text-accent font-semibold">{count.toLocaleString('en-US')}</span>
       ),
     },
   ];
@@ -138,7 +138,7 @@ export function createTopUsersColumns(): AdminColumn<ClicksByUser>[] {
       width: 120,
       priority: 'secondary',
       render: (count: number) => (
-        <span className="text-accent font-semibold">{count.toLocaleString()}</span>
+        <span className="text-accent font-semibold">{count.toLocaleString('en-US')}</span>
       ),
     },
   ];

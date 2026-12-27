@@ -33,6 +33,7 @@ function state(overrides: Record<string, unknown> = {}) {
     confirmApplied: vi.fn(),
     setPendingAppliedConfirmJobId: vi.fn(),
     setActionToast: vi.fn(),
+    buildPageUrl: (page: number) => `/?page=${page}`,
     ...overrides,
   };
 }
@@ -62,5 +63,18 @@ describe('JobList "Did you apply?" prompt', () => {
     render(<JobList currentPage={1} isAuthenticated />);
 
     expect(screen.getByRole('button', { name: 'Yes, I applied' })).toBeEnabled();
+  });
+
+  it('hides the mobile Load more button when hasMore is false even if jobs.length < total', () => {
+    hook.value = state({
+      jobs: [{ id: 'job-1', title: 'Intern', company: 'Acme', location: 'Remote' }],
+      total: 50,
+      totalPagesComputed: 3,
+      hasMore: false,
+      pendingAppliedConfirmJobId: null,
+    });
+    render(<JobList currentPage={3} isAuthenticated />);
+
+    expect(screen.queryByRole('button', { name: /Load .* more/i })).not.toBeInTheDocument();
   });
 });

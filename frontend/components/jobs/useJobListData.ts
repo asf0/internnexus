@@ -34,6 +34,7 @@ export function useJobListData({
 
   const [clientJobs, setClientJobs] = useState<JobSummary[]>([]);
   const [isLoading, setIsLoading] = useState(matched);
+  const [settledQueryKey, setSettledQueryKey] = useState<string | null>(null);
   const [clientTotal, setClientTotal] = useState(0);
   const [pageScores, setPageScores] = useState<Map<string, number>>(new Map());
   // False when a saved-only match page came back holding jobs that are not
@@ -82,11 +83,28 @@ export function useJobListData({
   const totalPagesComputed = matched
     ? Math.ceil(matchedTotal / DEFAULT_PAGE_SIZE)
     : serverTotalPages || 1;
+  const hasMore = !matched && jobs.length > 0 && lastLoadedPage < totalPagesComputed;
+
+  const matchedQueryKey = matched
+    ? JSON.stringify([
+        sessionId,
+        currentPage,
+        searchQuery,
+        company,
+        location,
+        category,
+        jobType,
+        workMode,
+        postedWithin,
+        savedOnly,
+      ])
+    : null;
 
   useEffect(() => {
     if (!matched) {
       // A cancelled match request no longer clears the flag itself.
       setIsLoading(false);
+      setSettledQueryKey(null);
       return;
     }
     if (isMatchStateLoading) return;
@@ -154,7 +172,10 @@ export function useJobListData({
         setClientTotal(0);
         setListError('Unable to load resume matches. Please try matching again.');
       } finally {
-        if (!ignore) setIsLoading(false);
+        if (!ignore) {
+          setSettledQueryKey(matchedQueryKey);
+          setIsLoading(false);
+        }
       }
     };
 
@@ -164,6 +185,7 @@ export function useJobListData({
     };
   }, [
     matched,
+    matchedQueryKey,
     isMatchStateLoading,
     sessionId,
     currentPage,
@@ -262,12 +284,15 @@ export function useJobListData({
     serverJobs,
   ]);
 
+  const isCurrentMatchedQuery = matchedQueryKey !== null && settledQueryKey === matchedQueryKey;
+
   return {
     jobs,
     pageScores,
     total,
     totalPagesComputed,
-    isLoading,
+    hasMore,
+    isLoading: matched ? isMatchStateLoading || isLoading || !isCurrentMatchedQuery : false,
     isLoadingMore,
     listError,
     handleLoadMore,

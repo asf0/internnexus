@@ -52,15 +52,14 @@ describe('admin boards page data loading', () => {
     expect(page.props.boards).toBe(list);
   });
 
-  it('drops the source filter when stats fail to load', async () => {
+  it('preserves the source filter without refetching when stats fail to load', async () => {
     const backend = stubBackend('/admin/boards/stats', null);
     const page = await AdminBoardsPage({
       searchParams: Promise.resolve({ source: 'greenhouse' }),
     });
-    expect(backend.paths()).toHaveLength(3);
+    expect(backend.paths()).toHaveLength(2);
     expect(backend.paths()[1]).toContain('source=greenhouse');
-    expect(backend.paths()[2]).not.toContain('source=');
-    expect(page.props.filters.source).toBe('');
+    expect(page.props.filters.source).toBe('greenhouse');
   });
 
   it('makes exactly two calls when the URL has no filters', async () => {
@@ -94,15 +93,20 @@ describe('admin audit log page data loading', () => {
     expect(page.props.filters).toMatchObject({ action: '', targetType: 'job' });
   });
 
-  it('drops both facet filters when facets fail to load', async () => {
+  it('preserves active facet filters without refetching when facets fail to load', async () => {
     const backend = stubBackend('/admin/audit-logs/facets', null);
     const page = await AdminAuditLogPage({
       searchParams: Promise.resolve({ action: 'job.update', target_type: 'job', actor: 'a@b.c' }),
     });
-    expect(backend.paths()).toHaveLength(3);
-    expect(backend.paths()[2]).not.toMatch(/action=|target_type=/);
-    expect(backend.paths()[2]).toContain('actor=');
-    expect(page.props.filters).toMatchObject({ action: '', targetType: '', actor: 'a@b.c' });
+    expect(backend.paths()).toHaveLength(2);
+    expect(backend.paths()[1]).toContain('action=job.update');
+    expect(backend.paths()[1]).toContain('target_type=job');
+    expect(backend.paths()[1]).toContain('actor=');
+    expect(page.props.filters).toMatchObject({
+      action: 'job.update',
+      targetType: 'job',
+      actor: 'a@b.c',
+    });
   });
 
   it('makes exactly two calls when the URL has no filters', async () => {

@@ -7,11 +7,14 @@ import { ArrowLeft, Save, Loader2 } from 'lucide-react';
 import { updateUserProfile } from '@/app/actions/user';
 import { Button, Alert, PageHeader } from '@/components/ui';
 import { AgentAccessSection, PersonalSection, ProfessionalSection, DangerZone } from './index';
-import type { MCPApiKey, UserProfile } from '@/lib/types/user';
+import type { MCPApiKey, UpdateUserData, UserProfile } from '@/lib/types/user';
 import { userProfileSchema } from '@/lib/validation';
 
 const normalizeOptional = (value: string | null | undefined): string | null =>
   value?.trim() || null;
+
+// Backend `_profile_update` grandfathers unchanged legacy values on these fields.
+const GRANDFATHERED_FIELDS = ['phone', 'linkedin_url', 'portfolio_url'] as const;
 
 interface SettingsFormProps {
   readonly profile: UserProfile;
@@ -67,21 +70,8 @@ export default function SettingsForm({
     }),
     [personalForm, professionalForm, skills, preferredLocations]
   );
-  const [savedProfileSnapshot, setSavedProfileSnapshot] = useState(() =>
-    JSON.stringify({
-      name: profile.name || null,
-      bio: profile.bio || null,
-      phone: profile.phone || null,
-      location: profile.location || null,
-      job_title: profile.job_title || null,
-      company: profile.company || null,
-      industry: profile.industry || null,
-      linkedin_url: profile.linkedin_url || null,
-      portfolio_url: profile.portfolio_url || null,
-      skills: profile.skills || [],
-      preferred_locations: profile.preferred_locations || [],
-    })
-  );
+  const [savedProfile, setSavedProfile] = useState(() => profilePayload);
+  const savedProfileSnapshot = useMemo(() => JSON.stringify(savedProfile), [savedProfile]);
   const isDirty = JSON.stringify(profilePayload) !== savedProfileSnapshot;
 
   useEffect(() => {
@@ -98,17 +88,23 @@ export default function SettingsForm({
     setIsSaving(true);
     setMessage(null);
 
-    const profileValidation = userProfileSchema.safeParse(profilePayload);
-    if (!profileValidation.success) {
-      setMessage({
-        type: 'error',
-        text: profileValidation.error.issues[0]?.message || 'Invalid profile data',
-      });
-      setIsSaving(false);
-      return;
-    }
-
     try {
+      const payloadToSave: UpdateUserData = { ...profilePayload };
+      for (const field of GRANDFATHERED_FIELDS) {
+        if (payloadToSave[field] === savedProfile[field]) {
+          delete payloadToSave[field];
+        }
+      }
+
+      const profileValidation = userProfileSchema.safeParse(payloadToSave);
+      if (!profileValidation.success) {
+        setMessage({
+          type: 'error',
+          text: profileValidation.error.issues[0]?.message || 'Invalid profile data',
+        });
+        return;
+      }
+
       const profileResult = await updateUserProfile(profileValidation.data);
 
       if (profileResult.unauthorized) {
@@ -126,7 +122,7 @@ export default function SettingsForm({
         return;
       }
 
-      setSavedProfileSnapshot(JSON.stringify(profilePayload));
+      setSavedProfile(profilePayload);
 
       // Keep the toolbar identity current.
       try {

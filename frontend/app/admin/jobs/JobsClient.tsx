@@ -94,6 +94,12 @@ export default function JobsClient({ jobs, categories, filters, pageSize }: Jobs
   // not overwrite the boxes, or keys typed while it was in flight are lost.
   const pushedText = useRef({ search, company });
 
+  const queryKey = searchParams.toString();
+
+  useEffect(() => {
+    setSelectedRowKeys([]);
+  }, [queryKey, page, search, company, category, isActive, jobType, workMode, sortBy, sortOrder]);
+
   useEffect(() => {
     if (pushedText.current.search === search && pushedText.current.company === company) return;
     // Back/forward, a link or "Clear filters" changed the URL: follow it.
@@ -238,7 +244,9 @@ export default function JobsClient({ jobs, categories, filters, pageSize }: Jobs
       width: 90,
       align: 'right',
       priority: 'detail',
-      render: (value: number) => <span className="tabular-nums">{value.toLocaleString()}</span>,
+      render: (value: number) => (
+        <span className="tabular-nums">{value.toLocaleString('en-US')}</span>
+      ),
     },
     {
       title: 'Posted',

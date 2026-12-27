@@ -85,6 +85,7 @@ export const MatchResultSchema = z.object({
       recency: z.number(),
       final: z.number(),
     })
+    .nullable()
     .optional(),
 });
 

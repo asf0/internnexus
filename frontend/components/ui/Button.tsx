@@ -19,7 +19,7 @@ export function Button({
   children,
   className = '',
   asChild = false,
-  type = 'button',
+  type,
   ...props
 }: Readonly<ButtonProps>) {
   const baseStyles =
@@ -43,15 +43,29 @@ export function Button({
   const combinedClassName = `${baseStyles} ${variants[variant]} ${sizes[size]} ${className}`;
 
   if (asChild && isValidElement(children)) {
-    const child = children as ReactElement<{ className?: string }>;
-    const childClassName = child.props.className || '';
-    return cloneElement(child, {
+    const child = children as ReactElement<Record<string, unknown>>;
+    const childClassName = typeof child.props.className === 'string' ? child.props.className : '';
+    const mergedProps: Record<string, unknown> = {
+      ...props,
+      ...child.props,
       className: `${combinedClassName} ${childClassName}`.trim(),
-    });
+    };
+    if (typeof props.onClick === 'function' && typeof child.props.onClick === 'function') {
+      const parentOnClick = props.onClick as (event: unknown) => void;
+      const childOnClick = child.props.onClick as (event: unknown) => void;
+      mergedProps.onClick = (event: unknown) => {
+        childOnClick(event);
+        parentOnClick(event);
+      };
+    }
+    if (type !== undefined && child.props.type === undefined) {
+      mergedProps.type = type;
+    }
+    return cloneElement(child, mergedProps);
   }
 
   return (
-    <button type={type} className={combinedClassName} {...props}>
+    <button type={type ?? 'button'} className={combinedClassName} {...props}>
       {children}
     </button>
   );

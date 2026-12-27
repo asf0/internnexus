@@ -57,5 +57,24 @@ describe('admin detail pages', () => {
     const page = await AdminUserDetailPage({ params: Promise.resolve({ id: 'x/../y' }) });
     expect(fetchUser).not.toHaveBeenCalled();
     expect(page.props.initialUser).toBeNull();
+    expect(page.props.loadError).toBeUndefined();
+  });
+
+  it('passes loadError for non-404 backend failures on job and user detail pages', async () => {
+    vi.mocked(fetchJob).mockResolvedValue({ error: 'Service unavailable', status: 503 });
+    const jobPage = await AdminJobDetailPage({ params: Promise.resolve({ id }) });
+    expect(jobPage.props.initialJob).toBeNull();
+    expect(jobPage.props.loadError).toBe('Service unavailable');
+
+    vi.mocked(fetchUser).mockResolvedValue({ error: 'Not authenticated', status: 401 });
+    vi.mocked(getCurrentAdmin).mockResolvedValue(null);
+    const userPage = await AdminUserDetailPage({ params: Promise.resolve({ id }) });
+    expect(userPage.props.initialUser).toBeNull();
+    expect(userPage.props.loadError).toBe('Not authenticated');
+
+    // Genuine 404 keeps loadError undefined so 404 renders.
+    vi.mocked(fetchJob).mockResolvedValue({ error: 'Not found', status: 404 });
+    const notFoundJob = await AdminJobDetailPage({ params: Promise.resolve({ id }) });
+    expect(notFoundJob.props.loadError).toBeUndefined();
   });
 });

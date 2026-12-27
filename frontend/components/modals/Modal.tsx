@@ -18,6 +18,9 @@ const subscribeNever = () => () => {};
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+let openModalCount = 0;
+let previousBodyOverflow = '';
+
 const sizeClasses = {
   sm: 'max-w-sm',
   md: 'max-w-md',
@@ -44,7 +47,6 @@ export default function Modal({
     () => false
   );
 
-  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   // The overlay renders at the end of <body>, far from its trigger in the tab
@@ -58,17 +60,21 @@ export default function Modal({
     }
 
     const keepTabInside = (event: KeyboardEvent) => {
-      const overlay = overlayRef.current;
-      if (event.key !== 'Tab' || !overlay) return;
-      const focusable = [...overlay.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (focusable.length === 0) return;
+      const dialog = dialogRef.current;
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
-      if (!overlay.contains(active)) {
+      if (!dialog.contains(active)) {
         event.preventDefault();
         first.focus();
-      } else if (event.shiftKey && (active === first || active === dialogRef.current)) {
+      } else if (event.shiftKey && (active === first || active === dialog)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {
@@ -94,31 +100,33 @@ export default function Modal({
     return () => globalThis.removeEventListener('keydown', handleEscape);
   }, [isOpen, onClose]);
 
-  // Prevent body scroll when modal is open
+  // Prevent body scroll when modal is open without clobbering pre-existing locks.
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'unset';
+    if (!isOpen) return;
+    if (openModalCount === 0) {
+      previousBodyOverflow = document.body.style.overflow;
     }
+    openModalCount += 1;
+    document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = 'unset';
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+      }
     };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const overlay = (
-    <div
-      ref={overlayRef}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4"
-    >
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
       {/* Backdrop */}
       <button
         type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         className="absolute inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
         onClick={onClose}
-        aria-label="Close modal"
       />
 
       {/* Modal Card */}

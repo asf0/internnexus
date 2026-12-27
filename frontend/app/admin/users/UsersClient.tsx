@@ -108,19 +108,24 @@ export default function UsersClient({ users, filters, pageSize }: UsersClientPro
 
   const handleExport = async () => {
     setIsExporting(true);
-    const result = await exportUsers();
-    if (result.data) {
-      const blob = new Blob([result.data], { type: 'text/csv' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'users.csv';
-      a.click();
-      URL.revokeObjectURL(url);
-    } else {
-      message.error(result.error || 'Failed to export users');
+    try {
+      const result = await exportUsers();
+      if (result.data) {
+        const blob = new Blob([result.data], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'users.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+      } else {
+        message.error(result.error || 'Failed to export users');
+      }
+    } catch {
+      message.error('Failed to export users');
+    } finally {
+      setIsExporting(false);
     }
-    setIsExporting(false);
   };
 
   const columns: AdminColumn<AdminUser>[] = [

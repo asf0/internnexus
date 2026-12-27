@@ -17,21 +17,35 @@ export function formatCategoryLabel(category: string | null | undefined): string
     .join(' ');
 }
 
-export function parseApiError(error: unknown): string {
+export function parseApiError(error: unknown, fallback = 'An error occurred'): string {
   if (!error || typeof error !== 'object') {
-    return 'An error occurred';
+    return fallback;
   }
 
-  const detail = (error as { detail?: { message?: string } | string }).detail;
-  if (typeof detail === 'string') return detail;
+  const detail = (error as { detail?: unknown }).detail;
+  if (typeof detail === 'string') return detail || fallback;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object' && 'msg' in item) {
+          const msg = (item as { msg?: unknown }).msg;
+          return typeof msg === 'string' ? msg.trim() : '';
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join('; ');
+  }
   if (detail && typeof detail === 'object' && 'message' in detail) {
-    return detail.message || 'An error occurred';
+    const msg = (detail as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
   }
 
-  const message = (error as { message?: string }).message;
-  if (typeof message === 'string') return message;
+  const message = (error as { message?: unknown }).message;
+  if (typeof message === 'string' && message) return message;
 
-  return 'An error occurred';
+  return fallback;
 }
 
 export function generateJobSlug(title: string, company: string, id: string): string {

@@ -31,7 +31,7 @@ export default async function AdminAuditLogPage({
     fetchAdminData('/admin/audit-logs/facets', AuditLogFacetsSchema),
     fetchAuditEntries(assumed),
   ]);
-  const filters = auditFilters(params, facets ?? { actions: [], target_types: [] });
+  const filters = auditFilters(params, facets);
   const entries =
     auditQuery(filters) === auditQuery(assumed) ? assumedEntries : await fetchAuditEntries(filters);
 

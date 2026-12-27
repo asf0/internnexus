@@ -233,4 +233,42 @@ describe('useJobListData', () => {
       expect(result.current.totalPagesComputed).toBe(1);
     });
   });
+
+  it('sets hasMore=false on the last page even when jobs.length < serverTotal', () => {
+    const { result } = renderHook(() =>
+      useJobListData({
+        ...base,
+        serverJobs: [job('last-1')],
+        serverTotal: 50,
+        serverTotalPages: 3,
+        currentPage: 3,
+      })
+    );
+
+    expect(result.current.hasMore).toBe(false);
+  });
+
+  it('reports isLoading=true immediately when transitioning matched from false to true', () => {
+    mocks.fetchMatchPage.mockReturnValue(new Promise(() => {}));
+
+    const { result, rerender } = renderHook(
+      ({ matched, isMatchStateLoading, sessionId }) =>
+        useJobListData({ ...base, matched, isMatchStateLoading, sessionId }),
+      {
+        initialProps: {
+          matched: false,
+          isMatchStateLoading: false,
+          sessionId: null as string | null,
+        },
+      }
+    );
+
+    expect(result.current.isLoading).toBe(false);
+
+    rerender({ matched: true, isMatchStateLoading: true, sessionId: null });
+    expect(result.current.isLoading).toBe(true);
+
+    rerender({ matched: true, isMatchStateLoading: false, sessionId: 's' });
+    expect(result.current.isLoading).toBe(true);
+  });
 });
