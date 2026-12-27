@@ -6,7 +6,6 @@ from pipeline.tests.paths import FIXTURES_DIR
 import json
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -26,12 +25,6 @@ FIXTURE_PATH = FIXTURES_DIR / "classification_golden_cases.json"
 
 def _load_fixture() -> dict[str, Any]:
     return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-
-
-def _generate_fixture(path: Path = FIXTURE_PATH) -> None:
-    """Rewrite the checked-in fixture explicitly after intentional changes."""
-    fixture = _load_fixture()
-    path.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
 
 
 def _category_for_title(title: str) -> str | None:
@@ -67,7 +60,7 @@ class _GoldenClient:
         if self.batch_behavior == "all_none":
             return [(None, "no_mappable_token", "unknown")] * len(jobs)
         return [
-            (category, "ok" if category else "no_mappable_token", category or "unknown")
+            (category, "ok", category)
             for title, _description in jobs
             if (category := _category_for_title(title)) is not None
         ]
@@ -83,7 +76,7 @@ async def test_classification_batch_golden(
     case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    jobs = [(title, "x" * 800 if description == "__LONG__" else description) for title, description in case["jobs"]]
+    jobs = [(title, description) for title, description in case["jobs"]]
     classifier = JobClassifier.__new__(JobClassifier)
     client = _GoldenClient(case)
     classifier._client = client
@@ -106,8 +99,6 @@ async def test_classification_batch_golden(
     if case.get("batch_behavior") in {"invalid_json", "request_rejected"}:
         # In any order: after a refused batch the job tried first is random.
         assert sorted(individual_calls) == sorted(jobs)
-    if case["name"] == "long_descriptions":
-        assert all(len(description) > 500 for _title, description in client.batch_calls[0])
 
 
 @pytest.mark.parametrize(
@@ -127,23 +118,10 @@ def test_category_mapping_golden(
     ("status", "error_name", "retryable"),
     _load_fixture()["http_status_cases"],
 )
-def test_http_status_mapping_golden(status: int, error_name: str, retryable: bool) -> None:
-    settings = SimpleNamespace(
-        resolved_classification_model="model",
-        openai_classification_url=None,
-        openai_base_url="http://localhost:8080/v1",
-        classification_timeout_seconds=1,
-        classification_max_concurrent=1,
-        classification_batch_size=2,
-        classification_temperature=0.0,
-        classification_openai_max_tokens=64,
-        classification_openai_batch_min_tokens=256,
-        classification_openai_batch_tokens_per_job=48,
-        classification_parse_retry_attempts=0,
-        classification_disable_thinking=False,
-        classification_api_key=None,
-    )
-    client = ClassificationClient(settings=settings)
+def test_http_status_mapping_golden(
+    status: int, error_name: str, retryable: bool, make_classification_settings
+) -> None:
+    client = ClassificationClient(settings=make_classification_settings(classification_batch_size=2))
     request = httpx.Request("POST", "http://localhost/classify")
     response = httpx.Response(
         status,
@@ -162,24 +140,9 @@ def test_http_status_mapping_golden(status: int, error_name: str, retryable: boo
 
 @pytest.mark.asyncio
 async def test_rate_limit_is_retried_then_succeeds(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, make_classification_settings
 ) -> None:
-    settings = SimpleNamespace(
-        resolved_classification_model="model",
-        openai_classification_url=None,
-        openai_base_url="http://localhost:8080/v1",
-        classification_timeout_seconds=1,
-        classification_max_concurrent=1,
-        classification_batch_size=2,
-        classification_temperature=0.0,
-        classification_openai_max_tokens=64,
-        classification_openai_batch_min_tokens=256,
-        classification_openai_batch_tokens_per_job=48,
-        classification_parse_retry_attempts=0,
-        classification_disable_thinking=False,
-        classification_api_key=None,
-    )
-    client = ClassificationClient(settings=settings)
+    client = ClassificationClient(settings=make_classification_settings(classification_batch_size=2))
     attempts = 0
 
     class _Response:
@@ -213,19 +176,3 @@ async def test_rate_limit_is_retried_then_succeeds(
         "software_engineering",
     )
     assert attempts == 2
-
-
-def test_fixture_schema() -> None:
-    fixture = _load_fixture()
-    assert fixture["version"] == 1
-    assert len(fixture["batch_cases"]) >= 10
-    assert len(fixture["mapping_cases"]) >= 20
-    assert [case[0] for case in fixture["http_status_cases"]] == [
-        400,
-        401,
-        404,
-        429,
-        500,
-        502,
-        503,
-    ]

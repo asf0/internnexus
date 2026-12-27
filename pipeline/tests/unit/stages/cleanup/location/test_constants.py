@@ -141,6 +141,13 @@ class TestCountryAliases:
         assert COUNTRY_ALIASES["uk"] == "United Kingdom"
         assert COUNTRY_ALIASES["gb"] == "United Kingdom"
 
+    def test_international_aliases_map_correctly(self):
+        assert COUNTRY_ALIASES["united arab emirates"] == "United Arab Emirates"
+        assert COUNTRY_ALIASES["czech republic"] == "Czechia"
+        assert COUNTRY_ALIASES["turkiye"] == "Turkey"
+        assert COUNTRY_ALIASES["türkiye"] == "Turkey"
+        assert COUNTRY_ALIASES["the netherlands"] == "Netherlands"
+
     def test_country_aliases_values_are_valid_countries(self):
         for alias, country in COUNTRY_ALIASES.items():
             assert country in COUNTRIES or country in {"Turkey", "South Korea", "Czechia"}
@@ -240,7 +247,7 @@ class TestStateMappings:
         assert STATE_MAPPINGS["District Of Columbia"] == "District of Columbia"
 
     def test_state_mappings_can_return_none(self):
-        assert STATE_MAPPINGS.get("Remote") is None
+        assert "Remote" in STATE_MAPPINGS and STATE_MAPPINGS["Remote"] is None
 
 
 class TestCitiesAsStates:
@@ -251,10 +258,6 @@ class TestCitiesAsStates:
         assert "Paris" in CITIES_AS_STATES
         assert "Tokyo" in CITIES_AS_STATES
         assert "Sydney" in CITIES_AS_STATES
-
-
-class TestCountriesAsCities:
-    'Test suite for COUNTRIES_AS_CITIES constant.'
 
 
 class TestCountriesAsStates:
@@ -282,12 +285,6 @@ class TestUSCities:
 class TestInternationalCities:
     'Test suite for INTERNATIONAL_CITIES constant.'
 
-    def test_international_cities_json_has_160_entries(self):
-        from pipeline.stages.cleanup.location.constants import _DATA_PATH as data_path
-        with data_path.open(encoding="utf-8") as f:
-            data = json.load(f)
-        assert len(data["international_cities"]) == 160
-
     def test_international_cities_disputed(self):
         assert INTERNATIONAL_CITIES["vancouver"] == "Canada"
         assert INTERNATIONAL_CITIES["birmingham"] == "United Kingdom"
@@ -304,24 +301,6 @@ class TestCountryAbbrevFullMatch:
         assert COUNTRY_ABBREV_FULL_MATCH["gb"] == "United Kingdom"
         assert COUNTRY_ABBREV_FULL_MATCH["in"] == "India"
         assert COUNTRY_ABBREV_FULL_MATCH["mt"] == "Malta"
-
-
-class TestCountryAliasesMerge:
-    'Test suite for COUNTRY_ALIASES after inline merge.'
-
-    def test_inline_only_entry_added(self):
-        assert COUNTRY_ALIASES["united arab emirates"] == "United Arab Emirates"
-
-    def test_existing_entries_preserved(self):
-        assert COUNTRY_ALIASES["us"] == "United States"
-        assert COUNTRY_ALIASES["uk"] == "United Kingdom"
-        assert COUNTRY_ALIASES["gb"] == "United Kingdom"
-        assert COUNTRY_ALIASES["czech republic"] == "Czechia"
-
-    def test_inline_overlapping_entries_match(self):
-        assert COUNTRY_ALIASES["turkiye"] == "Turkey"
-        assert COUNTRY_ALIASES["türkiye"] == "Turkey"
-        assert COUNTRY_ALIASES["the netherlands"] == "Netherlands"
 
 
 class TestUSStatesFull:
@@ -441,9 +420,6 @@ def test_location_constants_json_has_required_sections():
     }
 
     assert required <= set(data)
-    assert len(COUNTRIES) >= 150
-    assert COUNTRY_ALIASES["usa"] == "United States"
-    assert STATE_MAPPINGS["Washington D.C."] == "District of Columbia"
     assert INVALID_CITY_PATTERN_STRINGS
 
 

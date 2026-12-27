@@ -7,13 +7,11 @@ outer transaction that is rolled back.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.board_snapshot import build_board_snapshot
@@ -22,40 +20,21 @@ from pipeline.repositories.board_snapshots import persist_bootstrap_snapshot, re
 from pipeline.repositories.orphan_sweep import sweep_orphaned_jobs
 from pipeline.stages.ingest.upsert import upsert_jobs
 
-TEST_DATABASE_URL = os.getenv("PIPELINE_TEST_DATABASE_URL")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(not TEST_DATABASE_URL, reason="PIPELINE_TEST_DATABASE_URL is not configured"),
-]
-
 NOW = datetime.now(timezone.utc)
 
 
 @pytest.fixture
-async def session():
-    assert TEST_DATABASE_URL is not None
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.connect() as connection:
-        migrated = await connection.scalar(
-            text(
-                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'job_board_memberships' AND column_name = 'pending')"
-            )
-        )
-        await connection.rollback()
-        if not migrated:
-            await engine.dispose()
-            pytest.skip("test database has not been upgraded to 0023_job_board_memberships")
-        transaction = await connection.begin()
-        # Isolate from rows other suites may have committed.
-        await connection.execute(text("DELETE FROM job_board_snapshots"))
-        await connection.execute(text("UPDATE jobs SET is_active = false WHERE is_active"))
-        await connection.execute(text("UPDATE pipeline_runs SET status = 'failed' WHERE status = 'completed'"))
-        factory = async_sessionmaker(bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint")
-        async with factory() as db:
-            yield db
-        await transaction.rollback()
-    await engine.dispose()
+async def session(open_pg_session):
+    async with open_pg_session(
+        require_column=("job_board_memberships", "pending"),
+        skip_reason="test database has not been upgraded to 0023_job_board_memberships",
+        isolate_sql=(
+            "DELETE FROM job_board_snapshots",
+            "UPDATE jobs SET is_active = false WHERE is_active",
+            "UPDATE pipeline_runs SET status = 'failed' WHERE status = 'completed'",
+        ),
+    ) as db:
+        yield db
 
 
 def _job(slug: str) -> JobSchema:

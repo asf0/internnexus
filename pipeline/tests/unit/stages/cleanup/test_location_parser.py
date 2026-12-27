@@ -4,15 +4,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pipeline.stages.cleanup.location.cache import ParsedLocation
 from pipeline.stages.cleanup.location_parser import (
     _is_plain_remote,
     _parse_location_only,
 )
 
 _CACHE_TARGET = "pipeline.stages.cleanup.location_parser.get_location_cache"
-
-#: Sentinel for a field the original test did not assert on.
-ANY = object()
 
 
 @pytest.fixture
@@ -58,35 +56,24 @@ def test_is_plain_remote_rejects(value):
 # ---------------------------------------------------------------------------
 
 # (raw location, expected city, expected state, expected country)
-# ANY marks a field the original per-case test did not assert.
+# Covers all LOCATION_OVERRIDES keys plus unique non-golden inputs.
 PARSE_CASES = [
     ("Remote", None, None, None),
     ("San Francisco, CA", "San Francisco", "California", "United States"),
-    ("New York, NY", "New York", "New York", "United States"),
-    ("London, UK", "London", ANY, "United Kingdom"),
-    ("San Francisco", "San Francisco", ANY, "United States"),
-    ("Mountain View", "Mountain View", ANY, "United States"),
-    ("Amsterdam", "Amsterdam", ANY, "Netherlands"),
-    ("London", "London", ANY, "United Kingdom"),
-    ("Toronto", "Toronto", ANY, "Canada"),
-    ("Bengaluru", "Bengaluru", ANY, "India"),
-    ("Sydney", "Sydney", ANY, "Australia"),
-    ("Berlin", "Berlin", ANY, "Germany"),
-    ("Tokyo", "Tokyo", ANY, "Japan"),
-    ("Singapore", "Singapore", ANY, "Singapore"),
-    ("Paris", "Paris", ANY, "France"),
-    ("Dublin", "Dublin", ANY, "Ireland"),
-    ("Belgrade", "Belgrade", ANY, "Serbia"),
-    ("Barcelona", "Barcelona", ANY, "Spain"),
-    ("Seoul", "Seoul", ANY, "South Korea"),
-    ("Tel Aviv", "Tel Aviv", ANY, "Israel"),
-    ("Dubai", "Dubai", ANY, "United Arab Emirates"),
-    ("Mexico City", "Mexico City", ANY, "Mexico"),
-    ("Sao Paulo", "Sao Paulo", ANY, "Brazil"),
-    ("Vancouver", "Vancouver", ANY, "Canada"),
-    ("Montreal", "Montreal", ANY, "Canada"),
-    ("NYC", "New York", ANY, "United States"),
-    ("SF", "San Francisco", ANY, "United States"),
+    ("Mountain View", "Mountain View", None, "United States"),
+    ("Singapore", "Singapore", None, "Singapore"),
+    ("Belgrade", "Belgrade", None, "Serbia"),
+    ("Mexico City", "Mexico City", None, "Mexico"),
+    ("Vancouver", "Vancouver", None, "Canada"),
+    ("NYC", "New York", "New York", "United States"),
+    ("SF", "San Francisco", "California", "United States"),
+    ("Amsterdam", "Amsterdam", None, "Netherlands"),
+    ("Bengaluru", "Bengaluru", None, "India"),
+    ("Dublin", "Dublin", None, "Ireland"),
+    ("Barcelona", "Barcelona", None, "Spain"),
+    ("Tel Aviv", "Tel Aviv", None, "Israel"),
+    ("Sao Paulo", "Sao Paulo", None, "Brazil"),
+    ("Montreal", "Montreal", None, "Canada"),
 ]
 
 
@@ -100,14 +87,11 @@ def test_parse_location_only(raw, city, state, country, mock_cache):
         result = _parse_location_only(raw)
 
     assert result["city"] == city
+    assert result["state"] == state
     assert result["country"] == country
-    if state is not ANY:
-        assert result["state"] == state
 
 
 def test_parse_returns_cached_result_without_rewriting(mock_cache):
-    from pipeline.stages.cleanup.location.cache import ParsedLocation
-
     mock_cache.get = MagicMock(
         return_value=ParsedLocation(city="Cached City", state="Cached State", country="Cached Country")
     )
@@ -125,4 +109,7 @@ def test_parse_caches_result(mock_cache):
     with patch(_CACHE_TARGET, return_value=mock_cache):
         _parse_location_only("Seattle, WA")
 
-    mock_cache.set.assert_called_once()
+    mock_cache.set.assert_called_once_with(
+        "Seattle, WA",
+        ParsedLocation(city="Seattle", state="Washington", country="United States", is_remote=False),
+    )

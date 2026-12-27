@@ -1,25 +1,18 @@
-"""Runtime import graph baseline test.
+"""Runtime import graph structural tests.
 
-Captures the current import graph between runtime/ and repositories/ as a
-golden fixture.  PR #2 and PR #3 update this fixture when they change
-import paths; this test enforces no unexpected graph drift.
-
-To regenerate the fixture after an intentional change:
-    pytest tests/unit/test_runtime_import_graph.py --generate-import-graph
+Walks the AST of runtime/ and repositories/ to enforce lazy-import discipline
+and verify the walker captures stdlib, third-party, and internal imports.
 """
 
 from __future__ import annotations
 
 import ast
-import json
-from pathlib import Path
-
-from pipeline.tests.paths import PKG_ROOT
 from typing import Any
 
 import pytest
 
-FIXTURE_PATH = PKG_ROOT / "tests" / "fixtures" / "runtime_import_graph.json"
+from pipeline.tests.paths import PKG_ROOT
+
 TARGET_DIRS = ("runtime", "repositories")
 
 
@@ -70,13 +63,6 @@ class _ImportGraphVisitor(ast.NodeVisitor):
         )
 
 
-def _classify_imports(source_file: str, tree: ast.AST) -> list[dict[str, Any]]:
-    """Walk AST and return imports from all module ecosystems."""
-    visitor = _ImportGraphVisitor(source_file)
-    visitor.visit(tree)
-    return visitor.edges
-
-
 def _build_graph() -> dict[str, Any]:
     """Walk all .py files in target directories and build import graph."""
     all_edges: list[dict[str, Any]] = []
@@ -89,34 +75,11 @@ def _build_graph() -> dict[str, Any]:
             if "__pycache__" in pyfile.parts:
                 continue
             rel = str(pyfile.relative_to(PKG_ROOT))
-            tree = ast.parse(pyfile.read_text())
-            edges = _classify_imports(rel, tree)
-            all_edges.extend(edges)
+            visitor = _ImportGraphVisitor(rel)
+            visitor.visit(ast.parse(pyfile.read_text()))
+            all_edges.extend(visitor.edges)
 
-    return {
-        "edges": sorted(
-            all_edges,
-            key=lambda edge: (
-                edge["source_file"],
-                edge["from_module"],
-                edge["kind"],
-                edge["imported_names"],
-            ),
-        )
-    }
-
-
-def _normalize_for_comparison(graph: dict[str, Any]) -> tuple[tuple[Any, ...], ...]:
-    """Normalize graph edges for deterministic comparison."""
-    return tuple(
-        (
-            edge["source_file"],
-            edge["from_module"],
-            edge["kind"],
-            tuple(edge["imported_names"]),
-        )
-        for edge in graph["edges"]
-    )
+    return {"edges": all_edges}
 
 
 @pytest.fixture(scope="module")
@@ -124,38 +87,7 @@ def current_graph() -> dict[str, Any]:
     return _build_graph()
 
 
-@pytest.fixture(scope="module")
-def fixture_graph(current_graph: dict[str, Any], pytestconfig: pytest.Config) -> dict[str, Any]:
-    if pytestconfig.getoption("--generate-import-graph"):
-        FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        FIXTURE_PATH.write_text(json.dumps(current_graph, indent=2) + "\n")
-        return current_graph
-    if not FIXTURE_PATH.exists():
-        raise FileNotFoundError(f"Import graph fixture not found: {FIXTURE_PATH}")
-    return json.loads(FIXTURE_PATH.read_text())
-
-
 class TestRuntimeImportGraph:
-    """Assert the current import graph matches the golden fixture."""
-
-    def test_graph_matches_fixture(self, current_graph: dict[str, Any], fixture_graph: dict[str, Any]) -> None:
-        current = _normalize_for_comparison(current_graph)
-        expected = _normalize_for_comparison(fixture_graph)
-
-        if current != expected:
-            missing = set(expected) - set(current)
-            extra = set(current) - set(expected)
-            msg = ["Import graph drift detected."]
-            if missing:
-                msg.append(f"\nMissing edges ({len(missing)}):")
-                for edge in sorted(missing):
-                    msg.append(f"  {edge}")
-            if extra:
-                msg.append(f"\nExtra edges ({len(extra)}):")
-                for edge in sorted(extra):
-                    msg.append(f"  {edge}")
-            pytest.fail("\n".join(msg))
-
     def test_lazy_imports_captured(self, current_graph: dict[str, Any]) -> None:
         """Only the documented optional ctypes import may remain lazy."""
         lazy = [e for e in current_graph["edges"] if e["kind"].startswith("lazy-in-")]

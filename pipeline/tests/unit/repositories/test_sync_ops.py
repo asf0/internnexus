@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import logging
 from uuid import uuid4
 
 import pytest
@@ -15,7 +15,6 @@ from pipeline.repositories.sync_ops import (
     _batched_sync_op,
     batched_mark_stale_jobs_inactive,
 )
-from pipeline.infra.pipeline_config import SyncConfig
 
 
 class _FakeResult:
@@ -121,21 +120,8 @@ class TestBatchedSyncOp:
 
     @pytest.mark.asyncio
     async def test_batch_size_param_passed(self):
-        session = _FakeSession([10])
-        await _batched_sync_op(session, "SELECT 1", batch_size=5000)
-        assert session.executed_params[0] == {"n": 5000}
-
-    @pytest.mark.asyncio
-    async def test_configured_batch_size_is_threaded_to_each_batch(self):
-        config = SyncConfig(sync_batch_size=100)
         session = _FakeSession([100, 40])
-
-        total = await _batched_sync_op(
-            session,
-            "SELECT 1",
-            batch_size=config.sync_batch_size,
-        )
-
+        total = await _batched_sync_op(session, "SELECT 1", batch_size=100)
         assert total == 140
         assert session.executed_params == [{"n": 100}] * 3
 
@@ -166,9 +152,12 @@ class TestBatchedMarkStaleInactive:
         assert "UPDATE jobs SET is_active = false" in sql
 
     @pytest.mark.asyncio
-    async def test_no_log_when_zero(self):
+    async def test_no_log_when_zero(self, caplog):
         session = _FakeSession([0])
-        await batched_mark_stale_jobs_inactive(session, uuid4())
+        with caplog.at_level(logging.INFO):
+            total = await batched_mark_stale_jobs_inactive(session, uuid4())
+        assert total == 0
+        assert not caplog.records
 
 
 class TestConstants:

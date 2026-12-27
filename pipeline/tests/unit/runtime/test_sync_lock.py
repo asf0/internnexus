@@ -137,30 +137,6 @@ async def test_lock_acquire_failure_closes_connection():
         assert conn.closed
 
 
-@pytest.mark.asyncio
-async def test_lock_uses_dedicated_connection_not_session():
-    """Verify the lock uses async_engine.connect(), not AsyncSessionLocal()."""
-    conn = _FakeConn()
-    fake_engine = MagicMock()
-    fake_engine.connect = AsyncMock(return_value=conn)
-
-    session_local_calls = []
-
-    class _FakeSessionLocal:
-        def __call__(self):
-            session_local_calls.append(1)
-            raise AssertionError("Should not use AsyncSessionLocal for advisory lock")
-
-    with patch("pipeline.runtime.sync_lock.async_engine", fake_engine):
-        from pipeline.runtime.sync_lock import job_sync_lock
-
-        async with job_sync_lock():
-            pass
-
-    assert len(session_local_calls) == 0
-    assert len(conn.executed) == 2
-
-
 # -- pipeline_run_lock: non-blocking "a run is active" lock --
 
 

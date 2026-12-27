@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
 import asyncio
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.stages.classification import JobClassifier
 from pipeline.stages.classification.mapping import _log_unmapped_category

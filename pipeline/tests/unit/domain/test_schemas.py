@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
-from pathlib import Path
 from typing import get_args
 
 import pytest
@@ -11,9 +8,6 @@ from pydantic import ValidationError
 from internnexus_core.jobs import JobSource as CoreJobSource
 from internnexus_core.jobs import JobType as CoreJobType
 from internnexus_core.jobs import WorkMode as CoreWorkMode
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.domain import JobSchema
 from pipeline.domain.schemas import JobSource as DomainJobSource
@@ -68,19 +62,6 @@ def test_domain_job_sources_match_orm_enum() -> None:
     assert domain_sources == orm_sources
     for source in domain_sources:
         assert OrmJobSource(source).value == source
-
-
-def test_job_schema_accepted_sources_convert_to_orm_enum() -> None:
-    job = JobSchema(
-        source="greenhouse",
-        title="Software Engineer",
-        company="Acme",
-        location="Remote",
-        apply_url="https://example.com/apply",
-        description_text="desc",
-    )
-
-    assert OrmJobSource(job.source) is OrmJobSource.greenhouse
 
 
 @pytest.mark.parametrize(

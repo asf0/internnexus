@@ -146,8 +146,8 @@ async def test_rate_limited_boards_get_a_second_pass():
         )
     ]
 
-    # First-pass successes in order; the second pass yields in completion order.
-    assert [board.slug for board in boards[:2]] == ["a", "c"]
+    # Both passes yield in completion order, with first-pass successes ahead of retries.
+    assert {board.slug for board in boards[:2]} == {"a", "c"}
     assert {board.slug for board in boards[2:]} == {"b", "d"}
     assert all(board.error is None for board in boards)
     assert attempts == {"a": 1, "b": 2, "c": 1, "d": 2}

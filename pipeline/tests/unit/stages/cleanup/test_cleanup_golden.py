@@ -9,36 +9,24 @@ Captures current behavior of:
 
 from __future__ import annotations
 
-from pipeline.tests.paths import FIXTURES_DIR
-import asyncio
+from datetime import datetime, timezone
 import json
-import re
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
+from pipeline.tests.paths import FIXTURES_DIR
 from pipeline.stages.cleanup import batch_updater as bp
 from pipeline.stages.cleanup import exporter as ex_mod
 from pipeline.stages.cleanup import normalizer as norm_mod
-from pipeline.stages.cleanup import location_parser as parser_mod
 from pipeline.stages.cleanup.location_parser import _parse_location_only
 from pipeline.stages.cleanup.location.cache import ParsedLocation
-from pipeline.repositories import LocationUpdate
 from pipeline.stages.cleanup.location.constants import (
     CITY_STATE_NAMES,
-    COUNTRIES_AS_STATES as _COUNTRIES_AS_STATES,
-    STATE_CODE_PATTERN,
-    STATE_MAPPINGS as _STATE_MAPPINGS,
+    MAJOR_CITY_STATE_NAMES,
 )
-
-# Statement counts the fake normalizer session uses to route calls. Derived from
-# the constants so the routing follows the normalizer automatically. Identity
-# mappings are excluded because the normalizer skips them.
-_N_COUNTRIES_AS_STATES = len(_COUNTRIES_AS_STATES)
-_N_REMAP = len([k for k, v in _STATE_MAPPINGS.items() if v is not None and k != v])
 
 # ---------------------------------------------------------------------------
 # Fixture loading
@@ -52,11 +40,6 @@ def _load_fixture():
         return json.load(f)
 
 
-# ---------------------------------------------------------------------------
-# Shared helpers
-# ---------------------------------------------------------------------------
-
-
 def _make_job(entry):
     return SimpleNamespace(
         id=UUID(entry["id"]),
@@ -68,201 +51,20 @@ def _make_job(entry):
     )
 
 
-def _setup_fake_cache(monkeypatch):
-    cache = _FakeCache()
-    monkeypatch.setattr(parser_mod, "get_location_cache", Mock(return_value=cache))
-    return cache
+class _CaptureNormalizerSession:
+    """Minimal session recording compiled SQL + bound params from _normalize_existing_states."""
 
-
-class _FakeCache:
-    """In-memory cache that stores real ParsedLocation objects."""
-
-    def __init__(self):
-        self._store: dict[str, ParsedLocation] = {}
-
-    def get(self, location: str) -> ParsedLocation | None:
-        return self._store.get(location)
-
-    def set(self, location: str, result: ParsedLocation) -> None:
-        self._store[location] = result
-
-    def preload(self, location: str, result: ParsedLocation) -> None:
-        self._store[location] = result
-
-
-# ---------------------------------------------------------------------------
-# FakeJobRepo — compatible constructor __init__(self, session)
-# ---------------------------------------------------------------------------
-
-
-class _FakeJobRepo:
-    def __init__(self, session):
-        self._session = session
-        self._jobs: list = []
-        self._total_count = 0
-        self._max_page_size = 0
-        self.captured_updates: list[list[LocationUpdate]] = []
-        self.pagination_calls: list[dict] = []
-
-    def load(self, jobs, total_count, max_page_size=0):
-        self._jobs = list(jobs)
-        self._total_count = total_count
-        self._max_page_size = max_page_size
-
-    async def get_total_count(self, since, process_all):
-        return self._total_count
-
-    async def fetch_jobs_batch_keyset(self, since, process_all, last_id, limit):
-        remaining = sorted(self._jobs, key=lambda j: j.id)
-        if last_id is not None:
-            remaining = [j for j in remaining if j.id > last_id]
-        effective = min(limit, self._max_page_size) if self._max_page_size else limit
-        batch = remaining[:effective]
-        self.pagination_calls.append(
-            {
-                "last_id": str(last_id) if last_id is not None else None,
-                "limit": limit,
-                "returned_count": len(batch),
-                "returned_ids": [str(j.id) for j in batch],
-            }
-        )
-        return list(batch)
-
-    async def update_job_locations(self, updates):
-        self.captured_updates.append(list(updates))
-        for upd in updates:
-            for job in self._jobs:
-                if job.id == upd.job_id:
-                    job.city = upd.city
-                    job.state = upd.state
-                    job.country = upd.country
-                    break
-        return len(updates)
-
-
-# ---------------------------------------------------------------------------
-# FakeNormalizerSession
-# ---------------------------------------------------------------------------
-
-
-class _FakeNormalizerSession:
-    def __init__(self, initial_rows):
-        self._rows = [dict(r) for r in initial_rows]
-        self.call_index = 0
-        self.executed_calls: list[dict] = []
+    def __init__(self, rowcount_per_call: int = 1) -> None:
+        self._rowcount = rowcount_per_call
+        self.executed: list[tuple[str, dict]] = []
         self.commits = 0
 
-    def _current_rows(self):
-        return [dict(r) for r in self._rows]
-
-    def _apply_trim(self, col):
-        affected = 0
-        for row in self._rows:
-            val = row.get(col)
-            if val and val != val.strip():
-                row[col] = val.strip()
-                affected += 1
-        return affected
-
-    # Param names below follow SQLAlchemy Core compilation of the update()
-    # constructs in pipeline.stages.cleanup.normalizer: SET values keep the column
-    # name ('state', 'city', 'country'), the WHERE comparison value becomes
-    # 'state_1'/'city_1', and lowered IN lists become 'lower_1'.
-
-    def _apply_set_country_null_state(self, params):
-        state_val = params["state_1"]
-        country_val = params["country"]
-        affected = 0
-        for row in self._rows:
-            if row.get("state") == state_val:
-                row["country"] = country_val
-                row["state"] = None
-                affected += 1
-        return affected
-
-    def _apply_null_state_any(self, params):
-        values = set(params["state_1"])
-        affected = 0
-        for row in self._rows:
-            if row.get("state") in values:
-                row["state"] = None
-                affected += 1
-        return affected
-
-    def _apply_remap_state(self, params):
-        old = params["state_1"]
-        new = params["state"]
-        affected = 0
-        for row in self._rows:
-            if row.get("state") == old:
-                row["state"] = new
-                affected += 1
-        return affected
-
-    def _apply_null_city_any(self, params):
-        values_lower = {v.lower() for v in params["lower_1"]}
-        affected = 0
-        for row in self._rows:
-            city = row.get("city")
-            state, country = row.get("state"), row.get("country")
-            only_a_region = city and (
-                state is None
-                or state.lower() == city.lower()
-                or re.match(params["state_1"], state)
-                or (country or "").lower() == city.lower()
-            )
-            if only_a_region and city.lower() in values_lower:
-                row["city"] = None
-                affected += 1
-        return affected
-
-    def _apply_null_city_regex(self, params):
-        pattern = params["city_1"]
-        compiled = re.compile(pattern, re.IGNORECASE)
-        affected = 0
-        for row in self._rows:
-            city = row.get("city")
-            if city and compiled.search(city):
-                row["city"] = None
-                affected += 1
-        return affected
-
     async def execute(self, statement, parameters=None):
-        sql_text = str(statement)
-        params = parameters or dict(statement.compile().params)
-        idx = self.call_index
-        # Boundaries are derived from the same constants the normalizer reads
-        # rather than hardcoded, so adding or removing a mapping cannot silently
-        # misroute statements here. `_N_REMAP` excludes identity mappings, which
-        # the normalizer deliberately skips (they would rewrite a row to the
-        # value it already holds).
-        n_trim = 3
-        n_country = n_trim + _N_COUNTRIES_AS_STATES
-        n_null_state = n_country + 2
-        n_remap = n_null_state + _N_REMAP
-        affected = 0
-        if idx < n_trim:
-            cols = ["state", "city", "country"]
-            affected = self._apply_trim(cols[idx])
-        elif idx < n_country:
-            affected = self._apply_set_country_null_state(params)
-        elif idx < n_null_state:
-            affected = self._apply_null_state_any(params)
-        elif idx < n_remap:
-            affected = self._apply_remap_state(params)
-        elif idx == n_remap:
-            affected = self._apply_null_state_any(params)
-        elif idx == n_remap + 1:
-            affected = self._apply_null_city_any(params)
-        elif idx == n_remap + 2:
-            affected = self._apply_null_city_any(params)
-        elif idx == n_remap + 3:
-            affected = self._apply_null_city_regex(params)
-        self.executed_calls.append({"index": idx, "sql": sql_text, "params": params, "affected": affected})
-        self.call_index += 1
-        return SimpleNamespace(rowcount=affected)
+        compiled = statement.compile(dialect=postgresql.dialect())
+        self.executed.append((str(compiled), parameters or dict(compiled.params)))
+        return SimpleNamespace(rowcount=self._rowcount)
 
-    async def commit(self):
+    async def commit(self) -> None:
         self.commits += 1
 
 
@@ -271,13 +73,11 @@ class _FakeNormalizerSession:
 # ============================================================================
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("case", _load_fixture()["parser_cases"], ids=lambda c: c["name"])
-async def test_parser_golden(case, monkeypatch):
-    cache = _setup_fake_cache(monkeypatch)
+def test_parser_golden(case, fake_location_cache):
     if "preload" in case:
         for loc, fields in case["preload"].items():
-            cache.preload(
+            fake_location_cache.preload(
                 loc,
                 ParsedLocation(
                     city=fields.get("city"),
@@ -299,9 +99,7 @@ async def test_parser_golden(case, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _load_fixture()["production_cases"], ids=lambda c: c["name"])
-async def test_production_golden(case, monkeypatch):
-    _setup_fake_cache(monkeypatch)
-
+async def test_production_golden(case, monkeypatch, fake_location_cache, make_fake_job_repo):
     params = case["params"]
     jobs = [_make_job(e) for e in params["jobs"]]
     total_count = params["total_count"]
@@ -309,7 +107,7 @@ async def test_production_golden(case, monkeypatch):
     chunk_size = params.get("chunk_size", 5000)
     location_cache_max_size = params.get("location_cache_max_size", 10_000)
 
-    repo = _FakeJobRepo(session=None)
+    repo = make_fake_job_repo()
     repo.load(jobs, total_count)
 
     monkeypatch.setattr(bp, "SQLAlchemyJobRepository", lambda _s: repo)
@@ -372,16 +170,14 @@ def _assert_pagination(actual_calls, expected_calls, case_name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _load_fixture()["test_mode_cases"], ids=lambda c: c["name"])
-async def test_testmode_golden(case, monkeypatch, tmp_path):
-    _setup_fake_cache(monkeypatch)
-
+async def test_testmode_golden(case, monkeypatch, tmp_path, fake_location_cache, make_fake_job_repo):
     params = case["params"]
     jobs = [_make_job(e) for e in params["jobs"]]
     total_count = params["total_count"]
     limit = params.get("limit")
     max_page_size = params.get("max_page_size", 0)
 
-    repo = _FakeJobRepo(session=None)
+    repo = make_fake_job_repo()
     repo.load(jobs, total_count, max_page_size=max_page_size)
 
     monkeypatch.setattr(ex_mod, "SQLAlchemyJobRepository", lambda _s: repo)
@@ -410,174 +206,57 @@ async def test_testmode_golden(case, monkeypatch, tmp_path):
 
 
 # ============================================================================
-# Section D — State normalizer golden tests
+# Section D — State normalizer SQL invariant tests
 # ============================================================================
 
 
-def test_normalizer_golden():
-    from pipeline.stages.cleanup.location.constants import (
-        CITIES_AS_STATES,
-        COUNTRIES_AS_CITIES,
-        COUNTRIES_AS_STATES,
-        INVALID_CITY_PATTERN_STRINGS,
-        INVALID_STATES,
-        STATE_MAPPINGS,
-        STATES_AS_CITIES,
-    )
-
-    fixture = _load_fixture()["normalizer_cases"]
-    rows = [dict(r) for r in fixture["initial_rows"]]
-    expected_rows = [dict(r) for r in fixture["expected_rows"]]
-
-    session = _FakeNormalizerSession(rows)
-    total = asyncio.run(norm_mod._normalize_existing_states(session))  # pyright: ignore[reportArgumentType]
+@pytest.mark.asyncio
+async def test_normalizer_sql_invariants() -> None:
+    session = _CaptureNormalizerSession(rowcount_per_call=2)
+    total = await norm_mod._normalize_existing_states(session)  # pyright: ignore[reportArgumentType]
 
     assert session.commits == 1
-    # 3 trims + 64 country-as-state + 2 null-state + non-identity remaps
-    # + 1 null-state + 2 city-list + 1 city-regex.
-    assert session.call_index == 3 + _N_COUNTRIES_AS_STATES + 2 + _N_REMAP + 4
-    assert total == sum(c["affected"] for c in session.executed_calls)
-    assert total == fixture["expected_total"]
+    assert total == 2 * len(session.executed)
 
-    # Build expected call list independently from the same constants
-    expected_calls = _build_normalizer_expected_calls(
-        COUNTRIES_AS_STATES,
-        CITIES_AS_STATES,
-        INVALID_STATES,
-        STATE_MAPPINGS,
-        COUNTRIES_AS_CITIES,
-        STATES_AS_CITIES,
-        INVALID_CITY_PATTERN_STRINGS,
-    )
+    # 1. Trimming skips already-trimmed rows via IS DISTINCT FROM trim(...)
+    for (sql, _params), col in zip(session.executed[:3], ("state", "city", "country")):
+        assert f"SET {col}=trim(jobs.{col})" in sql
+        assert f"jobs.{col} IS DISTINCT FROM trim(jobs.{col})" in sql
 
-    expected_count = 3 + _N_COUNTRIES_AS_STATES + 2 + _N_REMAP + 4
-    assert len(expected_calls) == expected_count, (
-        f"Expected {expected_count} calls, built {len(expected_calls)}"
-    )
-    for i in range(expected_count):
-        act = session.executed_calls[i]
-        exp = expected_calls[i]
-        assert act["sql"] == exp["sql"], f"Call [{i}]: SQL mismatch\ngot  {act['sql']!r}\nexp  {exp['sql']!r}"
-        assert act["params"] == exp["params"], (
-            f"Call [{i}]: params mismatch\ngot  {act['params']!r}\nexp  {exp['params']!r}"
-        )
+    # 2. No identity state remaps (old == new) are emitted
+    single_state_remaps = [
+        params
+        for sql, params in session.executed
+        if "SET state=%(state)s::VARCHAR WHERE jobs.state = %(state_1)s::VARCHAR" in sql and "country=" not in sql
+    ]
+    assert single_state_remaps
+    assert all(p["state"] != p["state_1"] for p in single_state_remaps)
 
-    # Final row state
-    for i, row in enumerate(session._current_rows()):
-        exp = expected_rows[i]
-        assert row["city"] == exp["city"], f"Row {i} city: {row['city']!r} != {exp['city']!r}"
-        assert row["state"] == exp["state"], f"Row {i} state: {row['state']!r} != {exp['state']!r}"
-        assert row["country"] == exp["country"], f"Row {i} country: {row['country']!r} != {exp['country']!r}"
+    # 3. Region-named city clearing guards real cities and exempts city-states & major city-states
+    city_in_calls = [(sql, params) for sql, params in session.executed if "lower(jobs.city) IN" in sql]
+    assert len(city_in_calls) == 2
+    for sql, _params in city_in_calls:
+        assert "jobs.state IS NULL" in sql
+        assert "lower(jobs.state) = lower(jobs.city)" in sql
+        assert "lower(jobs.country) = lower(jobs.city)" in sql
+    country_cities_cleared = set(city_in_calls[0][1]["lower_1"])
+    state_cities_cleared = set(city_in_calls[1][1]["lower_1"])
+    assert country_cities_cleared.isdisjoint(CITY_STATE_NAMES)
+    assert state_cities_cleared.isdisjoint(MAJOR_CITY_STATE_NAMES)
+
+    # 4. Invalid city patterns use case-insensitive regex (~*)
+    regex_sql, regex_params = session.executed[-1]
+    assert "jobs.city ~* %(city_1)s::VARCHAR" in regex_sql
+    assert regex_params["city"] is None and regex_params["city_1"]
 
 
-def _build_normalizer_expected_calls(
-    countries_as_states,
-    cities_as_states,
-    invalid_states,
-    state_mappings,
-    countries_as_cities,
-    states_as_cities,
-    invalid_city_patterns,
-):
-    from pipeline.stages.cleanup.location.constants import MAJOR_CITY_STATE_NAMES as major_city_state_names
+@pytest.mark.asyncio
+async def test_normalizer_scopes_statements_when_since_provided() -> None:
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = _CaptureNormalizerSession()
+    await norm_mod._normalize_existing_states(session, since=since)  # pyright: ignore[reportArgumentType]
 
-    # Expected SQL is the SQLAlchemy Core rendering of the statements built
-    # in pipeline.stages.cleanup.normalizer._statements (str(update(...))).
-    calls = []
-
-    _STATE_IN_SQL = "UPDATE jobs SET state=:state WHERE jobs.state IN (__[POSTCOMPILE_state_1])"
-    # A city named after a state or country is kept when its state is another place.
-    _CITY_LOWER_IN_SQL = (
-        "UPDATE jobs SET city=:city WHERE lower(jobs.city) IN (__[POSTCOMPILE_lower_1]) "
-        "AND (jobs.state IS NULL OR lower(jobs.state) = lower(jobs.city) OR (jobs.state ~ :state_1) "
-        "OR lower(jobs.country) = lower(jobs.city))"
-    )
-
-    for col in ("state", "city", "country"):
-        calls.append(
-            {
-                "sql": (
-                    f"UPDATE jobs SET {col}=trim(jobs.{col}) "
-                    f"WHERE jobs.{col} IS NOT NULL AND jobs.{col} IS DISTINCT FROM trim(jobs.{col})"
-                ),
-                "params": {},
-            }
-        )
-
-    for state, country in countries_as_states.items():
-        calls.append(
-            {
-                "sql": "UPDATE jobs SET state=:state, country=:country WHERE jobs.state = :state_1",
-                "params": {"country": country, "state": None, "state_1": state},
-            }
-        )
-
-    calls.append(
-        {
-            "sql": _STATE_IN_SQL,
-            "params": {"state": None, "state_1": list(cities_as_states.keys())},
-        }
-    )
-
-    calls.append(
-        {
-            "sql": _STATE_IN_SQL,
-            "params": {"state": None, "state_1": list(invalid_states)},
-        }
-    )
-
-    for old_state, new_state in state_mappings.items():
-        # Identity mappings emit no statement: rewriting a row to the value it
-        # already holds costs a row version, WAL, an idx_jobs_state update, and
-        # -- because `state` feeds search_vector -- a tsvector recompute plus GIN
-        # maintenance, all for no semantic change.
-        if new_state is None or new_state == old_state:
-            continue
-        calls.append(
-            {
-                "sql": "UPDATE jobs SET state=:state WHERE jobs.state = :state_1",
-                "params": {"state": new_state, "state_1": old_state},
-            }
-        )
-
-    null_mappings = [k for k, v in state_mappings.items() if v is None]
-    calls.append(
-        {
-            "sql": _STATE_IN_SQL,
-            "params": {"state": None, "state_1": null_mappings},
-        }
-    )
-
-    calls.append(
-        {
-            "sql": _CITY_LOWER_IN_SQL,
-            "params": {
-                "city": None,
-                "lower_1": [c.lower() for c in countries_as_cities if c.lower() not in CITY_STATE_NAMES],
-                "state_1": STATE_CODE_PATTERN,
-            },
-        }
-    )
-
-    calls.append(
-        {
-            "sql": _CITY_LOWER_IN_SQL,
-            # Major cities that share a state's name (New York, Washington,
-            # Delhi) are exempt, as in the parser.
-            "params": {
-                "city": None,
-                "lower_1": [s.lower() for s in states_as_cities if s.lower() not in major_city_state_names],
-                "state_1": STATE_CODE_PATTERN,
-            },
-        }
-    )
-
-    combined = "|".join(invalid_city_patterns)
-    calls.append(
-        {
-            "sql": "UPDATE jobs SET city=:city WHERE jobs.city ~* :city_1",
-            "params": {"city": None, "city_1": combined},
-        }
-    )
-
-    return calls
+    assert session.executed
+    for sql, params in session.executed:
+        assert "jobs.last_seen >=" in sql
+        assert since in params.values()

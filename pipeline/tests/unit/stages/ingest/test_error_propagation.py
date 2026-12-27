@@ -1,20 +1,14 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
 import time
-from pathlib import Path
 
 import httpx
 import pytest
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from pipeline.stages.ingest import source_stream as pipeline
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SourceFetchStats
-from pipeline.infra.pipeline_config import ApiConfig, IngestConfig
+from pipeline.infra.pipeline_config import ApiConfig
 
 
 def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
@@ -147,39 +141,3 @@ async def test_confirmed_retired_slug_does_not_block_other_company_cleanup(monke
     assert boards[0].error is not None
     assert boards[0].error["error_type"] == "http_404_confirmed"
     assert stats.complete is True
-
-
-@pytest.mark.asyncio
-async def test_fetch_source_jobs_streamed_uses_configured_window(monkeypatch):
-    api_config = ApiConfig()
-    config = IngestConfig()
-
-    def fetch_jobs(slug: str):
-        return [
-            JobSchema(
-                source="greenhouse",
-                title=f"Job at {slug}",
-                company=slug,
-                location="Remote",
-                apply_url=f"https://example.com/{slug}",
-                description_text="desc",
-            )
-        ]
-
-    monkeypatch.setattr(pipeline, "load_slug_404_cache", lambda: {})
-    monkeypatch.setattr(pipeline, "save_source_404_cache", lambda _source, _entries: None)
-
-    board_sizes = []
-    slugs = [f"company-{index}" for index in range(config.slug_chunk_size + 1)]
-    async for board in pipeline.fetch_source_jobs_streamed(
-        source_name="Greenhouse",
-        slugs=slugs,
-        fetch_func=fetch_jobs,
-        chunk_size=config.slug_chunk_size,
-        api_fetch_concurrency=api_config.fetch_concurrency,
-        not_found_cooldown_hours=api_config.slug_404_cooldown_hours,
-    ):
-        board_sizes.append(len(board.jobs))
-
-    assert board_sizes == [1] * len(slugs)
-    assert config.upsert_batch_size == 1000

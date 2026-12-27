@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -10,44 +12,38 @@ from pipeline.infra.settings import Settings
 _ENV_VARS = ("DB_POOL_SIZE", "DB_MAX_OVERFLOW")
 
 
-def _settings_kwargs(**overrides: object) -> dict[str, object]:
-    values: dict[str, object] = {
-        "postgres_db": "test_db",
-        "postgres_user": "test",
-        "postgres_password": "test",
-        "postgres_host": "localhost",
-        "postgres_port": 5432,
-        "embedding_model": "qwen3-embedding-4b",
-        "openai_base_url": "http://localhost:8080/v1",
-        "greenhouse_api_url": "http://localhost/greenhouse",
-        "lever_api_url": "http://localhost/lever",
-        "ashby_api_url": "http://localhost/ashby",
-        "simplify_jobs_intern_url": "http://localhost/intern",
-        "simplify_jobs_new_grad_url": "http://localhost/new-grad",
-    }
-    values.update(overrides)
-    return values
-
-
 @pytest.fixture(autouse=True)
 def _isolate_pool_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure DB_POOL_SIZE/DB_MAX_OVERFLOW never leak in from the shell or repo .env."""
+    """Ensure DB_POOL_SIZE/DB_MAX_OVERFLOW never leak in from the shell."""
     for var in _ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
 
-def test_database_pool_defaults_are_conservative() -> None:
-    settings = Settings(**_settings_kwargs())
+def test_database_pool_defaults_are_conservative(make_test_settings) -> None:
+    settings = make_test_settings()
 
     assert settings.db_pool_size == 2
     assert settings.db_max_overflow == 2
 
 
-def test_database_pool_size_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_database_pool_defaults_ignore_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_test_settings
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("DB_POOL_SIZE=17\nDB_MAX_OVERFLOW=9\n")
+    monkeypatch.setitem(Settings.model_config, "env_file", str(env_file))
+
+    settings = make_test_settings()
+
+    assert settings.db_pool_size == 2
+    assert settings.db_max_overflow == 2
+
+
+def test_database_pool_size_env_override(monkeypatch: pytest.MonkeyPatch, make_test_settings) -> None:
     monkeypatch.setenv("DB_POOL_SIZE", "10")
     monkeypatch.setenv("DB_MAX_OVERFLOW", "7")
 
-    settings = Settings(**_settings_kwargs())
+    settings = make_test_settings()
 
     assert settings.db_pool_size == 10
     assert settings.db_max_overflow == 7
@@ -62,8 +58,8 @@ def test_database_pool_size_env_override(monkeypatch: pytest.MonkeyPatch) -> Non
         ("db_max_overflow", 50),
     ],
 )
-def test_database_pool_limits_accept_boundary_values(field: str, value: int) -> None:
-    settings = Settings(**_settings_kwargs(**{field: value}))
+def test_database_pool_limits_accept_boundary_values(field: str, value: int, make_test_settings) -> None:
+    settings = make_test_settings(**{field: value})
 
     assert getattr(settings, field) == value
 
@@ -77,6 +73,6 @@ def test_database_pool_limits_accept_boundary_values(field: str, value: int) -> 
         ("db_max_overflow", 51),
     ],
 )
-def test_database_pool_limits_reject_unsafe_values(field: str, value: int) -> None:
+def test_database_pool_limits_reject_unsafe_values(field: str, value: int, make_test_settings) -> None:
     with pytest.raises(ValidationError):
-        Settings(**_settings_kwargs(**{field: value}))
+        make_test_settings(**{field: value})

@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from pipeline.stages.cleanup.normalizer import _normalize_existing_states
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import SYNC_SOURCES, IngestResult, SourceFetchStats
 from pipeline.repositories.job_upsert import build_job_rows, changed_only_job_upsert
 from pipeline.stages.ingest.upsert import upsert_jobs
 from internnexus_core.text import embedding_input_hash, job_embedding_text
-from pipeline.runtime.orchestrator import PipelineRunner, SyncSafetyAssessment, _assess_sync_safety
-from pipeline.runtime import services as runtime_services
 from pipeline.stages.ingest.sources.greenhouse import GreenhouseClient
 
 

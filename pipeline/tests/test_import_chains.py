@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 from pipeline.tests.paths import PROJECT_ROOT
 
@@ -29,16 +28,6 @@ print("UNCHANGED" if before == after else "MUTATED")
 
         assert result.returncode == 0
         assert "UNCHANGED" in result.stdout
-
-    def test_pipeline_imports_cleanly(self):
-        code = """
-import sys
-sys.path.insert(0, '.')
-import pipeline
-print("SUCCESS: pipeline module imports cleanly")
-"""
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=PROJECT_ROOT)
-        assert result.returncode == 0, f"Pipeline import failed: {result.stderr}"
 
     def test_pipeline_console_entry_point(self):
         env = {
@@ -88,9 +77,8 @@ def test_pipeline_has_no_backend_or_shared_imports():
 def test_core_has_no_backend_or_pipeline_imports():
     """Core package must never import from backend or pipeline."""
     core_dir = PROJECT_ROOT / "packages" / "internnexus-core" / "internnexus_core"
-    if not core_dir.exists():
-        return
-    forbidden = ("from app", "import app", "from backend", "import backend")
+    assert core_dir.exists(), f"Expected core package directory at {core_dir}"
+    forbidden = ("from app", "import app", "from backend", "import backend", "from pipeline", "import pipeline")
     offenders = []
     for path in core_dir.rglob("*.py"):
         content = path.read_text()

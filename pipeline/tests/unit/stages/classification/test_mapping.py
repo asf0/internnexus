@@ -1,12 +1,5 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
-from pathlib import Path
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from pipeline.stages.classification import get_canonical_category
 
 

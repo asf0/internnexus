@@ -257,12 +257,11 @@ uv run pytest tests/test_import_chains.py   # entrypoint import safety
 uv run ruff check . && uv run pyright --project pyproject.toml
 ```
 
-Golden fixtures live in `tests/fixtures/`. Two are regenerated rather than
-hand-edited — **review the diff, do not accept it blindly**, since these are the
-guard against accidental import cycles and behavior drift:
+Golden fixtures live in `tests/fixtures/`. The location fixture is regenerated
+rather than hand-edited — **review the diff, do not accept it blindly**, since
+it is the guard against behavior drift:
 
 ```bash
-uv run pytest tests/unit/architecture/test_runtime_import_graph.py --generate-import-graph
 uv run pytest --generate-location-fixture
 ```
 

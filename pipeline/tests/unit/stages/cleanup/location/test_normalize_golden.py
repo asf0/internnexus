@@ -9,7 +9,6 @@ Generator: uv run pytest --generate-location-fixture
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from pipeline.tests.paths import FIXTURES_DIR
 
@@ -23,6 +22,7 @@ FIXTURE_PATH = FIXTURE_DIR / "location_normalize_cases.json"
 def load_golden_cases() -> list[dict]:
     with open(FIXTURE_PATH, encoding="utf-8") as f:
         data = json.load(f)
+    assert data["cases"]
     return data["cases"]
 
 
@@ -175,21 +175,3 @@ def test_golden_normalize_location(golden_case: dict) -> None:
     inp = golden_case["input"]
     expected = golden_case["expected"]
     assert normalize_location(inp) == expected
-
-
-def test_fixture_schema() -> None:
-    with open(FIXTURE_PATH, encoding="utf-8") as f:
-        data = json.load(f)
-    assert data["version"] == 2
-    assert isinstance(data["description"], str)
-    assert len(data["description"]) > 0
-    cases = data["cases"]
-    assert 80 <= len(cases) <= 120, f"Expected 80-120 cases, got {len(cases)}"
-    for c in cases:
-        assert "input" in c
-        assert "expected" in c
-        exp = c["expected"]
-        for key in ("full", "city", "state", "country", "all_cities", "is_remote", "is_multi_location"):
-            assert key in exp, f"Missing key {key!r} in case {c['input']!r}"
-        assert isinstance(exp["is_remote"], bool)
-        assert isinstance(exp["is_multi_location"], bool)

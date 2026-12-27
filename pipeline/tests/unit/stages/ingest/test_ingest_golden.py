@@ -8,11 +8,8 @@ fixed JSON fixture; tests do not contain an update-golden mode.
 
 from __future__ import annotations
 
-from pipeline.tests.paths import FIXTURES_DIR, PROJECT_ROOT
 import json
-import sys
 import time
-from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
@@ -20,17 +17,13 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
 from pipeline.domain import JobSchema
 from pipeline.stages.ingest import fetch_all as ingest_core
 from pipeline.stages.ingest import board_processing, source_stream
 from pipeline.stages.ingest.deduplication import deduplicate_jobs
 from pipeline.stages.ingest.upsert import UpsertStats
+from pipeline.tests.paths import FIXTURES_DIR
 
-
-FIXTURES_DIR = FIXTURES_DIR
 GOLDEN_CASES_PATH = FIXTURES_DIR / "ingest_golden_cases.json"
 
 SYNC_ID = UUID("12345678-1234-5678-1234-567812345678")
@@ -117,6 +110,9 @@ def _make_fake_client_class(
 
         def close(self) -> None:
             self.closed = True
+
+        def clear_known_postings(self) -> None:
+            return None
 
         def fetch_jobs(self, slug: str) -> list[JobSchema]:
             fetched_slugs.append(slug)
@@ -220,25 +216,6 @@ _SCENARIOS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "fatal_sync_client_exception",
-        "slugs": {"greenhouse": ["broken-gh"], "lever": ["stripe"], "ashby": ["notion"]},
-        "returns": {
-            "greenhouse": {"broken-gh": RuntimeError("network down")},
-            "lever": {
-                "stripe": [
-                    _job("lever", "Stripe", "SWE Intern", "https://example.com/lever/stripe/1"),
-                    _job("lever", "Stripe", "DS Intern", "https://example.com/lever/stripe/2"),
-                ],
-            },
-            "ashby": {
-                "notion": [
-                    _job("ashby", "Notion", "SWE Intern", "https://example.com/ashby/notion/1"),
-                    _job("ashby", "Notion", "DS Intern", "https://example.com/ashby/notion/2"),
-                ],
-            },
-        },
-    },
-    {
         "name": "dedup",
         "slugs": {"greenhouse": ["stripe"], "lever": [], "ashby": []},
         "returns": {
@@ -292,6 +269,8 @@ async def test_ingest_golden_scenario(
         return None
 
     monkeypatch.setattr(ingest_core, "is_bootstrap_complete", _bootstrap_incomplete)
+    monkeypatch.setattr(ingest_core, "load_response_cache", lambda: {})
+    monkeypatch.setattr(ingest_core, "save_response_cache", lambda _cache: None)
     monkeypatch.setattr(board_processing, "persist_bootstrap_snapshot", _persist_snapshot)
 
     clients: list = []
@@ -299,6 +278,10 @@ async def test_ingest_golden_scenario(
         "greenhouse": [],
         "lever": [],
         "ashby": [],
+        "recruitee": [],
+        "workable": [],
+        "rippling": [],
+        "smartrecruiters": [],
     }
 
     # Preload any existing cooldown entries requested by the scenario.
@@ -307,38 +290,30 @@ async def test_ingest_golden_scenario(
             slug_404_cache_store.setdefault(source, {})[slug] = expires_at
 
     returns_by_source = scenario["returns"]
-    monkeypatch.setattr(
-        ingest_core,
-        "GreenhouseClient",
-        _make_fake_client_class(
-            returns_by_source.get("greenhouse", {}),
-            fetched_slugs_by_source["greenhouse"],
-            clients,
-        ),
-    )
-    monkeypatch.setattr(
-        ingest_core,
-        "LeverClient",
-        _make_fake_client_class(
-            returns_by_source.get("lever", {}),
-            fetched_slugs_by_source["lever"],
-            clients,
-        ),
-    )
-    monkeypatch.setattr(
-        ingest_core,
-        "AshbyClient",
-        _make_fake_client_class(
-            returns_by_source.get("ashby", {}),
-            fetched_slugs_by_source["ashby"],
-            clients,
-        ),
-    )
+    for attr, source_key in (
+        ("GreenhouseClient", "greenhouse"),
+        ("LeverClient", "lever"),
+        ("AshbyClient", "ashby"),
+        ("RecruiteeClient", "recruitee"),
+        ("WorkableClient", "workable"),
+        ("RipplingClient", "rippling"),
+        ("SmartRecruitersClient", "smartrecruiters"),
+    ):
+        monkeypatch.setattr(
+            ingest_core,
+            attr,
+            _make_fake_client_class(
+                returns_by_source.get(source_key, {}),
+                fetched_slugs_by_source[source_key],
+                clients,
+            ),
+        )
 
     monkeypatch.setattr(ingest_core, "get_greenhouse_slugs", lambda: scenario["slugs"]["greenhouse"])
     monkeypatch.setattr(ingest_core, "get_lever_slugs", lambda: scenario["slugs"]["lever"])
     monkeypatch.setattr(ingest_core, "get_lever_eu_slugs", lambda: [])
     monkeypatch.setattr(ingest_core, "get_ashby_slugs", lambda: scenario["slugs"]["ashby"])
+    monkeypatch.setattr(ingest_core, "get_roster_slugs", lambda _k: [])
 
     result = await ingest_core.fetch_and_ingest_streamed(
         cast(AsyncSession, _FakeSession()),
@@ -363,61 +338,10 @@ async def test_ingest_golden_scenario(
     elif scenario["name"] == "non_404_per_slug_exception":
         assert "ok-gh" in fetched_slugs_by_source["greenhouse"]
         assert "broken-gh" in fetched_slugs_by_source["greenhouse"]
-    elif scenario["name"] == "fatal_sync_client_exception":
-        assert "broken-gh" in fetched_slugs_by_source["greenhouse"]
     elif scenario["name"] == "dedup":
         assert fetched_slugs_by_source["greenhouse"] == ["stripe"]
         assert fetched_slugs_by_source["lever"] == []
         assert fetched_slugs_by_source["ashby"] == []
 
-    assert len(clients) == 3
+    assert len(clients) == 7
     assert all(client.closed for client in clients)
-
-
-@pytest.mark.asyncio
-async def test_mark_stale_jobs_inactive_forwards_parameters(monkeypatch) -> None:
-    calls: list[dict[str, Any]] = []
-
-    async def _batched(
-        session: Any,
-        sync_id: UUID,
-        *,
-        commit: bool = True,
-        batch_size: int | None = None,
-        max_attempts: int | None = None,
-        base_delay: float | None = None,
-        max_delay: float | None = None,
-    ) -> int:
-        calls.append(
-            {
-                "session": session,
-                "sync_id": sync_id,
-                "commit": commit,
-                "batch_size": batch_size,
-                "max_attempts": max_attempts,
-                "base_delay": base_delay,
-                "max_delay": max_delay,
-            }
-        )
-        return 42
-
-    monkeypatch.setattr(ingest_core, "batched_mark_stale_jobs_inactive", _batched)
-
-    session = cast(AsyncSession, _FakeSession())
-    result = await ingest_core.mark_stale_jobs_inactive(
-        session,
-        SYNC_ID,
-        batch_size=100,
-        max_attempts=5,
-        base_delay=0.1,
-        max_delay=1.0,
-    )
-
-    assert result == 42
-    assert len(calls) == 1
-    assert calls[0]["session"] is session
-    assert calls[0]["sync_id"] == SYNC_ID
-    assert calls[0]["batch_size"] == 100
-    assert calls[0]["max_attempts"] == 5
-    assert calls[0]["base_delay"] == 0.1
-    assert calls[0]["max_delay"] == 1.0

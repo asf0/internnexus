@@ -6,13 +6,11 @@ in an outer transaction and leaves no committed rows.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.board_snapshot import build_board_snapshot
@@ -21,26 +19,13 @@ from pipeline.repositories import board_snapshots
 from pipeline.stages.cleanup import cleanup_locations
 from pipeline.stages.ingest.upsert import upsert_jobs
 
-TEST_DATABASE_URL = os.getenv("PIPELINE_TEST_DATABASE_URL")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(not TEST_DATABASE_URL, reason="PIPELINE_TEST_DATABASE_URL is not configured"),
-]
-
 
 @pytest.fixture
-async def db():
-    assert TEST_DATABASE_URL is not None
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        factory = async_sessionmaker(
-            bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
-        )
-        async with factory() as session:
-            yield session
-        await transaction.rollback()
-    await engine.dispose()
+async def db(open_pg_session):
+    async with open_pg_session(
+        isolate_sql=("UPDATE jobs SET is_active = false WHERE is_active",),
+    ) as session:
+        yield session
 
 
 def _job(title: str = "Platform Engineer", **overrides) -> JobSchema:

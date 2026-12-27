@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
 import asyncio
-import sys
 import threading
 import time
-from pathlib import Path
 
 import httpx
 import pytest
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.domain import JobSchema
 from pipeline.stages.ingest.fetch_one import fetch_one

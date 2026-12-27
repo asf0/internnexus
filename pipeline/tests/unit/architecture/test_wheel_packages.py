@@ -9,7 +9,6 @@ from __future__ import annotations
 from pipeline.tests.paths import PKG_ROOT
 import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
 import zipfile
@@ -69,15 +68,6 @@ def _build_wheel_into(out_dir: Path) -> Path:
 def _wheel_names(wheel_path: Path) -> set[str]:
     with zipfile.ZipFile(wheel_path) as z:
         return set(z.namelist())
-
-
-def _wheel_module_names(names: set[str]) -> set[str]:
-    modules: set[str] = set()
-    for name in names:
-        if name.endswith(".py") and not name.startswith("__") and not name.endswith("__init__.py"):
-            mod = name.rstrip("/")[:-3].replace("/", ".")
-            modules.add(mod)
-    return modules
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,13 @@
 """Regression tests for embedding batch selection."""
 
+import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from internnexus_core.embedding import EmbeddingError, RateLimitError
 from internnexus_core.text import clean_text_for_embedding, embedding_input_hash
 from pipeline.stages.embeddings import batch_embedder
 from pipeline.repositories.job_text_sql import embedding_candidate_text_sql
@@ -466,3 +468,97 @@ async def test_fetch_jobs_projects_only_embedding_and_retry_fields():
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
 
     assert await batch_embedder._fetch_jobs_by_ids(CaptureDb(), [uuid4()]) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RateLimitError("limited"), ("rate_limit", True)),
+        (EmbeddingError("retry", retryable=True), ("embedding_error", True)),
+        (EmbeddingError("permanent"), ("embedding_error", False)),
+        (asyncio.TimeoutError(), ("timeout", True)),
+        (TimeoutError(), ("timeout", True)),
+        (asyncio.CancelledError(), ("cancelled", False)),
+        (RuntimeError("unknown"), ("unknown", True)),
+        (ValueError("unknown"), ("unknown", True)),
+        (OSError("unknown"), ("unknown", True)),
+        (Exception("unknown"), ("unknown", True)),
+    ],
+)
+def test_classify_error_maps_types_and_retryability(error: BaseException, expected: tuple[str, bool]) -> None:
+    assert batch_embedder._classify_error(error) == expected
+
+
+def test_empty_and_short_jobs_are_skipped_and_logged(tmp_path, monkeypatch) -> None:
+    import json
+
+    monkeypatch.setattr(
+        batch_embedder,
+        "get_config",
+        lambda: SimpleNamespace(
+            logging=SimpleNamespace(logs_dir=tmp_path),
+            embeddings=SimpleNamespace(api_batch_size=16),
+        ),
+    )
+    jobs = [
+        SimpleNamespace(
+            id=uuid4(),
+            description_text="",
+            company="Acme",
+            title="Empty",
+            apply_url="https://example.com/empty",
+        ),
+        SimpleNamespace(
+            id=uuid4(),
+            description_text="short",
+            company="Acme",
+            title="Short",
+            apply_url="https://example.com/short",
+        ),
+        SimpleNamespace(
+            id=uuid4(),
+            description_text="A sufficiently detailed role description for embedding.",
+            company="Acme",
+            title="Valid",
+            apply_url="https://example.com/valid",
+        ),
+    ]
+
+    valid_jobs, texts, skipped = batch_embedder._prepare_job_texts(jobs)
+
+    assert valid_jobs == [jobs[2]]
+    assert texts == ["Valid A sufficiently detailed role description for embedding."]
+    assert [reason for _job_id, reason in skipped] == ["empty_text", "too_short"]
+    records = [json.loads(line) for line in batch_embedder._get_skipped_jobs_log_path().read_text().splitlines()]
+    assert [record["reason"] for record in records] == ["empty_text", "too_short"]
+
+
+def test_permanent_embedding_error_is_counted_and_logged(tmp_path, monkeypatch) -> None:
+    import json
+
+    monkeypatch.setattr(
+        batch_embedder,
+        "get_config",
+        lambda: SimpleNamespace(
+            logging=SimpleNamespace(logs_dir=tmp_path),
+            embeddings=SimpleNamespace(api_batch_size=16),
+        ),
+    )
+    job = SimpleNamespace(
+        id=uuid4(),
+        company="Acme",
+        title="Failed",
+        apply_url="https://example.com/failed",
+    )
+
+    result = batch_embedder._handle_batch_error(
+        [job],
+        EmbeddingError("invalid response", retryable=False),
+        batch_num=1,
+        retry_attempt=0,
+    )
+
+    assert result == (0, 1, [])
+    record = json.loads(batch_embedder._get_failed_jobs_log_path().read_text().strip())
+    assert record["error_type"] == "embedding_error"
+    assert record["will_retry"] is False

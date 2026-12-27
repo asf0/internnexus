@@ -12,7 +12,6 @@ import ast
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -111,9 +110,14 @@ def _module_scope_imports(tree: ast.AST) -> list[ast.Import | ast.ImportFrom]:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_targets(node: ast.Import | ast.ImportFrom, current_module: str) -> list[str]:
+def _resolve_targets(
+    node: ast.Import | ast.ImportFrom,
+    current_module: str,
+    *,
+    is_package: bool = False,
+) -> list[str]:
     """Return list of fully-qualified target module names for one import statement."""
-    pkg = _module_pkg(current_module)
+    pkg = current_module if is_package else _module_pkg(current_module)
 
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
@@ -132,8 +136,8 @@ def _resolve_targets(node: ast.Import | ast.ImportFrom, current_module: str) -> 
             base = f"{base}.{node.module}" if base else node.module
 
     if node.module is None:
-        return [f"{base}.{alias.name}" if base else alias.name for alias in node.names]
-    return [base]
+        return [f"{base}.{alias.name}" if base else alias.name for alias in node.names if alias.name != "*"]
+    return [base, *(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")]
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +152,8 @@ def _build_dep_graph() -> dict[str, set[str]]:
     for mod in sorted(module_set):
         py_path = PKG_ROOT / "/".join(mod.split(".")[1:])
         # Resolve __init__ for packages
-        if (py_path / "__init__.py").exists():
+        is_package = (py_path / "__init__.py").exists()
+        if is_package:
             py_path = py_path / "__init__.py"
         else:
             py_path = py_path.with_suffix(".py")
@@ -158,7 +163,7 @@ def _build_dep_graph() -> dict[str, set[str]]:
 
         tree = ast.parse(py_path.read_text())
         for node in _module_scope_imports(tree):
-            for target in _resolve_targets(node, mod):
+            for target in _resolve_targets(node, mod, is_package=is_package):
                 if target.startswith(_INTERNAL_PREFIX) and target in module_set:
                     if target != mod:
                         graph[mod].add(target)
@@ -166,9 +171,9 @@ def _build_dep_graph() -> dict[str, set[str]]:
     return graph
 
 
-def _topological_sort(graph: dict[str, set[str]]) -> list[str] | None:
+def _topological_sort(graph: dict[str, set[str]]) -> tuple[list[str], set[str]]:
     in_degree: dict[str, int] = {n: 0 for n in graph}
-    for src, deps in graph.items():
+    for deps in graph.values():
         for dep in deps:
             in_degree[dep] = in_degree.get(dep, 0) + 1
 
@@ -183,7 +188,8 @@ def _topological_sort(graph: dict[str, set[str]]) -> list[str] | None:
             if in_degree[dep] == 0:
                 zero.append(dep)
 
-    return sorted_nodes if len(sorted_nodes) == len(graph) else None
+    remaining = set(graph) - set(sorted_nodes)
+    return sorted_nodes, remaining
 
 
 # ---------------------------------------------------------------------------
@@ -194,19 +200,34 @@ def _topological_sort(graph: dict[str, set[str]]) -> list[str] | None:
 class TestImportGraphAcyclic:
     def test_graph_is_acyclic(self) -> None:
         graph = _build_dep_graph()
-        sorted_nodes = _topological_sort(graph)
-        if sorted_nodes is None:
-            remaining = set(graph) - set(_topological_sort(graph) or [])
+        sorted_nodes, remaining = _topological_sort(graph)
+        if remaining:
             pytest.fail(f"Cycle detected among pipeline modules. Unreachable modules: {sorted(remaining)}")
         # Verify all modules are present
         assert len(sorted_nodes) == len(graph)
         all_modules = set(_modules())
         assert set(sorted_nodes) == all_modules, f"Missed modules: {sorted(all_modules - set(sorted_nodes))}"
 
-    def test_no_self_loops(self) -> None:
-        graph = _build_dep_graph()
-        for mod, deps in graph.items():
-            assert mod not in deps, f"Self-loop in {mod}"
+    def test_resolve_targets_captures_submodules_and_package_relative_imports(self) -> None:
+        submod_node = ast.parse("from pipeline.runtime import services").body[0]
+        assert isinstance(submod_node, ast.ImportFrom)
+        assert _resolve_targets(submod_node, "pipeline.cli.run_pipeline") == [
+            "pipeline.runtime",
+            "pipeline.runtime.services",
+        ]
+
+        pkg_rel_node = ast.parse("from .services import trim_process_memory").body[0]
+        assert isinstance(pkg_rel_node, ast.ImportFrom)
+        assert _resolve_targets(pkg_rel_node, "pipeline.runtime", is_package=True) == [
+            "pipeline.runtime.services",
+            "pipeline.runtime.services.trim_process_memory",
+        ]
+
+    def test_topological_sort_reports_only_cycle_participants(self) -> None:
+        graph = {"a": {"b"}, "b": {"a"}, "c": set(), "d": {"c"}}
+        sorted_nodes, remaining = _topological_sort(graph)
+        assert set(sorted_nodes) == {"c", "d"}
+        assert remaining == {"a", "b"}
 
 
 class TestPerModuleSubprocessImport:

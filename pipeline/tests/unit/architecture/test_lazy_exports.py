@@ -1,12 +1,6 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import importlib
-import sys
-from pathlib import Path
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+import pytest
 
 import pipeline
 import pipeline.cli
@@ -28,7 +22,7 @@ class TestPipelineLazyExports:
             assert callable(obj)
 
     def test_no_false_positive_exports(self) -> None:
-        with __import__("pytest").raises(AttributeError):
+        with pytest.raises(AttributeError):
             getattr(pipeline, "nonexistent_export")
 
     def test_lazy_resolution_is_consistent(self) -> None:
@@ -54,5 +48,5 @@ class TestCliLazyExports:
             assert pipeline.cli.__getattr__(name) is mod
 
     def test_no_false_positive_exports(self) -> None:
-        with __import__("pytest").raises(AttributeError):
+        with pytest.raises(AttributeError):
             getattr(pipeline.cli, "nonexistent_export")

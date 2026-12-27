@@ -7,25 +7,17 @@ Each test runs in an outer transaction that is rolled back.
 from __future__ import annotations
 
 import asyncio
-import os
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pipeline.domain import JobSchema
 from pipeline.domain.sync_result import IngestResult
 from pipeline.runtime.orchestrator import PipelineRunner, steps
 from pipeline.stages.classification.llm_client import ClassificationUnavailableError
 from pipeline.stages.ingest.upsert import upsert_jobs
-
-TEST_DATABASE_URL = os.getenv("PIPELINE_TEST_DATABASE_URL")
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(not TEST_DATABASE_URL, reason="PIPELINE_TEST_DATABASE_URL is not configured"),
-]
 
 SWEEPS = 4
 REJECTED = (None, "no_mappable_token")
@@ -34,17 +26,11 @@ CLASSIFIED = ("finance", "ok")
 
 
 @pytest.fixture
-async def session():
-    assert TEST_DATABASE_URL is not None
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.connect() as connection:
-        transaction = await connection.begin()
-        await connection.execute(text("UPDATE jobs SET job_category = 'other' WHERE job_category IS NULL"))
-        factory = async_sessionmaker(bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint")
-        async with factory() as db:
-            yield db
-        await transaction.rollback()
-    await engine.dispose()
+async def session(open_pg_session):
+    async with open_pg_session(
+        isolate_sql=("UPDATE jobs SET job_category = 'other' WHERE job_category IS NULL",),
+    ) as db:
+        yield db
 
 
 async def _add_jobs(session, *titles: str) -> None:
@@ -101,19 +87,12 @@ class _UnsureLocalClassifier:
 
 
 @pytest.fixture
-def overlap(session, monkeypatch):
+def overlap(session, borrowed_session, monkeypatch):
     """Run ingest with ``SWEEPS`` background sweeps, using the real classify step on ``session``."""
 
     async def run(llm: _Llm, *, local=None, embedder=None) -> SimpleNamespace:
         waits: list[float] = []
         enough_sweeps = asyncio.Event()
-
-        class _SessionCtx:
-            async def __aenter__(self):
-                return session
-
-            async def __aexit__(self, *_exc):
-                return None
 
         async def _ingest(**_kwargs):
             await asyncio.wait_for(enough_sweeps.wait(), timeout=20)
@@ -140,7 +119,7 @@ def overlap(session, monkeypatch):
         monkeypatch.setattr(steps, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait_for": _wait_for}))
         monkeypatch.setattr(steps, "fetch_and_ingest", _ingest)
         monkeypatch.setattr(steps, "generate_embeddings", _no_embeddings)
-        monkeypatch.setattr(steps, "AsyncSessionLocal", _SessionCtx)
+        monkeypatch.setattr(steps, "AsyncSessionLocal", lambda: borrowed_session(session))
         monkeypatch.setattr(steps.health, "ai_endpoint_reachable", _reachable)
         monkeypatch.setattr(steps, "get_classifier", lambda: llm)
         monkeypatch.setattr(steps, "get_local_classifier", lambda: local)
@@ -199,7 +178,7 @@ async def test_sweeps_that_classify_nothing_back_off_and_embed_nothing_twice(ses
 
 
 @pytest.mark.asyncio
-async def test_new_jobs_are_still_classified_beside_unresolved_ones(session, overlap) -> None:
+async def test_new_jobs_are_still_classified_beside_unresolved_ones(session) -> None:
     """Skipping unresolved jobs reads candidates by id, over several groups and with a limit."""
     from pipeline.runtime.classify_step import run_classify_step
 

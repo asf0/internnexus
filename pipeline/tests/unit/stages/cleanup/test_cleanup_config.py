@@ -2,24 +2,17 @@
 
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 
 from pipeline.stages.cleanup import batch_updater as bp
 from pipeline.stages.cleanup import exporter as ex_mod
-from pipeline.stages.cleanup import location_parser as parser_mod
 from pipeline.infra.pipeline_config import CleanupConfig, Config
 import pipeline.runtime.orchestrator.steps as runner_module
 from pipeline.runtime.orchestrator import PipelineRunner
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 
 class TestDefaultConfigValues:
@@ -72,12 +65,13 @@ class TestNonDefaultTestChunkSize:
     """A non-default chunk_size reaches repository pagination."""
 
     @pytest.mark.asyncio
-    async def test_chunk_size_100_reaches_pagination(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(parser_mod, "get_location_cache", Mock(return_value=_FakeCache()))
-        fake_file = str(tmp_path / "cleanup" / "exporter.py")
-        monkeypatch.setattr(ex_mod, "__file__", fake_file)
+    async def test_chunk_size_100_reaches_pagination(
+        self, monkeypatch, tmp_path, fake_location_cache, make_fake_job_repo
+    ):
+        output_dir = tmp_path / "output"
+        monkeypatch.setattr(ex_mod, "OUTPUT_DIR", output_dir)
 
-        repo = _FakeRepo()
+        repo = make_fake_job_repo()
         repo.load([], 1)
         monkeypatch.setattr(ex_mod, "SQLAlchemyJobRepository", lambda _s: repo)
 
@@ -90,6 +84,7 @@ class TestNonDefaultTestChunkSize:
             location_cache_max_size=10_000,
         )
 
+        assert (output_dir / "location_test_results.csv").exists()
         assert len(repo.pagination_calls) >= 1
         for call in repo.pagination_calls:
             assert call["limit"] == 100, f"Expected limit=100, got {call['limit']}"
@@ -99,7 +94,7 @@ class TestNonDefaultWarmBatch:
     """warm_batch controls concurrent parse grouping in production mode."""
 
     @pytest.mark.asyncio
-    async def test_warm_batch_3_groups_parsing(self, monkeypatch):
+    async def test_warm_batch_3_groups_parsing(self, monkeypatch, fake_location_cache, make_fake_job_repo):
         gather_sizes: list[int] = []
 
         async def _tracked_gather(*coros):
@@ -110,7 +105,6 @@ class TestNonDefaultWarmBatch:
             return results
 
         monkeypatch.setattr(bp.asyncio, "gather", _tracked_gather)
-        monkeypatch.setattr(parser_mod, "get_location_cache", Mock(return_value=_FakeCache()))
 
         jobs = [
             SimpleNamespace(
@@ -124,7 +118,7 @@ class TestNonDefaultWarmBatch:
             for i in range(6)
         ]
 
-        repo = _FakeRepo()
+        repo = make_fake_job_repo()
         repo.load(jobs, 6)
         monkeypatch.setattr(bp, "SQLAlchemyJobRepository", lambda _s: repo)
 
@@ -142,41 +136,3 @@ class TestNonDefaultWarmBatch:
         )
 
         assert gather_sizes == [3, 3], f"Expected gather batches [3, 3], got {gather_sizes}"
-
-
-class _FakeCache:
-    def __init__(self):
-        self._store = {}
-
-    def get(self, location: str):
-        return self._store.get(location)
-
-    def set(self, location: str, result) -> None:
-        self._store[location] = result
-
-
-class _FakeRepo:
-    def __init__(self):
-        self._jobs: list = []
-        self._total_count = 0
-        self.pagination_calls: list[dict] = []
-
-    def load(self, jobs, total_count):
-        self._jobs = list(jobs)
-        self._total_count = total_count
-
-    async def get_total_count(self, since, process_all):
-        return self._total_count
-
-    async def fetch_jobs_batch_keyset(self, since, process_all, last_id, limit):
-        remaining = sorted(self._jobs, key=lambda j: j.id)
-        if last_id is not None:
-            remaining = [j for j in remaining if j.id > last_id]
-        batch = remaining[:limit]
-        self.pagination_calls.append(
-            {"last_id": str(last_id) if last_id is not None else None, "limit": limit, "count": len(batch)}
-        )
-        return list(batch)
-
-    async def update_job_locations(self, updates):
-        return len(updates)

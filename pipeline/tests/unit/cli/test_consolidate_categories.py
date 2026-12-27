@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-from pipeline.tests.paths import PROJECT_ROOT
-import sys
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
 from pipeline.cli import consolidate_categories as cc
 
@@ -44,18 +38,6 @@ def test_parse_args_list_canonical():
 def test_parse_args_batch_size():
     ns = cc._parse_args(["--batch-size", "500"])
     assert ns.batch_size == 500
-
-
-def test_parse_args_stats_with_batch_size():
-    ns = cc._parse_args(["--stats", "--batch-size", "500"])
-    assert ns.stats is True
-    assert ns.batch_size == 500
-
-
-def test_parse_args_dry_run_with_batch_size():
-    ns = cc._parse_args(["--dry-run", "--batch-size", "200"])
-    assert ns.dry_run is True
-    assert ns.batch_size == 200
 
 
 # ---------------------------------------------------------------------------
@@ -179,21 +161,6 @@ async def test_run_consolidation_confirmed(monkeypatch):
     cc.apply_consolidation.assert_awaited_once_with(fake_session, batch_size=200)
 
 
-@pytest.mark.asyncio
-async def test_run_consolidation_batch_size_forwarded(monkeypatch):
-    fake_session = AsyncMock()
-    fake_analysis = {"total_jobs": 100, "current_nulls": 0}
-
-    monkeypatch.setattr(cc, "analyze_consolidation", AsyncMock(return_value=fake_analysis))
-    monkeypatch.setattr(cc, "print_analysis", lambda _: None)
-    monkeypatch.setattr(cc, "apply_consolidation", AsyncMock(return_value={}))
-    monkeypatch.setattr(cc, "_print_apply_result", lambda _: None)
-    monkeypatch.setattr("asyncio.to_thread", AsyncMock(return_value="y"))
-
-    await cc._run_consolidation(fake_session, dry_run=False, batch_size=777)
-    cc.apply_consolidation.assert_awaited_once_with(fake_session, batch_size=777)
-
-
 # ---------------------------------------------------------------------------
 # main() routing
 # ---------------------------------------------------------------------------
@@ -201,24 +168,15 @@ async def test_run_consolidation_batch_size_forwarded(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_main_list_canonical(monkeypatch):
-    monkeypatch.setattr(
-        cc,
-        "_parse_args",
-        lambda argv: type(
-            "Args",
-            (),
-            {
-                "list_canonical": True,
-                "stats": False,
-                "dry_run": False,
-                "batch_size": 1000,
-            },
-        )(),
-    )
     calls = []
     monkeypatch.setattr(cc, "print_canonical_categories", lambda: calls.append("printed"))
 
-    result = await cc.main(argv=[])
+    def fail_session():
+        raise AssertionError("should not open DB session for --list-canonical")
+
+    monkeypatch.setattr(cc, "AsyncSessionLocal", fail_session)
+
+    result = await cc.main(argv=["--list-canonical"])
 
     assert result == 0
     assert calls == ["printed"]
@@ -226,49 +184,18 @@ async def test_main_list_canonical(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_main_stats_mode(monkeypatch):
-    monkeypatch.setattr(
-        cc,
-        "_parse_args",
-        lambda argv: type(
-            "Args",
-            (),
-            {
-                "list_canonical": False,
-                "stats": True,
-                "dry_run": False,
-                "batch_size": 1000,
-            },
-        )(),
-    )
-
     async def fake_print_stats(_session):
         return 42
 
     monkeypatch.setattr(cc, "_print_stats_mode", fake_print_stats)
     monkeypatch.setattr(cc, "AsyncSessionLocal", lambda: AsyncMock())
 
-    result = await cc.main(argv=[])
+    result = await cc.main(argv=["--stats"])
     assert result == 42
 
 
 @pytest.mark.asyncio
 async def test_main_consolidation(monkeypatch):
-    monkeypatch.setattr(
-        cc,
-        "_parse_args",
-        lambda argv: type(
-            "Args",
-            (),
-            {
-                "list_canonical": False,
-                "stats": False,
-                "dry_run": True,
-                "batch_size": 500,
-                "yes": False,
-            },
-        )(),
-    )
-
     async def fake_run_consolidation(_session, *, dry_run, batch_size, assume_yes):
         assert dry_run is True
         assert batch_size == 500
@@ -278,34 +205,7 @@ async def test_main_consolidation(monkeypatch):
     monkeypatch.setattr(cc, "_run_consolidation", fake_run_consolidation)
     monkeypatch.setattr(cc, "AsyncSessionLocal", lambda: AsyncMock())
 
-    result = await cc.main(argv=[])
-    assert result == 0
-
-
-@pytest.mark.asyncio
-async def test_main_list_canonical_does_not_open_db_session(monkeypatch):
-    monkeypatch.setattr(
-        cc,
-        "_parse_args",
-        lambda argv: type(
-            "Args",
-            (),
-            {
-                "list_canonical": True,
-                "stats": False,
-                "dry_run": False,
-                "batch_size": 1000,
-            },
-        )(),
-    )
-    monkeypatch.setattr(cc, "print_canonical_categories", lambda: None)
-
-    def fail_session():
-        raise AssertionError("should not open DB session for --list-canonical")
-
-    monkeypatch.setattr(cc, "AsyncSessionLocal", fail_session)
-
-    result = await cc.main(argv=[])
+    result = await cc.main(argv=["--dry-run", "--batch-size", "500"])
     assert result == 0
 
 

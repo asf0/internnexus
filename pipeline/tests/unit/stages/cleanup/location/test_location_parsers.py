@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pipeline.stages.cleanup.location.city_parser import extract_city_from_street_address
 from pipeline.stages.cleanup.location.normalize import normalize_location
 from pipeline.stages.cleanup.location.state_parser import extract_state, infer_country_from_state
@@ -50,94 +48,29 @@ class TestInferCountryFromState:
 
 
 class TestNormalizeLocation:
-    def test_empty_location(self) -> None:
-        result = normalize_location("")
-        assert result["city"] is None
-        assert result["state"] is None
-        assert result["country"] is None
-        assert result["is_remote"] is False
-
-    def test_remote(self) -> None:
-        result = normalize_location("Remote")
-        assert result["is_remote"] is True
-        assert result["city"] is None
-
-    def test_remote_with_country(self) -> None:
-        result = normalize_location("Remote - US")
-        assert result["is_remote"] is True
-        assert result["country"] == "United States"
-
-    def test_single_city_with_state_abbreviation(self) -> None:
-        result = normalize_location("Austin, TX")
-        assert result["city"] == "Austin"
-        assert result["state"] == "Texas"
-        assert result["country"] == "United States"
-
-    def test_two_parts_city_country(self) -> None:
-        result = normalize_location("London, UK")
-        assert result["city"] == "London"
-        assert result["country"] == "United Kingdom"
-
-    def test_single_country_name(self) -> None:
-        result = normalize_location("Canada")
-        assert result["city"] is None
-        assert result["country"] == "Canada"
-
-    def test_three_parts_city_state_country(self) -> None:
-        result = normalize_location("San Francisco, CA, US")
-        assert result["city"] == "San Francisco"
-        assert result["state"] == "California"
-        assert result["country"] == "United States"
-
-    def test_city_only_major_city(self) -> None:
-        result = normalize_location("Paris")
-        assert result["city"] == "Paris"
-        assert result["country"] == "France"
-
-    def test_multi_location_takes_first(self) -> None:
-        result = normalize_location("Austin, TX; Denver, CO")
-        assert result["city"] == "Austin"
-        assert result["state"] == "Texas"
-
     def test_trailing_remote_indicator(self) -> None:
-        result = normalize_location("Austin, TX (Remote)")
-        # The trailing "(Remote)" is not in the remote keyword list, so it
-        # becomes part of the last comma-split segment and is treated as a fake
-        # city indicator, leaving Austin/TX.
-        assert result["city"] == "Austin"
-        assert result["state"] == "Texas"
+        # Trailing "(Remote)" is not in the remote keyword list, so it stays in the
+        # last comma-split segment and is treated as a fake city indicator.
+        assert normalize_location("Austin, TX (Remote)") == {
+            "full": "Austin, Texas, United States",
+            "city": "Austin",
+            "state": "Texas",
+            "country": "United States",
+            "all_cities": "Austin",
+            "is_remote": False,
+            "is_multi_location": False,
+        }
 
     def test_two_different_us_states_returns_country_only(self) -> None:
-        result = normalize_location("California, Washington")
-        assert result["city"] is None
-        assert result["country"] == "United States"
-
-    def test_state_only(self) -> None:
-        result = normalize_location("Texas")
-        assert result["state"] == "Texas"
-        assert result["country"] == "United States"
-
-    def test_repeated_city_as_state(self) -> None:
-        result = normalize_location("Tokyo, Tokyo, Japan")
-        assert result["city"] == "Tokyo"
-        assert result["country"] == "Japan"
-
-    # PR5 regression tests — Vancouver/Birmingham city collisions
-    def test_vancouver_alone_infers_canada(self) -> None:
-        result = normalize_location("Vancouver")
-        assert result["country"] == "Canada"
-
-    def test_vancouver_wa_infers_united_states(self) -> None:
-        result = normalize_location("Vancouver, WA")
-        assert result["country"] == "United States"
-
-    def test_birmingham_alone_infers_united_kingdom(self) -> None:
-        result = normalize_location("Birmingham")
-        assert result["country"] == "United Kingdom"
-
-    def test_birmingham_al_infers_united_states(self) -> None:
-        result = normalize_location("Birmingham, AL")
-        assert result["country"] == "United States"
+        assert normalize_location("California, Washington") == {
+            "full": "United States",
+            "city": None,
+            "state": None,
+            "country": "United States",
+            "all_cities": None,
+            "is_remote": False,
+            "is_multi_location": False,
+        }
 
 
 class TestStreetTypeBldg:

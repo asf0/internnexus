@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.exc import DBAPIError
@@ -13,7 +12,6 @@ from pipeline.repositories.db_retry import (
     _retryable_sqlstate,
     with_db_retry,
 )
-from pipeline.infra.pipeline_config import RetryConfig
 
 
 class _FakeDriverError(Exception):
@@ -63,9 +61,9 @@ class TestRetryableSqlstate:
         assert _retryable_sqlstate(exc) is None
 
     def test_avoids_infinite_cycle(self):
-        err = _FakeDriverError(pgcode="40P01")
+        err = _FakeDriverError(pgcode="23505")
         err.__cause__ = err  # self-referential cycle
-        assert _retryable_sqlstate(err) == "40P01"
+        assert _retryable_sqlstate(err) is None
 
     def test_all_expected_codes_in_set(self):
         assert RETRYABLE_SQLSTATES == frozenset({"40P01", "40001", "55P03"})
@@ -155,28 +153,6 @@ class TestWithDbRetry:
         assert calls == 3
 
     @pytest.mark.asyncio
-    async def test_configured_max_attempts_is_honored(self, monkeypatch):
-        config = RetryConfig(db_max_attempts=5)
-        calls = 0
-
-        async def func():
-            nonlocal calls
-            calls += 1
-            raise _make_dbapi_error("40P01")
-
-        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-
-        with pytest.raises(DBAPIError):
-            await with_db_retry(
-                func,
-                max_attempts=config.db_max_attempts,
-                base_delay=config.db_base_delay_seconds,
-                max_delay=config.db_max_delay_seconds,
-            )
-
-        assert calls == 5
-
-    @pytest.mark.asyncio
     async def test_rollback_called_between_attempts(self):
         calls = {"func": 0, "rollback": 0}
 
@@ -195,14 +171,19 @@ class TestWithDbRetry:
 
     @pytest.mark.asyncio
     async def test_rollback_error_does_not_mask_original(self):
+        rollback_calls = 0
+
         async def func():
             raise _make_dbapi_error("40P01")
 
         async def bad_rollback():
+            nonlocal rollback_calls
+            rollback_calls += 1
             raise RuntimeError("rollback failed")
 
         with pytest.raises(DBAPIError):
-            await with_db_retry(func, base_delay=0, max_attempts=1, rollback=bad_rollback)
+            await with_db_retry(func, base_delay=0, max_attempts=2, rollback=bad_rollback)
+        assert rollback_calls == 1
 
     @pytest.mark.asyncio
     async def test_non_dbapi_error_not_retried(self):
